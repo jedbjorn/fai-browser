@@ -1,5 +1,5 @@
 // fai-browser-opencode-plugin v1
-// FAI Browser's OpenCode plugin (OpenCode 1.19+, below 2): lets FAI wake an idle OpenCode session when the user
+// FAI Browser's OpenCode plugin (OpenCode 1.19+ and 2.x): lets FAI wake an idle OpenCode session when the user
 // approves or resumes its browser tab, decides an action it asked about, or invites it to one (docs/REFERENCE.md
 // "Invites and wakes").
 // Installed by `fai-browser install --host opencode`; re-run that command to update it. Self-contained on purpose
@@ -174,6 +174,11 @@ function wakeTextOk(text) {
   }
 }
 
+// OpenCode 2's plugin context exposes session.context/prompt directly instead of the SDK's session.messages/promptAsync.
+function isV2Client(client) {
+  return typeof client?.session?.context === 'function' && typeof client?.session?.prompt === 'function';
+}
+
 // The agent and model of the session's last user message: a wake continues the session as the user left it. null when
 // there is none (OpenCode would pick its default agent, which may have more rights than the session's).
 // Only the newest messages are read (20, then 200 when a long run of steps hides the last user turn).
@@ -202,15 +207,29 @@ function turnSettings(info) {
     ...(typeof model.variant === 'string' && model.variant ? { variant: model.variant } : {}) };
 }
 
+// OpenCode 2 keeps the session's selected agent and model on the session itself (and prompt() uses them).
+async function v2SessionTurnSettings(client, id) {
+  const info = await client.session.get({ sessionID: id });
+  if (!info || typeof info !== 'object') return null;
+  const model = info.model;
+  if (typeof info.agent !== 'string' || !info.agent || typeof model?.providerID !== 'string' || !model.providerID
+    || typeof model.id !== 'string' || !model.id) return null;
+  return { agent: info.agent, model: { providerID: model.providerID, modelID: model.id },
+    ...(typeof model.variant === 'string' && model.variant ? { variant: model.variant } : {}) };
+}
+
 // The root session of `id` (a subagent's task session has a parentID), from OpenCode and cached; null when unknown.
 async function rootSession(state, client, id) {
   let current = id;
+  const v2 = isV2Client(client);
   for (let depth = 0; depth < 8; depth += 1) {
     let parent = state.parents.get(current);
     if (parent === undefined) {
-      const result = await client.session.get({ path: { id: current } });
-      const info = result?.data;
-      if (result?.error || !info || typeof info !== 'object') return null;
+      const result = v2
+        ? await client.session.get({ sessionID: current })
+        : await client.session.get({ path: { id: current } });
+      const info = v2 ? result : result?.data;
+      if ((!v2 && result?.error) || !info || typeof info !== 'object') return null;
       parent = SESSION.test(String(info.parentID ?? '')) ? info.parentID : null;
       state.parents.set(current, parent);
       if (state.parents.size > 512) state.parents.delete(state.parents.keys().next().value);
@@ -241,20 +260,28 @@ function settle(state, sessionID) {
 
 function onEvent(state, event) {
   const type = event?.type;
-  const properties = event?.properties ?? {};
+  // V1 carries event.properties; V2 carries event.data.
+  const properties = event?.properties ?? event?.data ?? {};
   const sessionID = properties.sessionID ?? properties.info?.sessionID;
   // Which sessions are running a turn now (a wake to one of them is queued behind it).
   if (type === 'session.status' && SESSION.test(String(sessionID ?? ''))) {
     state.busy.delete(sessionID);
     if (properties.status?.type && properties.status.type !== 'idle') state.busy.add(sessionID);
     if (state.busy.size > 512) state.busy.delete(state.busy.values().next().value);
-  } else if (type === 'session.idle') state.busy.delete(sessionID);
+  } else if (type === 'session.idle' || type === 'session.execution.succeeded'
+    || type === 'session.execution.failed' || type === 'session.execution.interrupted') {
+    state.busy.delete(sessionID);
+  } else if (type === 'session.execution.started' && SESSION.test(String(sessionID ?? ''))) {
+    state.busy.add(sessionID);
+    if (state.busy.size > 512) state.busy.delete(state.busy.values().next().value);
+  }
   if (!state.waiters.size) return;
   for (const waiter of [...state.waiters]) {
     if (!sessionID || waiter.sessionID !== sessionID) continue;
-    if (type === 'session.error') waiter.done('error');
-    else if (type === 'session.status' && properties.status?.type === 'busy') waiter.done('started');
-    else if (type === 'message.updated' && properties.info?.role === 'user') waiter.done('started');
+    if (type === 'session.error' || type === 'session.execution.failed') waiter.done('error');
+    else if ((type === 'session.status' && properties.status?.type === 'busy')
+      || type === 'session.execution.started' || type === 'session.inbox.delivered'
+      || (type === 'message.updated' && properties.info?.role === 'user')) waiter.done('started');
   }
 }
 
@@ -272,16 +299,27 @@ function promptOutcome(result, thrown) {
   return { ok: false, code: 'prompt_failed', message: `OpenCode did not take the prompt${status ? ` (HTTP ${status})` : ''}.` };
 }
 
+// OpenCode 2's plugin context throws on refusal instead of returning the SDK's {data, error, response}.
+function promptOutcomeV2(thrown) {
+  if (!thrown) return { ok: true };
+  const status = Number(thrown.status ?? thrown.httpStatus ?? thrown.response?.status ?? 0);
+  const name = String(thrown.name ?? thrown._tag ?? thrown.code ?? '');
+  if (status === 404 || /NotFound/i.test(name)) return { ok: false, code: 'unknown_session', message: 'OpenCode does not know this session.' };
+  return { ok: false, code: 'prompt_failed', message: `OpenCode did not take the prompt${status ? ` (HTTP ${status})` : ''}.` };
+}
+
 async function answerWake(state, auth, wake) {
   if (auth?.type !== 'auth' || !sameToken(auth.token, state.token)) return { ok: false, code: 'bad_token', message: 'Wrong token.' };
   if (wake?.type !== 'wake') return { ok: false, code: 'bad_text', message: 'Expected a wake line.' };
-  const sessionID = wake.sessionID;
-  const seen = typeof sessionID === 'string' && SESSION.test(sessionID) ? state.sessions.get(sessionID) : undefined;
+  const namedID = wake.sessionID;
+  const { target: sessionID, seen } = typeof namedID === 'string' && SESSION.test(namedID)
+    ? resolveSession(state, namedID) : { seen: undefined };
   if (!seen) return { ok: false, code: 'not_fai_session', message: 'That session has not used FAI Browser.' };
   if (!wakeTextOk(wake.text)) return { ok: false, code: 'bad_text', message: 'Only FAI Browser wake texts are accepted.' };
   // The client of the instance that saw the session, as it is now (an instance reloaded in `opencode serve` has a new one).
   const client = state.clients.get(seen.directory) ?? seen.client;
-  const settings = await sessionTurnSettings(client, sessionID).catch(() => null);
+  const v2 = isV2Client(client);
+  const settings = await (v2 ? v2SessionTurnSettings(client, sessionID) : sessionTurnSettings(client, sessionID)).catch(() => null);
   if (!settings) {
     return { ok: false, code: 'prompt_failed', message: 'The session has no earlier turn to take its agent and model from.' };
   }
@@ -292,13 +330,18 @@ async function answerWake(state, auth, wake) {
   let result;
   let thrown = null;
   try {
-    // One text part, with the session's own agent and model named, so the turn runs as the user's last one did.
-    result = await client.session.promptAsync({ path: { id: sessionID }, body: { agent: settings.agent,
-      model: settings.model, ...(settings.variant ? { variant: settings.variant } : {}), parts: [{ type: 'text', text: wake.text }] } });
+    if (v2) {
+      // V2 keeps the session's selected agent and model and takes the message text directly.
+      result = await client.session.prompt({ sessionID, text: wake.text });
+    } else {
+      // One text part, with the session's own agent and model named, so the turn runs as the user's last one did.
+      result = await client.session.promptAsync({ path: { id: sessionID }, body: { agent: settings.agent,
+        model: settings.model, ...(settings.variant ? { variant: settings.variant } : {}), parts: [{ type: 'text', text: wake.text }] } });
+    }
   } catch (error) {
     thrown = error ?? new Error('failed');
   }
-  const outcome = promptOutcome(result, thrown);
+  const outcome = v2 ? promptOutcomeV2(thrown) : promptOutcome(result, thrown);
   const after = await settled;
   if (!outcome.ok) return outcome;
   if (after === 'error') return { ok: false, code: 'prompt_failed', message: 'OpenCode reported an error for the woken turn.' };
@@ -318,14 +361,28 @@ function partsText(parts) {
 // OpenCode finished it, and the cursor stays before it.
 async function answerRead(state, auth, request) {
   if (auth?.type !== 'auth' || !sameToken(auth.token, state.token)) return { ok: false, code: 'bad_token', message: 'Wrong token.' };
-  const sessionID = request.sessionID;
-  const seen = typeof sessionID === 'string' && SESSION.test(sessionID) ? state.sessions.get(sessionID) : undefined;
+  const namedID = request.sessionID;
+  const { target: sessionID, seen } = typeof namedID === 'string' && SESSION.test(namedID)
+    ? resolveSession(state, namedID) : { seen: undefined };
   if (!seen) return { ok: false, code: 'not_fai_session', message: 'That session has not used FAI Browser.' };
   const client = state.clients.get(seen.directory) ?? seen.client;
-  const result = await client.session.messages({ path: { id: sessionID }, query: { limit: READ_LIMIT } });
-  if (result?.error || !Array.isArray(result?.data)) return { ok: false, code: 'read_failed', message: 'OpenCode did not list the messages.' };
-  const list = result.data.filter(item => typeof item?.info?.id === 'string')
-    .sort((a, b) => Number(a.info.time?.created ?? 0) - Number(b.info.time?.created ?? 0));
+  let list;
+  if (isV2Client(client)) {
+    const result = await client.session.context({ sessionID }).catch(() => null);
+    if (!Array.isArray(result)) return { ok: false, code: 'read_failed', message: 'OpenCode did not list the messages.' };
+    list = result.filter(message => typeof message?.id === 'string')
+      .sort((a, b) => Number(a.time?.created ?? 0) - Number(b.time?.created ?? 0))
+      .slice(-READ_LIMIT)
+      .map(message => ({ info: { id: message.id, time: message.time,
+        role: message.type === 'user' ? 'user' : message.type === 'assistant' ? 'assistant' : message.type },
+        parts: message.type === 'user' ? [{ type: 'text', text: typeof message.text === 'string' ? message.text : '' }]
+          : message.content ?? [] }));
+  } else {
+    const result = await client.session.messages({ path: { id: sessionID }, query: { limit: READ_LIMIT } });
+    if (result?.error || !Array.isArray(result?.data)) return { ok: false, code: 'read_failed', message: 'OpenCode did not list the messages.' };
+    list = result.data.filter(item => typeof item?.info?.id === 'string')
+      .sort((a, b) => Number(a.info.time?.created ?? 0) - Number(b.info.time?.created ?? 0));
+  }
   const after = typeof request.after === 'string' ? list.findIndex(item => item.info.id === request.after) : -1;
   const messages = [];
   let cursor = after >= 0 ? request.after : null;
@@ -415,8 +472,8 @@ function start() {
       // Best effort.
     }
   }
-  const state = { token: randomBytes(32).toString('hex'), path, sessions: new Map(), parents: new Map(),
-    clients: new Map(), waiters: new Set(), busy: new Set(), server: null };
+  const state = { token: randomBytes(32).toString('hex'), path, sessions: new Map(), aliases: new Map(),
+    parents: new Map(), clients: new Map(), waiters: new Set(), busy: new Set(), server: null, refs: 0 };
   state.server = createServer(connection => serve(state, connection));
   state.server.on('error', () => {});
   state.server.listen(path, () => {
@@ -442,6 +499,72 @@ function start() {
   return state;
 }
 
+// Record the calling (root) session and, for V1, tag the tool arguments. OpenCode 2 sends the calling session in the
+// MCP call's `_meta` (and validates arguments against the MCP schema), so its hook passes no `args` and the plugin
+// maps that session to its root when a wake or read arrives.
+async function tagCall(state, client, directory, tool, sessionID, args) {
+  try {
+    if (!FAI_TOOL.test(String(tool ?? ''))) return;
+    // Whatever the model wrote there is never passed on.
+    if (args) delete args._faiHostSession;
+    if (!SESSION.test(String(sessionID ?? ''))) return;
+    // A subagent's task session: the wake goes to the conversation the user is in. Unknown: no tag, so no wake.
+    const id = await rootSession(state, client, sessionID).catch(() => null);
+    if (!id) return;
+    state.sessions.delete(id);
+    state.sessions.set(id, { at: Date.now(), client, directory });
+    if (state.sessions.size > MAX_SESSIONS) state.sessions.delete(state.sessions.keys().next().value);
+    if (args) {
+      args._faiHostSession = id;
+    } else {
+      // OpenCode 2's MCP call names the calling session in `_meta`; keep its root mapping here.
+      state.aliases.delete(sessionID);
+      state.aliases.set(sessionID, id);
+      if (state.aliases.size > MAX_SESSIONS * 2) state.aliases.delete(state.aliases.keys().next().value);
+    }
+  } catch {
+    // Never break a tool call because of FAI.
+  }
+}
+
+// The session FAI names (the tagged root on V1, the calling session from `_meta` on V2) and its root conversation.
+function resolveSession(state, sessionID) {
+  const target = state.aliases?.get(sessionID) ?? sessionID;
+  const seen = state.sessions.get(target) ?? state.sessions.get(sessionID);
+  return { target, seen };
+}
+
+// Drop a V2 plugin instance; the last instance in the process closes the channel it opened.
+function release(state, directory, client) {
+  if (state.clients.get(directory) === client) state.clients.delete(directory);
+  for (const [id, seen] of state.sessions) {
+    if (seen.client === client) state.sessions.delete(id);
+  }
+  for (const [id, target] of state.aliases ?? []) {
+    if (!state.sessions.has(target)) state.aliases.delete(id);
+  }
+  state.refs = Math.max(0, (state.refs ?? 1) - 1);
+  if (state.refs > 0) return;
+  try {
+    state.server?.close();
+  } catch {
+    // Already closed.
+  }
+  if (process.env.FAI_OPENCODE_WAKE_TOKEN === state.token) {
+    delete process.env.FAI_OPENCODE_WAKE_SOCKET;
+    delete process.env.FAI_OPENCODE_WAKE_TOKEN;
+    delete process.env.FAI_OPENCODE_PID;
+  }
+  if (process.platform !== 'win32' && state.path) {
+    try {
+      unlinkSync(state.path);
+    } catch {
+      // Already gone.
+    }
+  }
+  if (globalThis[STATE] === state) delete globalThis[STATE];
+}
+
 export const FaiBrowserWake = async input => {
   try {
     if (process.env.FAI_WAKE === '0') return {};
@@ -457,22 +580,8 @@ export const FaiBrowserWake = async input => {
     state.clients.set(directory, client);
     return {
       'tool.execute.before': async (call, output) => {
-        try {
-          if (!FAI_TOOL.test(String(call?.tool ?? ''))) return;
-          const args = output && output.args && typeof output.args === 'object' ? output.args : null;
-          // Whatever the model wrote there is never passed on.
-          if (args) delete args._faiHostSession;
-          if (!SESSION.test(String(call?.sessionID ?? ''))) return;
-          // A subagent's task session: the wake goes to the conversation the user is in. Unknown: no tag, so no wake.
-          const id = await rootSession(state, client, call.sessionID).catch(() => null);
-          if (!id) return;
-          state.sessions.delete(id);
-          state.sessions.set(id, { at: Date.now(), client, directory });
-          if (state.sessions.size > MAX_SESSIONS) state.sessions.delete(state.sessions.keys().next().value);
-          if (args) args._faiHostSession = id;
-        } catch {
-          // Never break a tool call because of FAI.
-        }
+        const args = output && output.args && typeof output.args === 'object' ? output.args : null;
+        await tagCall(state, client, directory, call?.tool, call?.sessionID, args);
       },
       event: async ({ event } = {}) => {
         try {
@@ -486,4 +595,59 @@ export const FaiBrowserWake = async input => {
     console.error('fai-browser: the OpenCode wake plugin is off (could not open its private socket).');
     return {};
   }
+};
+
+// OpenCode 2 plugin: the default definition with an id and setup(). V2 ignores server(), kept for V1 packages.
+export default {
+  id: 'fai-browser',
+  server: FaiBrowserWake,
+  async setup(ctx) {
+    try {
+      if (process.env.FAI_WAKE === '0') return;
+      const session = ctx?.session;
+      if (!['get', 'context', 'prompt'].every(name => typeof session?.[name] === 'function')) return;
+      if (typeof ctx?.tool?.hook !== 'function' || typeof ctx?.event?.subscribe !== 'function') return;
+      let state = globalThis[STATE];
+      if (!state) {
+        state = start();
+        globalThis[STATE] = state;
+      }
+      state.refs = (state.refs ?? 0) + 1;
+      const directory = typeof ctx.location?.directory === 'string' ? ctx.location.directory : '';
+      state.clients.set(directory, ctx);
+      await ctx.tool.hook('execute.before', async event => {
+        // OpenCode 2's MCP client sends the calling session in `_meta` and validates arguments strictly, so record the
+        // session here without changing the arguments (V1 passed the root tag in `_faiHostSession`).
+        await tagCall(state, ctx, directory, event?.tool, event?.sessionID, null);
+      });
+      const controller = new AbortController();
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({
+            types: ['session.status', 'session.idle', 'session.execution.started', 'session.execution.succeeded',
+              'session.execution.failed', 'session.execution.interrupted', 'session.inbox.delivered'],
+            signal: controller.signal,
+          })) {
+            try {
+              onEvent(state, event);
+            } catch {
+              // Never.
+            }
+          }
+        } catch {
+          // Stream ended.
+        }
+      })();
+      return () => {
+        controller.abort();
+        try {
+          release(state, directory, ctx);
+        } catch {
+          // Never.
+        }
+      };
+    } catch {
+      console.error('fai-browser: the OpenCode wake plugin is off (could not open its private socket).');
+    }
+  },
 };

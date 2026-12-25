@@ -72,7 +72,7 @@ The extension should now say it is paired. If not, click **Pair with the FAI ser
 
 ## 3. Restart your agent
 
-Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19 to 1.x; ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
+Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
 
 ```sh
 node src/cli.js install --host claude     # or codex, opencode; add --scope user for all projects

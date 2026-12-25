@@ -168,9 +168,18 @@ test('MCP: _faiHostSession is stripped for every host; without OpenCode\'s chann
   assert.ok(!status.isError, text(status));
   assert.equal((await sessionNow(ctx)).wake, 'none');
 
-  const v2 = await setup(t, { clientInfo: { name: 'opencode', version: '2.0.0' } });
-  await v2.callAs(SES_A, 'fai_browser_status', {});
-  await delay(300);
-  const session = (await v2.api('GET', '/v1/status')).body.sessions[0];
-  assert.equal(session.wake, 'none', 'OpenCode 2 is not supported by this plugin');
+  // OpenCode 2 sends the calling session in _meta (the plugin does not add the tag, which V2's tool validation refuses).
+  const v2 = await setup(t, { clientInfo: { name: 'opencode', version: '2.6.3' } });
+  const status2 = await v2.mcp.callTool('fai_browser_status', {}, { meta: { 'ai.opencode/sessionID': SES_A } });
+  assert.ok(!status2.isError, text(status2));
+  const ready = await until(async () => {
+    const current = await sessionNow(v2);
+    return current?.wake === 'opencode-plugin' ? current : null;
+  }, 'the opencode-plugin capability from _meta');
+  assert.equal(ready.wakeReason, 'ok');
+
+  const noPlugin = await setup(t, { clientInfo: { name: 'opencode', version: '2.6.3' }, plugin: false });
+  const ignored = await noPlugin.mcp.callTool('fai_browser_status', {}, { meta: { 'ai.opencode/sessionID': SES_A } });
+  assert.ok(!ignored.isError, text(ignored));
+  assert.equal((await sessionNow(noPlugin)).wake, 'none', 'no session is honoured without the plugin channel');
 });

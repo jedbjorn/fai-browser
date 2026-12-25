@@ -9,7 +9,7 @@ import { lstatSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FaiBrowserWake } from '../src/opencode-plugin.js';
+import FaiBrowserWakePlugin, { FaiBrowserWake } from '../src/opencode-plugin.js';
 import {
   deliverOpencodePlugin, deliverWake, opencodeChannel, opencodeVersionOk, wakeCapability, wakeText, WAKE_CAPABILITIES,
 } from '../src/wake.js';
@@ -100,6 +100,91 @@ async function loadPlugin(t, client = fakeClient(), { runtime } = {}) {
   return { hooks, dir, client };
 }
 
+// A fake OpenCode 2 plugin context: ctx.session.get/context/prompt, ctx.tool.hook and ctx.event.subscribe.
+function fakeV2Ctx({ parents = {}, messages = [], onPrompt = null } = {}) {
+  const calls = { prompt: [], get: [], context: [] };
+  const hooks = {};
+  let emitEvent = () => {};
+  const ctx = {
+    location: { directory: '/tmp/fai-v2' },
+    session: {
+      get: async ({ sessionID }) => {
+        calls.get.push(sessionID);
+        return { id: sessionID, agent: 'plan', model: { id: 'm1', providerID: 'opencode', variant: 'high' },
+          ...(parents[sessionID] ? { parentID: parents[sessionID] } : {}) };
+      },
+      context: async ({ sessionID }) => {
+        calls.context.push(sessionID);
+        return messages;
+      },
+      prompt: async request => {
+        calls.prompt.push(request);
+        if (onPrompt) return onPrompt(request);
+        setImmediate(() => emitEvent({ type: 'session.execution.started', data: { sessionID: request.sessionID } }));
+        setImmediate(() => emitEvent({ type: 'session.idle', data: { sessionID: request.sessionID } }));
+        return { id: 'msg_inbox_1' };
+      },
+    },
+    tool: {
+      hook: async (name, callback) => {
+        hooks[name] = callback;
+        return { dispose: async () => { delete hooks[name]; } };
+      },
+    },
+    event: {
+      subscribe: async function* ({ signal } = {}) {
+        const queue = [];
+        let wake = null;
+        emitEvent = event => {
+          if (wake) {
+            const resolve = wake;
+            wake = null;
+            resolve();
+          } else queue.push(event);
+        };
+        const onAbort = () => {
+          if (wake) {
+            const resolve = wake;
+            wake = null;
+            resolve();
+          }
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          while (!signal?.aborted) {
+            if (!queue.length) await new Promise(resolve => { wake = resolve; });
+            if (signal?.aborted) break;
+            while (queue.length) yield queue.shift();
+          }
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+      },
+    },
+  };
+  return { ctx, calls, hooks, emit: event => emitEvent(event) };
+}
+
+async function loadPluginV2(t, options = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'fai-oc-v2-'));
+  const saved = { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, FAI_WAKE: process.env.FAI_WAKE };
+  process.env.XDG_RUNTIME_DIR = dir;
+  delete process.env.FAI_WAKE;
+  resetPlugin();
+  t.after(async () => {
+    resetPlugin();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  const fixture = fakeV2Ctx(options);
+  const cleanup = await FaiBrowserWakePlugin.setup(fixture.ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  return { ...fixture, dir, cleanup };
+}
+
 // Speak the wire protocol by hand: returns the parsed answer line (or null when the plugin closed without one).
 function talk(path, lines) {
   return new Promise((resolve, reject) => {
@@ -118,6 +203,36 @@ async function tag(hooks, sessionID, tool = 'fai-browser_fai_browser_open', args
   await hooks['tool.execute.before']({ tool, sessionID, callID: 'call_1' }, output);
   return output.args;
 }
+
+test('plugin V2: records the calling and root session without changing arguments; wakes and reads use the root', async t => {
+  const child = 'ses_cccccccccccccccccccc';
+  const messages = [
+    { id: 'msg_1', type: 'user', text: 'hello', time: { created: 1 } },
+    { id: 'msg_2', type: 'assistant', agent: 'plan', model: { id: 'm1', providerID: 'opencode' },
+      content: [{ type: 'text', text: 'hi there' }], time: { created: 2, completed: 3 } },
+  ];
+  const { hooks, calls, cleanup } = await loadPluginV2(t, { parents: { [child]: SES_A }, messages });
+  const path = process.env.FAI_OPENCODE_WAKE_SOCKET;
+  const auth = { type: 'auth', token: process.env.FAI_OPENCODE_WAKE_TOKEN };
+  const input = { origins: ['https://example.com'] };
+  await hooks['execute.before']({ tool: 'fai-browser_fai_browser_open', sessionID: child, input });
+  assert.deepEqual(input, { origins: ['https://example.com'] }, 'arguments are not changed for V2 validation');
+  assert.deepEqual([...globalThis[STATE].sessions.keys()], [SES_A]);
+  assert.deepEqual(await talk(path, [auth, { type: 'wake', sessionID: child, text: APPROVED }]), { ok: true });
+  assert.deepEqual(calls.prompt, [{ sessionID: SES_A, text: APPROVED }], 'the child id from _meta wakes its root');
+  assert.deepEqual(await talk(path, [auth, { type: 'read', sessionID: child }]), {
+    ok: true,
+    messages: [
+      { id: 'msg_1', role: 'user', text: 'hello', at: 1 },
+      { id: 'msg_2', role: 'agent', text: 'hi there', at: 2 },
+    ],
+    busy: false,
+    cursor: 'msg_2',
+  });
+  cleanup();
+  assert.equal(globalThis[STATE], undefined);
+  assert.equal(process.env.FAI_OPENCODE_WAKE_SOCKET, undefined);
+});
 
 test('plugin: FAI_WAKE=0 or a client without promptAsync turns it off (no socket, no env, no hooks)', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'fai-oc-'));
@@ -488,7 +603,7 @@ test('channel: Windows pipes and Unix sockets require the plugin pid, exact chan
   }
 });
 
-test('capability: opencode-plugin needs the channel, a tagged session and OpenCode 1.19 to 1.x', () => {
+test('capability: opencode-plugin needs the channel, a tagged session and OpenCode 1.19+ or 2.x', () => {
   assert.ok(WAKE_CAPABILITIES.includes('opencode-plugin'));
   const env = { FAI_OPENCODE_WAKE_SOCKET: CHANNEL_PATH, FAI_OPENCODE_WAKE_TOKEN: TOKEN, FAI_OPENCODE_PID: '4242' };
   const base = { host: 'opencode', env, ppid: 4242, opencodeSession: SES_A, opencodeVersion: true };
@@ -498,8 +613,10 @@ test('capability: opencode-plugin needs the channel, a tagged session and OpenCo
   assert.equal(wakeCapability({ ...base, ppid: 1 }), 'none');
   assert.equal(wakeCapability({ ...base, host: 'claude' }), 'none');
   assert.equal(wakeCapability({ ...base, env: { ...env, FAI_WAKE: '0' } }), 'none');
-  for (const version of ['1.19.0', '1.19.5', '1.20.1', '1.99.0']) assert.equal(opencodeVersionOk({ version }), true, version);
-  for (const version of ['1.18.9', '2.0.0', '0.9.1', '', undefined, 'dev']) assert.equal(opencodeVersionOk({ version }), false, String(version));
+  for (const version of ['1.19.0', '1.19.5', '1.20.1', '1.99.0', '2.0.0', '2.6.3']) {
+    assert.equal(opencodeVersionOk({ version }), true, version);
+  }
+  for (const version of ['1.18.9', '0.9.1', '', undefined, 'dev']) assert.equal(opencodeVersionOk({ version }), false, String(version));
 });
 
 // A fake plugin socket for the delivery side: `reply(lines, socket)` decides the answer.
@@ -643,11 +760,18 @@ test('session targeting: Approve/Resume to the request\'s own session, an invite
   assert.equal(outcomes.find(([id]) => id === 'w6')[1].outcome, 'delivered');
   assert.equal(delivered.at(-1).opencodeSession, SES_B);
 
-  // OpenCode 2 (another plugin API): never.
-  const v2 = new AgentSession({ env, host: 'opencode', clientVersion: '2.0.0', ppid: 4242, connect: async () => { throw new Error('offline'); } });
+  // OpenCode 1.18 (before the plugin API FAI uses): never.
+  const old = new AgentSession({ env, host: 'opencode', clientVersion: '1.18.9', ppid: 4242, connect: async () => { throw new Error('offline'); } });
+  old.noteToolCall({}, { opencodeSession: SES_A });
+  assert.equal(old.capability, 'none');
+  assert.match(old.view().note, /no FAI plugin channel/);
+
+  // OpenCode 2: the plugin API changed, the channel and capability are the same.
+  const v2 = new AgentSession({ env, host: 'opencode', clientVersion: '2.6.3', ppid: 4242, connect: async () => { throw new Error('offline'); } });
   v2.noteToolCall({}, { opencodeSession: SES_A });
-  assert.equal(v2.capability, 'none');
-  assert.match(v2.view().note, /no FAI plugin channel/);
+  assert.equal(v2.capability, 'opencode-plugin');
+  assert.equal(v2.hostSessionId, SES_A);
+  assert.equal(v2.view().note, undefined);
 });
 
 test('action decision wakes: delivered to the request\'s own session with the template text, even when a call just saw the request', async () => {

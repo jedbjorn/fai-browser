@@ -411,10 +411,10 @@ export function planInstall({ host, scope = 'project', link = false, force = fal
       defaults: { $schema: 'https://opencode.ai/config.json' },
       snippetFor: snippet,
     }));
-    // The wake plugin (OpenCode 1.19+, below 2) loads from the plugins directory beside that config. Wakes need the
+    // The wake plugin (OpenCode 1.19+ and 2.x) loads from the plugins directory beside that config. Wakes need the
     // server started by OpenCode itself, which the entry above does (absolute node, no wrapper; not --command-name).
     plan.writes.push(planOpencodePlugin(opencodePluginPath({ scope, cwd, home }), { link, force }));
-    plan.notes.push('OpenCode loads FAI\'s wake plugin (plugins/fai-browser.js) at startup; OpenCode 1.19 to 1.x, not with --pure.');
+    plan.notes.push('OpenCode loads FAI\'s wake plugin (plugins/fai-browser.js) at startup; OpenCode 1.19+ and 2.x, not with --pure.');
     skillTarget = scope === 'project' ? join(cwd, '.agents', 'skills', 'fai-browser')
       : join(home, '.agents', 'skills', 'fai-browser');
   }
