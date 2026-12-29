@@ -843,9 +843,9 @@
   }
 
   // Facts of this document alone (never the context it was sent): what the worker unions across the tab's documents.
-  function ownPageFacts(text) {
+  function ownPageFacts() {
     return {
-      purchase: purchasePage({ path: location.pathname, text, payment: pagePayment() }),
+      purchase: purchaseContext(),
       sensitive: pageSensitiveOwn(),
       secretPage: secretMode().ownPage === true,
     };
@@ -2011,7 +2011,7 @@
     if (sensitivePage === null) {
       sensitivePage = false;
       // Open shadow roots count too; a page too large to scan in full counts as sensitive (fail closed).
-      const docs = [document, ...frameByDoc.keys(), ...collectShadowRoots()];
+      const docs = [document, ...frameByDoc.keys(), ...secretInputs.roots];
       let checked = 0;
       outer: for (const doc of docs) {
         for (const field of doc.querySelectorAll('input,select,textarea')) {
@@ -2102,8 +2102,8 @@
   }
 
   // All activation paths refresh contextual gates at their final boundary, after input has yielded.
-  function finalActivation(el, { submit = false, focused = false, approved = false, initialRisk = null, automatic = false } = {}) {
-    observe({ blocks: false });
+  function finalActivation(el, { submit = false, focused = false, approved = false, initialRisk = null, automatic = false, refresh = true } = {}) {
+    if (refresh) refreshActivationContext();
     if (!el?.isConnected || (focused && deepActiveElement() !== el)) throw new PageError('stale', 'The activation target changed');
     if (submit) {
       const resolved = implicitSubmitter(el.form, el);
@@ -2759,14 +2759,34 @@
   }
 
   // Whether the page shows a payment field (top document, readable frames, open shadow roots); fail closed past 2000.
-  function pagePayment() {
+  function pagePayment(roots = collectShadowRoots()) {
     let checked = 0;
-    for (const doc of [document, ...frameByDoc.keys(), ...collectShadowRoots()]) {
+    for (const doc of [document, ...frameByDoc.keys(), ...roots]) {
       for (const field of doc.querySelectorAll('input,select,textarea')) {
         if (++checked > 2000 || paymentField(field)) return true;
       }
     }
     return false;
+  }
+
+  // Purchase decisions use rendered text and payment fields, independently of control enumeration. Both the
+  // observation and the final activation check read these same facts, including readable frames and shadow roots.
+  function purchaseContext(roots = secretInputs.roots) {
+    const bodies = [document, ...frameByDoc.keys()].map(doc => doc.body).filter(Boolean);
+    const text = [...bodies.map(body => body.innerText), ...roots.map(root =>
+      Array.from(root.children, child => child.innerText ?? '').join('\n'))].join('\n');
+    return purchasePage({ path: location.pathname, text, payment: pagePayment(roots) });
+  }
+
+  function refreshActivationContext() {
+    const roots = collectShadowRoots();
+    frameByDoc = collectFrames().frames;
+    flatCaches(roots);
+    sensitivePage = null;
+    secretInputs = { roots, frames: Array.from(frameByDoc.values()) };
+    secretState = null;
+    secretScanned = null;
+    currentPurchase = purchaseContext(roots) || pageContext.purchase;
   }
 
   function gateNames(el, label) {
@@ -2840,9 +2860,9 @@
   }
 
   // Applies the page rules to every described control (observe, after the page text is read).
-  function applyGates(controls, text) {
+  function applyGates(controls) {
     // A purchase page in another document of the tab (an approved frame, or the top seen from one) counts here too.
-    const purchase = purchasePage({ path: location.pathname, text, payment: pagePayment() }) || pageContext.purchase;
+    const purchase = purchaseContext() || pageContext.purchase;
     currentPurchase = purchase;
     for (const control of controls) {
       const el = targets.get(control.id);
@@ -6618,8 +6638,8 @@
     const records = withBlocks ? detectRecords(new Map(Array.from(targets, ([id, el]) => [el, id]))) : null;
     const page = readPage(withBlocks, roots, Array.from(frameByDoc.values()), views, records?.records.length ? records.recordOf : null);
     const { text, stableText, truncated } = page;
-    // The Approve gate's page rules need the page text (a total with an amount): applied once it is read.
-    applyGates(controls, text);
+    // Contextual gates share their purchase facts with the final activation check.
+    applyGates(controls);
     // Semantic revision: bounds, attribute-only changes, live-region churn and off-screen content are excluded,
     // so spinners, tickers and layout shifts do not invalidate every decision. Off-screen controls count by
     // identity, role and href only. Blocks are not hashed: their visible content is already covered by the text
@@ -6699,7 +6719,7 @@
   function frameExtras(crossOrigin, text) {
     const slots = crossOrigin.length ? crossOriginSlots(crossOrigin) : [];
     if (!slots.length && window === window.top) return {};
-    return { ...(slots.length ? { frameSlots: slots } : {}), pageFacts: ownPageFacts(text) };
+    return { ...(slots.length ? { frameSlots: slots } : {}), pageFacts: ownPageFacts() };
   }
 
   function documentScroll() {
@@ -7194,7 +7214,7 @@
         const form = el.form ?? null;
         if (form && !implicitSubmitter(form, el)) throw new PageError('unsupported', 'This form does not submit implicitly');
         const checkedSubmit = { cls: enterClass(el) };
-        finalActivation(el, { submit: true, initialRisk: checkedSubmit });
+        finalActivation(el, { submit: true, initialRisk: checkedSubmit, refresh: false });
         const submit = () => {
           if (!form || submitEvent) return;
           if (el.form !== form) throw new PageError('stale', 'The form changed before submission');
@@ -7219,7 +7239,6 @@
             const validateField = activationGuard(el);
             await realInput().enter(el, submit, async () => {
               await validateField();
-              observe({ blocks: false });
               finalActivation(el, { submit: true, initialRisk: checkedSubmit });
               return true;
             });
@@ -7282,7 +7301,7 @@
         const activation = key.name === 'Space' && !key.modifier && at !== document.body && at !== document.documentElement && !textEntry(at);
         const keyboardRisk = targetRisks.get([...targets].find(([, node]) => node === at)?.[0]);
         const identity = activation ? targetIdentity(at) : null;
-        const validateActivation = async () => {
+        const validateActivation = async (refresh = true) => {
           if (!activation) return true;
           if (!at.isConnected || targetIdentity(at) !== identity) throw new PageError('stale', 'The keyboard target changed');
           const current = assessActionability(at);
@@ -7290,13 +7309,14 @@
           if (pageContext.frame || typeof chrome !== 'undefined' && chrome.runtime?.id) {
             if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) throw new PageError('target_unavailable', 'Frame presentation verification is unavailable');
             const reply = await chrome.runtime.sendMessage({ kind: 'fai.framePoint', point: current.point });
+            refresh = true;
             if (!reply?.ok || !reply.valid || assessActionability(at).state !== 'ready' || targetIdentity(at) !== identity) throw new PageError('target_unavailable', 'The keyboard target is unavailable');
           }
-          finalActivation(at, { focused: true, initialRisk: keyboardRisk });
+          finalActivation(at, { focused: true, initialRisk: keyboardRisk, refresh });
           return true;
         };
         const mods = { shift: key.shift, ctrl: key.ctrl, meta: key.meta };
-        await validateActivation();
+        await validateActivation(false);
         if (realInput()) await realInput().press(at, key.name, mods, validateActivation, () => {
           if (activation) finalActivation(at, { focused: true, initialRisk: keyboardRisk });
         });
