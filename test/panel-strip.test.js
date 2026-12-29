@@ -10,7 +10,7 @@ test.before(async () => { browser = await chromium.launch({ executablePath: proc
 test.after(() => browser?.close());
 const origin = 'https://shop.example';
 const tab = { tabId: 7, origin };
-const pending = { requestId: 'strip-request', client: 'Panel test agent', state: 'pending', mode: 'full', origins: [origin],
+const pending = { requestId: 'strip-request', client: 'Agent', state: 'pending', mode: 'full', origins: [origin],
   currentTab: true, currentTabPage: { ...tab, title: 'Cart' } };
 async function load(t, worker = {}) {
   const page = await panelPage(browser, { providers: ALL_PROVIDERS, gecko: true, worker: { panelTab: tab, ...worker } }, { width: 320, height: 720 });
@@ -237,4 +237,34 @@ test('a long agent name shortens before the site and requested state at 320px', 
   assert.equal(sizes.state, 'asks for Act');
   assert.equal(sizes.fits, true);
   assert.ok(sizes.height <= 58);
+  assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
+});
+
+test('Firefox flex coordinate rounding keeps a fully visible request in one click', async t => {
+  const page = await load(t, { requests: [pending] });
+  await page.evaluate(() => {
+    const bounds = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function() {
+      const rect = bounds.call(this);
+      return this.matches('.strip-phase') ? { ...rect.toJSON(), right: rect.right + 0.0000152587891 } : rect;
+    };
+    window.dispatchEvent(new Event('resize'));
+  });
+  assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Use', 'Act (asked for)', 'Deny']);
+});
+
+test('Resume requires Review when any fact is cut or the request covers more sites', async t => {
+  for (const change of [{ client: 'Long agent name '.repeat(30) }, { origins: [origin, 'https://other.example'] },
+    { stateReason: 'child_tab' }, { origins: ['https://' + 'long-site-name'.repeat(6) + '.example'] }]) {
+    const request = { ...pending, state: 'paused', lease: { tabId: 7 }, ...change };
+    const page = await load(t, { panelTab: { tabId: 7, origin: request.origins[0] }, requests: [request] });
+    if (change.stateReason) {
+      await page.setViewportSize({ width: 160, height: 720 });
+      await page.getByRole('button', { name: 'Review', exact: true }).waitFor();
+      assert.equal(await page.locator('.strip-phase').evaluate(node => node.scrollWidth > node.clientWidth), true);
+    }
+    assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Stop']);
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    assert.equal(await page.evaluate(() => __reviewOpened), true);
+  }
 });

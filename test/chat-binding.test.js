@@ -636,3 +636,52 @@ test('panel grant: chat send returns the exact request id for the existing lease
   assert.equal(joined.body.state, 'active');
   assert.equal(joined.body.request.grant.level, 'full');
 });
+
+test('panel grant: daemon refuses a Page send for a broader request before writing or starting a turn', async t => {
+  for (const origins of [[ORIGIN], [ORIGIN, 'https://other.example'], ['https://*.example.com']]) {
+    const ctx = await setup(t);
+    const first = await ctx.chat('send', { provider: 'claude', text: 'Start here' });
+    const mine = ctx.sessionOf(await ctx.register((await ctx.turn(1)).token));
+    const created = await ctx.api('POST', '/v1/requests', { origins, reason: 'Read these sites', mode: 'read-only' },
+      { headers: mine.headers });
+    assert.equal(created.status, 201);
+    const requestId = created.body.requestId;
+    assert.equal((await ctx.lease(requestId, { tabId: 7 })).requestId, requestId);
+    await ctx.control({});
+    await ctx.release();
+    await ctx.turn(2);
+    await ctx.idle(first.chatId);
+    const before = await ctx.history(first.chatId);
+    const callsBefore = (await ctx.calls()).length;
+    for (const currentTab of [{ tabId: 7, origin: ORIGIN }, null]) {
+      const stale = await ctx.chat('send', { chatId: first.chatId, text: 'Stale page', pageOrigin: 'https://other.example', currentTab });
+      assert.equal(stale.error?.code, 'bad_request');
+      assert.match(stale.error.message, /page changed/);
+      assert.deepEqual((await ctx.history(first.chatId)).messages, before.messages);
+    }
+    const single = origins.length === 1 && origins[0] === ORIGIN;
+    for (const level of ['full', 'read-only']) {
+      await ctx.lease(requestId, { tabId: 7, level: level === 'full' ? 'read-only' : 'full' });
+      const sent = await ctx.chat('send', { chatId: first.chatId, text: 'Change page access', pageOrigin: ORIGIN,
+        currentTab: { tabId: 7, origin: ORIGIN } });
+      if (single) {
+        assert.equal(sent.pageRequestId, requestId);
+        const grant = await ctx.lease(sent.pageRequestId, { tabId: 7, level });
+        assert.equal(grant.grant.level, level);
+        await ctx.idle(first.chatId);
+      } else {
+        assert.equal(sent.error?.code, 'bad_request', JSON.stringify(sent));
+        assert.match(sent.error.message, /This chat's request covers more sites/);
+        assert.equal(sent.pageRequestId, undefined);
+        assert.deepEqual((await ctx.history(first.chatId)).messages, before.messages);
+        assert.equal((await ctx.calls()).length, callsBefore);
+        const request = (await ctx.api('GET', `/v1/requests/${requestId}`)).body;
+        assert.equal(request.grant.level, level === 'full' ? 'read-only' : 'full');
+      }
+    }
+    // Even an older worker that omits Page intent never receives a broader request to regrant.
+    const plain = await ctx.chat('send', { chatId: first.chatId, text: 'Keep working', currentTab: { tabId: 7, origin: ORIGIN } });
+    assert.equal(plain.pageRequestId, single ? requestId : null);
+    await ctx.idle(first.chatId);
+  }
+});

@@ -180,9 +180,13 @@ export function mountPanelStrip(root) {
     line.title = [line.textContent, (view.request?.origins?.length > 1 ? `${view.request.origins.join(', ')}. The agent may move between these sites in its tab.` : ''), detail].filter(Boolean).join('\n');
     if (detail) line.setAttribute('aria-description', detail);
     else line.removeAttribute('aria-description');
+    // Flex children can hide their own text without overflowing the line. Every fact must be visible to consent.
+    // Firefox's fractional flex edges can differ by floating-point noise even when they coincide in layout.
+    const fits = () => line.scrollWidth <= line.clientWidth && [...line.children].every(node => node.scrollWidth <= node.clientWidth
+      && node.getBoundingClientRect().right <= line.getBoundingClientRect().right + 0.001);
+    const reviewRequest = () => (view.request?.origins ?? []).length > 1 || taskWarning(worker, view.request?.requestId) || !fits();
     if (view.kind === 'request') {
-      if ((view.request.origins ?? []).length > 1 || taskWarning(worker, view.request.requestId)
-        || [...line.querySelectorAll('.strip-site, .strip-phase')].some(n => n.scrollWidth > n.clientWidth)) button('Review', () => finish(chrome.action.openPopup()));
+      if (reviewRequest()) button('Review', () => finish(chrome.action.openPopup()));
       else for (const [name, level] of [['Use', 'read-only'], ['Act', 'full']]) {
         const asked = levelName(requestedLevel(view.request)) === name;
         button(`${name}${asked ? ' (asked for)' : ''}`, () => grant(view, level));
@@ -191,17 +195,15 @@ export function mountPanelStrip(root) {
         ...(view.request.currentTab ? { currentTab: true } : {}) }))));
     } else if (['working', 'paused'].includes(view.kind)) {
       if (view.kind === 'working') button('Pause', () => finish(call(bound(view, { type: 'pause', requestId: view.session.requestId }))));
+      else if (reviewRequest()) button('Review', () => finish(chrome.action.openPopup()));
       else button('Resume', () => grant(view, view.session.level));
       button('Stop', () => finish(call(bound(view, worker.session?.requestId === view.session.requestId ? { type: 'stop', requestId: view.session.requestId }
         : { type: 'deny', requestId: view.request.requestId }))));
     } else if (view.kind === 'approval') {
       const bundle = view.bundle;
       const single = !bundle.ask && bundle.entries?.length === 1;
-      const fits = single && [...line.querySelectorAll('.approval-fixed')].every(n => n.scrollWidth <= n.clientWidth
-        && n.getBoundingClientRect().right <= line.getBoundingClientRect().right)
-        && line.scrollWidth <= line.clientWidth;
       const decision = choice => finish(decideBundle(bundle, choice, bound(view, {})).finally(refresh));
-      if (fits && !bundle.entries[0].note && !bundle.entries[0].pageChanged) button('Approve once', () => decision('approve'));
+      if (single && fits() && entry.kind !== 'dialog' && !entry.note && !entry.pageChanged) button('Approve once', () => decision('approve'));
       else {
         line.classList.remove('approval-line');
         line.textContent = `${bundleItems(bundle).length} things to approve`;

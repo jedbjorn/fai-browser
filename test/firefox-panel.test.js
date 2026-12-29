@@ -263,3 +263,44 @@ test('Firefox: captured OpenCode 2 models and variants send through the existing
   await panel(scenarios()['no-provider']);
   await until("return document.body.textContent.includes('OpenCode 2 or later is needed for FAI chats.');");
 });
+
+test('Firefox: full request facts approve directly; cut labels and page dialogs require Review', { skip }, async () => {
+  await marionette.send('WebDriver:SetWindowRect', { width: 1100, height: 800 });
+  await panel({ ...scenarios()['first-open'], worker: { panelTab: { tabId: 7, origin: 'https://shop.example' },
+    requests: [{ requestId: 'ff-request', state: 'pending', client: 'Agent', mode: 'read-only', origins: ['https://shop.example'] }] } });
+  await run(`document.getElementById('panel-strip').style.width = '320px'; window.dispatchEvent(new Event('resize'));`);
+  const facts = await run(`const line = document.getElementById('strip-line'); return { width: line.clientWidth, scroll: line.scrollWidth,
+    parts: [...line.children].map(n => ({ text: n.textContent, width: n.clientWidth, scroll: n.scrollWidth,
+      right: n.getBoundingClientRect().right, edge: line.getBoundingClientRect().right })),
+    buttons: [...document.querySelectorAll('#strip-actions button')].map(n => n.textContent) };`);
+  assert.deepEqual(facts.buttons, ['Use (asked for)', 'Act', 'Deny'], JSON.stringify(facts));
+  const entry = { id: 'entry', kind: 'click', cls: 'delete', label: 'Delete all 4,512 customer records permanently',
+    origin: 'https://shop.example', host: 'shop.example' };
+  await panel({ ...scenarios()['first-open'], worker: { panelTab: { tabId: 7, origin: entry.origin },
+    bundles: [{ id: 'ff-label', version: 1, tabId: 7, entries: [entry] }] } });
+  for (const [width, label] of [[320, 'Review'], [900, 'Approve once'], [320, 'Review']]) {
+    await run(`document.getElementById('panel-strip').style.width = arguments[0] + 'px';
+      window.dispatchEvent(new Event('resize'));`, [width]);
+    await until(`return document.querySelector('#strip-actions button')?.textContent === arguments[0];`, [label]);
+    assert.deepEqual(await run("return [...document.querySelectorAll('#strip-actions button')].map(n => n.textContent);"), [label, 'Deny']);
+    if (label === 'Approve once') assert.equal(await run(`const line = document.getElementById('strip-line');
+      return [...line.children].every(n => n.scrollWidth <= n.clientWidth && n.getBoundingClientRect().right <= line.getBoundingClientRect().right);`), true);
+  }
+  await run(`__scenario.worker.bundles[0].version++; __scenario.worker.bundles[0].entries[0].kind = 'dialog';
+    document.getElementById('panel-strip').style.width = '900px'; window.dispatchEvent(new Event('resize'));`);
+  await until("return document.querySelector('#strip-actions button')?.textContent === 'Review';");
+  assert.equal(await run("return [...document.querySelectorAll('#strip-actions button')].some(n => n.textContent === 'Approve once');"), false);
+});
+
+test('Firefox: the composer keeps a refused Page draft and Review opens the existing approval popup', { skip }, async () => {
+  const message = "This chat's request covers more sites. Review it to change access.";
+  await panel({ ...scenarios()['first-open'], gecko: true, worker: { panelTab: { tabId: 7, origin: 'https://shop.example' } },
+    sendError: { code: 'bad_request', message } });
+  await run(`document.getElementById('page-level').value = 'full'; document.getElementById('text').value = 'Read this page';
+    document.getElementById('composer').requestSubmit();`);
+  await until("return !document.getElementById('composer-error').hidden;");
+  assert.equal(await run("return document.getElementById('text').value;"), 'Read this page');
+  assert.ok((await run("return document.getElementById('composer-error').textContent;")).startsWith(message));
+  await click('#composer-error button');
+  assert.equal(await run('return __reviewOpened;'), true);
+});

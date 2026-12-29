@@ -311,6 +311,28 @@ test('a refused turn shows FAI\'s line and the chat stays usable; Stop ends a ru
   assert.equal(await running.isEnabled('#text'), true);
 });
 
+test('a broader chat request keeps the Page draft and offers Review beside the composer refusal', async t => {
+  const message = "This chat's request covers more sites. Review it to change access.";
+  const page = await open(t, { gecko: true, worker: { panelTab: { tabId: 7, origin: 'https://shop.example' } },
+    sendError: { code: 'bad_request', message } });
+  await openFromDrawer(page, 'chat_a');
+  const count = await page.locator('#messages li').count();
+  for (const level of ['full', 'read-only']) {
+    await page.selectOption('#page-level', level);
+    await page.fill('#text', 'Read this page');
+    await page.click('#send');
+    await page.waitForSelector('#composer-error:not([hidden])');
+    assert.ok((await page.textContent('#composer-error')).startsWith(message));
+    assert.equal(await page.inputValue('#text'), 'Read this page');
+    assert.equal(await page.locator('#messages li').count(), count);
+    await page.evaluate(() => { globalThis.__review = document.querySelector('#composer-error button'); __review?.focus(); });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => __review === document.querySelector('#composer-error button') && document.activeElement === __review), true);
+    await page.locator('#composer-error').getByRole('button', { name: 'Review', exact: true }).click();
+    assert.equal(await page.evaluate(() => __reviewOpened), true);
+  }
+});
+
 test('a failed turn offers "Start a new chat": same provider and model, the last message in the composer, no files', async t => {
   const failed = (chatId, code) => ({ id: `f-${chatId}`, role: 'fai', text: '', code, exit: 1, at: new Date().toISOString() });
   const page = await open(t, { transcripts: { chat_a: [...CONVERSATION, failed('chat_a', 'chat_timed_out')],
