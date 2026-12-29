@@ -53,7 +53,8 @@ export function detectHost(clientInfo, env = process.env) {
   if (name === 'claude-code' || name.startsWith('claude-code')) return 'claude';
   if (name === 'codex-mcp-client' || name.startsWith('codex')) return 'codex';
   if (name === 'opencode' || name.startsWith('opencode')) return 'opencode';
-  if (name === 'pi' || name.startsWith('pi-')) return 'pi';
+  // pi's MCP client says `pi`; the package name too, never any other pi-* name.
+  if (name === 'pi' || name === 'pi-coding-agent') return 'pi';
   if (name) return 'unknown';
   if (env.OPENCODE || env.FAI_OPENCODE_PID) return 'opencode';
   // Only the extension's MCP child receives this socket, never pi's bash-tool children.

@@ -352,7 +352,8 @@ const PI_SESSION = '01a1c20b-3ac0-7271-9837-9f9f0bd19838';
 test('pi: host from clientInfo "pi"; the environment alone needs the extension\'s socket variable', () => {
   assert.equal(detectHost({ name: 'pi' }, {}), 'pi');
   assert.equal(detectHost({ name: 'pi-coding-agent' }, {}), 'pi');
-  assert.equal(detectHost({ name: 'pipeline' }, {}), 'unknown', 'only pi or pi-*');
+  assert.equal(detectHost({ name: 'pipeline' }, {}), 'unknown');
+  assert.equal(detectHost({ name: 'pi-hole-mcp' }, {}), 'unknown', 'only pi itself, never any pi-* client');
   assert.equal(detectHost(null, { PI_CODING_AGENT: 'true', AI_AGENT: 'pi' }), 'unknown',
     'a bash-tool child inherits these: not enough');
   assert.equal(detectHost(null, { PI_CODING_AGENT: 'true', FAI_PI_WAKE_SOCKET: '/run/user/1000/fai-pi-x/7.sock' }), 'pi');

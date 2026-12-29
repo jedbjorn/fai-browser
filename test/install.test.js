@@ -425,7 +425,7 @@ test('pi project install writes the stamped loader and the shared skill; a rerun
   const loader = read(join(project, '.pi', 'extensions', 'fai-browser.js'));
   const lines = loader.trimEnd().split('\n');
   assert.match(lines[0], /^\/\/ fai-browser \d+\.\d+\.\d+ \(managed by `fai-browser install --host pi`\): re-run install to update$/);
-  assert.equal(lines[1], `import activate from ${JSON.stringify(PI_EXTENSION_PATH)};`);
+  assert.equal(lines[1], `import activate from ${JSON.stringify(pathToFileURL(PI_EXTENSION_PATH).href)};`);
   const options = JSON.parse(/^export default pi => activate\(pi, (\{.*\})\);$/.exec(lines[2])[1]);
   assert.deepEqual(options, { command: NODE, args: [MCP_ENTRY] });
   assert.ok(existsSync(join(project, '.agents', 'skills', 'fai-browser', 'SKILL.md')));
@@ -447,6 +447,11 @@ test('pi user install honours PI_CODING_AGENT_DIR and FAI_HOME; --command-name; 
   assert.equal(custom.code, 0, custom.stderr);
   const loader = read(join(agentDir, 'extensions', 'fai-browser.js'));
   assert.match(loader, /activate\(pi, \{"command":"fai-browser-mcp","args":\[\],"env":\{"FAI_HOME":"\/data\/fai"\}\}\);/);
+
+  // A project install next to the user loader (or the other way round) says pi would load both.
+  const both = install(['--host', 'pi']);
+  assert.equal(both.code, 0);
+  assert.match(both.stderr, /is a fai-browser loader too: pi would load both/);
 
   const always = install(['--host', 'pi', '--always-load']);
   assert.equal(always.code, 1);
@@ -472,6 +477,7 @@ test('pi: a loader fai-browser did not write is refused without --force; a stamp
   assert.equal(updated.code, 0);
   assert.equal(updated.json.writes[0].action, 'update');
   assert.ok(read(path).includes(JSON.stringify(NODE)));
+  assert.equal(backups(dir).length, 1, 'regenerating a loader of ours makes no backup');
 });
 
 test('pi: a path pi would interpolate is refused with the snippet', async () => {

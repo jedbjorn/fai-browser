@@ -14,6 +14,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync
 import { copyFile, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PACKAGE_ROOT } from './paths.js';
 import { safeConfigValue } from './pi-wake.js';
 
@@ -237,7 +238,7 @@ export function piAgentDir(env = process.env, home = homedir()) {
 export function piLoader({ command, args, env }) {
   const options = { command, args, ...(env ? { env } : {}) };
   return `// fai-browser ${VERSION} (managed by \`fai-browser install --host pi\`): re-run install to update\n`
-    + `import activate from ${JSON.stringify(PI_EXTENSION)};\n`
+    + `import activate from ${JSON.stringify(pathToFileURL(PI_EXTENSION).href)};\n`
     + `export default pi => activate(pi, ${JSON.stringify(options)});\n`;
 }
 
@@ -255,7 +256,9 @@ function planPiLoader(path, server, force) {
     throw new InstallError(`${path} is not a loader installed by fai-browser; rerun with --force to replace it`, {
       exitCode: 2, snippet: content, path });
   }
-  return { path, action: current === null ? 'create' : 'update', content, backup: current !== null };
+  // A loader of ours is regenerated, not edited by hand: only a foreign file replaced with --force is backed up.
+  return { path, action: current === null ? 'create' : 'update', content,
+    backup: current !== null && !PI_MARKER.test(current) };
 }
 
 function skillFiles() {
@@ -439,6 +442,12 @@ export function planInstall({ host, scope = 'project', link = false, force = fal
     const loader = scope === 'project' ? join(cwd, '.pi', 'extensions', 'fai-browser.js')
       : join(piAgentDir(env, home), 'extensions', 'fai-browser.js');
     plan.writes.push(planPiLoader(loader, server, force));
+    // Both scopes loaded means two FAI extensions in one pi: the first serves, the other stands down, but say so.
+    const other = scope === 'project' ? join(piAgentDir(env, home), 'extensions', 'fai-browser.js')
+      : join(cwd, '.pi', 'extensions', 'fai-browser.js');
+    if (existsSync(other)) {
+      plan.notes.push(`${other} is a fai-browser loader too: pi would load both (only the first serves); remove one.`);
+    }
     if (scope === 'project') {
       plan.notes.push('pi loads project extensions only after you trust the project (or run pi with --approve); '
         + '--scope user loads it everywhere.');

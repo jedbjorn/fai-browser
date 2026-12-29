@@ -4,8 +4,11 @@
 //
 // - registers the fai-browser MCP server (exposure direct) with a wake socket, token and session id in that server's
 //   env only: not in pi's process.env, so bash-tool commands never see them;
-// - listens on an authenticated unix socket `<runtime dir>/fai-pi-XXXXXX/<pi pid>.sock` (0700) and turns one FAI wake
-//   (src/pi-wake.js) into pi.sendUserMessage: a new turn when idle, a follow-up when busy;
+// - listens on an authenticated unix socket `<runtime dir>/fai-pi-<pid>-XXXXXX/<pi pid>.sock` (0700) and turns one FAI
+//   wake (src/pi-wake.js) into pi.sendUserMessage: a new turn when idle, a follow-up when busy. pi's sendUserMessage is
+//   fire and forget (a compaction in progress, no model or no API key fail later, out of sight), so the socket answers
+//   ok only once pi shows it took the message: its input event (queued as a follow-up) or before_agent_start (a turn
+//   starts with it), within CONFIRM_MS; otherwise an error, and FAI shows the user the copy line;
 // - copies the server's instructions into the system prompt (pi does not show MCP server instructions to the model).
 //
 // Fail closed: an old pi, a listen failure, an unsafe value or an mcp.json fai-browser entry means no wake (FAI then shows
@@ -23,6 +26,10 @@ import {
 export const MIN_PI_VERSION = '1.2.0';
 export const WAKES_PER_MINUTE = 12;
 const SOCKET_IDLE_MS = 2_000;
+// How long a wake may take to show up in pi as taken (FAI's side waits 3 s in all).
+export const CONFIRM_MS = 2_000;
+// One FAI extension per pi process: a project and a user loader both loaded would otherwise run two sockets.
+const GUARD = Symbol.for('fai-browser.pi-extension');
 const MAX_INSTRUCTIONS = 4_096;
 // FAI's calls may wait for the user's approval (up to about 105 s by default); pi's own default is 60 s.
 const TOOL_TIMEOUT_S = 130;
@@ -31,18 +38,24 @@ const SECTION = 'fai-browser';
 const MAPPING = `pi: FAI's tools are named ${PI_TOOL_PREFIX}<tool> here; where FAI says fai_browser_open (or any `
   + `fai_browser_<tool>), call ${PI_TOOL_PREFIX}fai_browser_open (${PI_TOOL_PREFIX}fai_browser_<tool>).`;
 
-/** a >= b for dotted versions ("1.5.0" >= "1.2.0"); a missing or odd version compares false. */
+/**
+ * a >= b for dotted versions ("1.5.0" >= "1.2.0"); a prerelease is below its release ("1.2.0-beta" < "1.2.0"); a
+ * missing or odd version compares false.
+ */
 export function versionAtLeast(a, b) {
-  const parse = value => String(value ?? '').split('-')[0].split('.').map(part => Number.parseInt(part, 10));
+  const parse = value => {
+    const [core, ...pre] = String(value ?? '').split('-');
+    return { parts: core.split('.').map(part => (/^\d+$/.test(part) ? Number(part) : Number.NaN)), pre: pre.length > 0 };
+  };
   const left = parse(a);
   const right = parse(b);
-  if (left.length < 2 || left.some(Number.isNaN)) return false;
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const x = left[i] ?? 0;
-    const y = right[i] ?? 0;
+  if (left.parts.length < 2 || left.parts.some(Number.isNaN)) return false;
+  for (let i = 0; i < Math.max(left.parts.length, right.parts.length); i += 1) {
+    const x = left.parts[i] ?? 0;
+    const y = right.parts[i] ?? 0;
     if (x !== y) return x > y;
   }
-  return true;
+  return !left.pre || right.pre;
 }
 
 // pi maps this import to its own copy; outside pi (or an old pi) it fails: unknown.
@@ -84,8 +97,9 @@ export function socketBases(env = process.env, uid = process.getuid?.() ?? null)
 }
 
 /**
- * Remove `base/fai-pi-*` directories this user owns whose `<pid>.sock` names a pid that no longer runs (pi crashed or
- * was killed). Directories of live pids, of other users and without a socket are left alone.
+ * Remove `base/fai-pi-*` directories this user owns whose pid (in the name, `fai-pi-<pid>-XXXXXX`, or the `<pid>.sock`
+ * inside) no longer runs: pi crashed or was killed, before or after it listened. Directories of live pids, of other
+ * users and with no pid to go by are left alone.
  */
 export function sweepStale(base, { uid = process.getuid?.() ?? null, pid = process.pid, alive = pidAlive } = {}) {
   let entries;
@@ -104,9 +118,10 @@ export function sweepStale(base, { uid = process.getuid?.() ?? null, pid = proce
     } catch {
       continue;
     }
+    const named = /^fai-pi-(\d+)-/.exec(name);
     const socket = files.map(file => /^(\d+)\.sock$/.exec(file)).find(Boolean);
-    if (!socket) continue;
-    const owner = Number(socket[1]);
+    if (!named && !socket) continue;
+    const owner = Number((named ?? socket)[1]);
     if (owner === pid || owner <= 1 || alive(owner)) continue;
     try {
       rmSync(dir, { recursive: true, force: true });
@@ -162,13 +177,18 @@ export default async function activate(pi, options = {}, deps = {}) {
   // The loader's own env (FAI_HOME): only values pi will not interpolate.
   const baseEnv = Object.fromEntries(Object.entries(options.env ?? {})
     .filter(([key, value]) => /^[A-Z_][A-Z0-9_]*$/.test(key) && safeConfigValue(value)));
+  // An unknown version is unsupported: below 1.2.0 a starting run is not busy yet and sections can drop mid-run.
   const supported = typeof pi?.registerMcpServer === 'function' && typeof pi?.sendUserMessage === 'function'
-    && (version === null || versionAtLeast(version, MIN_PI_VERSION));
+    && typeof pi?.on === 'function' && versionAtLeast(version, MIN_PI_VERSION);
+  const global = deps.global ?? globalThis;
+  const self = Symbol('instance');
   const usable = safeConfigValue(command) && args.every(safeConfigValue);
   const notified = new Set();
   // The live socket of this instance: {server, dir, path, token, sessionId, ctx, wakes}.
   let current = null;
   let chain = Promise.resolve();
+  // Wakes handed to pi and not yet seen taken: {text, inputSeen, settle(delivery | null)}.
+  const pending = [];
 
   const notify = (ctx, key, message, type = 'warning') => {
     if (notified.has(key)) return;
@@ -203,7 +223,9 @@ export default async function activate(pi, options = {}, deps = {}) {
     let done = false;
     socket.setEncoding('utf8');
     socket.on('error', () => {});
-    socket.setTimeout(SOCKET_IDLE_MS, () => socket.destroy());
+    socket.setTimeout(SOCKET_IDLE_MS, () => {
+      if (!done) socket.destroy();
+    });
     const reply = answer => {
       if (done) return;
       done = true;
@@ -216,16 +238,29 @@ export default async function activate(pi, options = {}, deps = {}) {
       record.wakes = record.wakes.filter(time => at - time < 60_000);
       if (record.wakes.length >= WAKES_PER_MINUTE) return fail('busy_limit');
       record.wakes.push(at);
+      // Waiting for pi now, not for the client: the idle timeout no longer applies.
+      socket.setTimeout(0);
+      let timer = null;
+      const entry = { text, inputSeen: false, settle: null };
+      entry.settle = delivery => {
+        clearTimeout(timer);
+        const index = pending.indexOf(entry);
+        if (index < 0) return;
+        pending.splice(index, 1);
+        if (delivery) reply({ type: 'ok', delivery });
+        else fail('not_started');
+      };
+      pending.push(entry);
+      timer = setTimeout(() => entry.settle(null), CONFIRM_MS);
+      timer.unref?.();
       try {
-        // Only the ctx of this session's own session_start: after a switch it would be stale.
-        const idle = record.ctx.isIdle();
-        // followUp, not steer: a wake never cuts into a tool sequence already running.
-        pi.sendUserMessage(text, idle ? { expandPromptTemplates: false }
-          : { deliverAs: 'followUp', expandPromptTemplates: false });
-        return reply({ type: 'ok', delivery: idle ? 'turn' : 'followUp' });
+        // Always followUp, never a steer: a wake never cuts into a run already going. pi ignores it when idle (a new
+        // turn starts), so there is no isIdle-then-send race. Never a /command.
+        pi.sendUserMessage(text, { deliverAs: 'followUp', expandPromptTemplates: false });
       } catch {
-        return fail('failed');
+        entry.settle(null);
       }
+      return undefined;
     };
     socket.on('data', chunk => {
       if (done) return;
@@ -261,7 +296,7 @@ export default async function activate(pi, options = {}, deps = {}) {
       sweepStale(base, { uid, pid });
       let dir;
       try {
-        dir = mkdtempSync(join(base, 'fai-pi-'));
+        dir = mkdtempSync(join(base, `fai-pi-${pid}-`));
       } catch {
         continue;
       }
@@ -357,20 +392,50 @@ export default async function activate(pi, options = {}, deps = {}) {
       notify(ctx, 'version', `FAI Browser needs pi ${MIN_PI_VERSION} or newer`);
       return undefined;
     }
+    // Claimed before any await: of two FAI extensions in one session (a project and a user loader), the first serves.
+    let sessionId = null;
+    try {
+      sessionId = String(ctx?.sessionManager?.getSessionId?.() ?? '') || null;
+    } catch {
+      sessionId = null;
+    }
+    const holder = global[GUARD];
+    if (holder && holder.owner !== self && holder.sessionId === sessionId) {
+      notify(ctx, 'twice', 'FAI Browser is installed twice (project and user extensions); the first one serves this '
+        + 'session. Remove one of the fai-browser.js loaders');
+      return undefined;
+    }
+    global[GUARD] = { owner: self, sessionId };
     // Serialized: a second session_start waits for the first, then finds the socket already there.
     chain = chain.then(() => start(ctx)).catch(() => {});
     return chain;
   });
 
   pi.on('session_shutdown', () => {
+    if (global[GUARD]?.owner === self) delete global[GUARD];
+    for (const entry of [...pending]) entry.settle(null);
     chain = chain.then(() => closeCurrent()).catch(() => {});
     // Close now as well: pi may exit before the chain runs.
     closeCurrent();
     return chain;
   });
 
+  // A wake handed to pi shows up here first: queued as a follow-up (pi is busy) it is taken; otherwise a turn is about
+  // to start with it, which before_agent_start confirms (after pi checked the model and its key).
+  pi.on('input', event => {
+    if (event?.source !== 'extension') return undefined;
+    const entry = pending.find(item => !item.inputSeen && item.text === event.text);
+    if (!entry) return undefined;
+    entry.inputSeen = true;
+    if (event.streamingBehavior === 'followUp') entry.settle('followUp');
+    return undefined;
+  });
+
   pi.on('before_agent_start', event => {
     if (!supported) return undefined;
+    if (event?.messageType === 'user') {
+      pending.find(item => item.inputSeen && item.text === event.prompt)?.settle('turn');
+    }
     let tools = [];
     try {
       tools = pi.getAllTools?.() ?? [];

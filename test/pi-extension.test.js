@@ -18,17 +18,31 @@ function runtimeDir(t) {
   return dir;
 }
 
-function fakePi({ registerMcpServer = true, tools = [] } = {}) {
+// `mode` stands in for what pi does with a sent message, as pi 1.5.0 does it: idle (input event, then
+// before_agent_start: a turn), busy (input event with streamingBehavior followUp: queued), nomodel (input event, then
+// pi throws for want of a model or key, out of sight: no turn), silent (nothing, e.g. a compaction in progress).
+function fakePi({ registerMcpServer = true, tools = [], mode = 'idle' } = {}) {
   const handlers = new Map();
   const pi = {
     registrations: [],
     sent: [],
     tools,
+    mode,
     on(event, handler) {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     sendUserMessage(text, options) {
       pi.sent.push(options === undefined ? [text] : [text, options]);
+      const behaviour = pi.mode;
+      setImmediate(async () => {
+        if (behaviour === 'silent') return;
+        await pi.emit('input', { type: 'input', text, source: 'extension',
+          streamingBehavior: behaviour === 'busy' ? options?.deliverAs : undefined });
+        if (behaviour === 'idle') {
+          await pi.emit('before_agent_start', { type: 'before_agent_start', messageType: 'user', prompt: text,
+            systemPromptOptions: { sections: {} } });
+        }
+      });
     },
     getAllTools() {
       return pi.tools;
@@ -59,7 +73,7 @@ function fakeCtx({ sessionId = SESSION_A, idle = true, cwd = '/nowhere', trusted
 async function started(t, { deps = {}, options = OPTIONS, pi = fakePi(), ctx = fakeCtx() } = {}) {
   const runtime = deps.runtime ?? runtimeDir(t);
   const agentDir = deps.agentDir ?? join(runtime, 'agent');
-  await activate(pi, options, { version: '1.5.0', env: { XDG_RUNTIME_DIR: runtime }, agentDir, ...deps });
+  await activate(pi, options, { version: '1.5.0', env: { XDG_RUNTIME_DIR: runtime }, agentDir, global: {}, ...deps });
   await pi.emit('session_start', { type: 'session_start', reason: 'startup' }, ctx);
   t.after(() => pi.emit('session_shutdown', { type: 'session_shutdown' }, ctx));
   return { pi, ctx, runtime, registration: pi.registrations.at(-1) };
@@ -81,25 +95,73 @@ test('session_start: a 0700 dir with <pid>.sock, and the server registered with 
   assert.equal(config.env.FAI_PI_SESSION_ID, SESSION_A);
   assert.match(config.env.FAI_PI_WAKE_TOKEN, /^[A-Za-z0-9_-]{43}$/);
   const socket = config.env.FAI_PI_WAKE_SOCKET;
-  assert.ok(socket.startsWith(`${runtime}/fai-pi-`));
+  assert.ok(socket.startsWith(`${runtime}/fai-pi-${process.pid}-`));
   assert.ok(socket.endsWith(`/${process.pid}.sock`));
   const dir = lstatSync(join(socket, '..'));
   assert.equal(dir.mode & 0o777, 0o700);
   assert.ok(lstatSync(socket).isSocket());
 });
 
-test('wakes: a wrong token is refused; idle starts a turn, busy queues a follow-up', async t => {
-  const { pi, ctx, registration } = await started(t);
+test('wakes: a wrong token is refused; ok only once pi shows it took the wake (a turn, or a queued follow-up)', async t => {
+  const { pi, registration } = await started(t);
   const env = registration.config.env;
   const wrong = await deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: 'x'.repeat(43), text: '[FAI Browser] x' });
   assert.deepEqual([wrong.ok, wrong.message], [false, 'unauthorized']);
   assert.equal(pi.sent.length, 0);
 
   assert.deepEqual(await wake(env), { ok: true, reply: 'turn' });
-  assert.deepEqual(pi.sent.at(-1), ['[FAI Browser] The user resumed tab request req_1.', { expandPromptTemplates: false }]);
-  ctx.idle = false;
+  // Always followUp (pi ignores it when idle), so there is no isIdle-then-send race; never a /command.
+  assert.deepEqual(pi.sent.at(-1), ['[FAI Browser] The user resumed tab request req_1.',
+    { deliverAs: 'followUp', expandPromptTemplates: false }]);
+  pi.mode = 'busy';
   assert.deepEqual(await wake(env, '[FAI Browser] busy'), { ok: true, reply: 'followUp' });
-  assert.deepEqual(pi.sent.at(-1), ['[FAI Browser] busy', { deliverAs: 'followUp', expandPromptTemplates: false }]);
+});
+
+test('wakes: a message pi never turns into a turn (no model, a compaction) is not acknowledged', async t => {
+  const { pi, registration } = await started(t);
+  const env = registration.config.env;
+  for (const mode of ['nomodel', 'silent']) {
+    pi.mode = mode;
+    const started_ = Date.now();
+    const outcome = await wake(env, `[FAI Browser] ${mode}`);
+    assert.deepEqual([outcome.ok, outcome.code, outcome.message], [false, 'refused', 'not_started'], mode);
+    assert.ok(Date.now() - started_ < 3_000);
+  }
+  // A send that throws at once fails at once.
+  pi.mode = 'idle';
+  pi.sendUserMessage = () => { throw new Error('Agent is already processing'); };
+  assert.deepEqual((await wake(env)).message, 'not_started');
+});
+
+test('pi\'s own environment never gets the wake variables', async t => {
+  const before = Object.keys(process.env).filter(key => key.startsWith('FAI_PI_'));
+  const runtime = runtimeDir(t);
+  // pi's real process.env is what the extension reads; the sockets still go to the test's own directory.
+  await started(t, { deps: { env: process.env, runtime, bases: [runtime] } });
+  assert.deepEqual(Object.keys(process.env).filter(key => key.startsWith('FAI_PI_')), before);
+  assert.deepEqual(before, []);
+});
+
+test('two FAI extensions in one pi (project and user loaders): the first serves, the second stands down once', async t => {
+  const global = {};
+  const runtime = runtimeDir(t);
+  const ctx = fakeCtx();
+  const first = fakePi();
+  const second = fakePi();
+  await activate(first, OPTIONS, { version: '1.5.0', env: { XDG_RUNTIME_DIR: runtime }, agentDir: join(runtime, 'a'), global });
+  await activate(second, OPTIONS, { version: '1.5.0', env: { XDG_RUNTIME_DIR: runtime }, agentDir: join(runtime, 'a'), global });
+  await Promise.all([first.emit('session_start', {}, ctx), second.emit('session_start', {}, ctx)]);
+  t.after(() => first.emit('session_shutdown', {}, ctx));
+  assert.equal(first.registrations.length, 1);
+  assert.equal(second.registrations.length, 0);
+  assert.equal(ctx.notes.filter(([message]) => /installed twice/.test(message)).length, 1);
+  assert.equal(readdirSync(runtime).filter(name => name.startsWith('fai-pi-')).length, 1);
+  // After the first shuts down, a new session is served again.
+  await first.emit('session_shutdown', {}, ctx);
+  ctx.sessionId = SESSION_B;
+  await second.emit('session_start', {}, ctx);
+  assert.equal(second.registrations.length, 1);
+  await second.emit('session_shutdown', {}, ctx);
 });
 
 test('wakes: text without the prefix, too long or with control characters is refused; 12 a minute', async t => {
@@ -120,7 +182,7 @@ test('wakes: text without the prefix, too long or with control characters is ref
     assert.equal(await raw(text), '{"type":"error","code":"bad_text"}');
   }
   assert.equal(pi.sent.length, 0);
-  for (let i = 0; i < 12; i += 1) assert.equal((await wake(env)).ok, true);
+  for (let i = 0; i < 12; i += 1) assert.equal((await wake(env)).ok, true, `wake ${i}`);
   const limited = await wake(env);
   assert.deepEqual([limited.ok, limited.message], [false, 'busy_limit']);
   assert.equal(pi.sent.length, 12);
@@ -167,9 +229,13 @@ test('stale sibling dirs of dead pids are swept; live ones, foreign names and so
   const live = make('fai-pi-live01', `${process.ppid}.sock`);
   const empty = make('fai-pi-empty1');
   const other = make('other-dir', '4000000.sock');
+  // pi died between making its directory and listening: no socket, but the pid is in the name.
+  const unbound = make('fai-pi-4000000-abc123');
+  const liveUnbound = make(`fai-pi-${process.ppid}-abc123`);
   sweepStale(base, { pid: process.pid, alive: pid => pid !== 4000000 });
   assert.equal(existsSync(dead), false);
-  assert.ok(existsSync(live) && existsSync(empty) && existsSync(other));
+  assert.equal(existsSync(unbound), false);
+  assert.ok(existsSync(live) && existsSync(empty) && existsSync(other) && existsSync(liveUnbound));
 });
 
 test('the stale sweep runs on session_start', async t => {
@@ -204,7 +270,8 @@ test('an env value pi would interpolate is dropped; an unsafe command registers 
 });
 
 test('an old pi (no registerMcpServer, or below 1.2.0) is told once and nothing starts', async t => {
-  for (const [pi, version] of [[fakePi({ registerMcpServer: false }), '1.5.0'], [fakePi(), '1.1.9']]) {
+  for (const [pi, version] of [[fakePi({ registerMcpServer: false }), '1.5.0'], [fakePi(), '1.1.9'], [fakePi(), null],
+    [fakePi(), '1.2.0-beta.1']]) {
     const runtime = runtimeDir(t);
     const ctx = fakeCtx();
     await activate(pi, OPTIONS, { version, env: { XDG_RUNTIME_DIR: runtime }, agentDir: join(runtime, 'agent') });
@@ -218,6 +285,9 @@ test('an old pi (no registerMcpServer, or below 1.2.0) is told once and nothing 
   assert.equal(versionAtLeast('1.2.0', '1.2.0'), true);
   assert.equal(versionAtLeast('0.99.0', '1.2.0'), false);
   assert.equal(versionAtLeast('garbage', '1.2.0'), false);
+  assert.equal(versionAtLeast('1.2.0-beta', '1.2.0'), false);
+  assert.equal(versionAtLeast('1.2.1-beta', '1.2.0'), true);
+  assert.equal(versionAtLeast(null, '1.2.0'), false, 'unknown is unsupported');
 });
 
 test('before_agent_start copies the server instructions into a prompt section, with the tool-name line', async t => {
