@@ -248,7 +248,11 @@ test('release workflow: version tags, pinned actions, secrets only for signing, 
   assert.match(text, /on:\n {2}push:\n {4}tags: \["v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+"\]/);
   const uses = [...text.matchAll(/uses: ([^\s]+)/g)].map(match => match[1]);
   assert.ok(uses.length >= 2);
-  for (const use of uses) assert.match(use, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `${use} is pinned to a commit`);
+  for (const use of uses) {
+    // A local reusable workflow comes from the same commit as its caller; external actions still need a SHA.
+    if (use === './.github/workflows/firefox.yml') continue;
+    assert.match(use, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `${use} is pinned to a commit`);
+  }
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   assert.match(text, /permissions:\n {6}contents: write/);
   const secretLines = text.split('\n').filter(line => line.includes('secrets.'));

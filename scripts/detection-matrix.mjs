@@ -7,14 +7,25 @@ export const DETECTION_TEXT = {
   query: 'Flights to Oslo',
 };
 
-export function assertDetectionReceipt(response, action, { submit = false } = {}) {
+export function assertDetectionReceipt(response, action, { submit = false, text = '' } = {}) {
   const receipt = directResult(response?.result ?? response);
   assert.ok(['acted', 'completed'].includes(receipt.status),
     `${action.description}: ${JSON.stringify(response).slice(0, 500)}`);
   const expected = submit ? 2 : 1;
   assert.equal(receipt.did?.length, expected, `${action.description}: missing or extra action receipts`);
-  assert.equal(receipt.did[0], action.description, `${action.description}: receipt did another action`);
-  if (submit) assert.match(receipt.did[1], /^press Enter in /);
+  // Offers describe a choice; did echoes what ran (a fill's length, never its value). Check that receipt's contract.
+  const label = JSON.stringify(String(action.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
+  const intended = {
+    navigate_allowed_url: `open ${action.url}`,
+    click: `click ${label}`,
+    fill_supplied_text: `fill ${label} with supplied ${action.suppliedName}`,
+    fill: `fill ${label} (${text.length} chars)`,
+    select: `select ${JSON.stringify(action.optionLabel ?? action.value)} in ${label}`,
+    scroll: 'scroll',
+  }[action.type];
+  assert.ok(intended, `unsupported detection action: ${action.type}`);
+  assert.equal(receipt.did[0], intended, `${action.description}: receipt did another action`);
+  if (submit) assert.equal(receipt.did[1], `press Enter in ${label}`);
 }
 
 /** Drive the local detector through normal agent-direct observe/act calls. The fixture posts the report on Finish. */
@@ -29,9 +40,21 @@ export async function runDetectionMatrix(client, requestId, origin) {
   let page = await client.observe({ requestId, suppliedText });
   assert.equal(page.state, 'ok', JSON.stringify(page).slice(0, 400));
 
-  async function act(match, extra = {}) {
-    const actions = page.actions ?? [];
-    const action = actions.find(item => Object.entries(match).every(([key, value]) => item[key] === value));
+  async function act(match, extra = {}, direction) {
+    let actions = page.actions ?? [];
+    const matches = item => Object.entries(match).every(([key, value]) => item[key] === value);
+    let action = actions.find(matches);
+    // The spacer needs several wheel scrolls on a small viewport. Exercise explicit scrolling, as the matrix did
+    // before click actions stopped scrolling implicitly; never click an offscreen control or change the page here.
+    for (let remaining = 12; !action && direction && remaining > 0; remaining--) {
+      const scroll = actions.find(item => item.type === 'scroll' && item.direction === direction);
+      assert.ok(scroll, `a scroll ${direction} toward ${match.label}`);
+      const moved = await client.act({ requestId, revision: page.revision, actionId: scroll.id, waitMs: 20_000 });
+      assertDetectionReceipt(moved, scroll);
+      page = await client.observe({ requestId, suppliedText });
+      actions = page.actions ?? [];
+      action = actions.find(matches);
+    }
     assert.ok(action, `${JSON.stringify(match)} among ${JSON.stringify(actions.map(item => ({
       type: item.type, label: item.label, value: item.value, suppliedName: item.suppliedName,
     })))}`);
@@ -47,9 +70,9 @@ export async function runDetectionMatrix(client, requestId, origin) {
   await act({ type: 'fill', label: 'Search' }, { text: suppliedText.query, submit: true, commits: false });
   await act({ type: 'select', label: 'Sort by', value: 'price' });
   await act({ type: 'scroll', direction: 'down' });
-  await act({ type: 'click', label: 'Load more results' });
-  await act({ type: 'click', label: 'Jump to results' });
-  await act({ type: 'click', label: 'Finish detection report' });
+  await act({ type: 'click', label: 'Load more results' }, {}, 'down');
+  await act({ type: 'click', label: 'Jump to results' }, {}, 'up');
+  await act({ type: 'click', label: 'Finish detection report' }, {}, 'down');
 }
 
 /** Assert the fixture's report and return its portable capability matrix. */

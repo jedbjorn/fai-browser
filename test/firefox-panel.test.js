@@ -5,7 +5,7 @@
 // theme and the Appearance setting, and passes the same contrast, naming and keyboard checks as in Chromium.
 //
 // Skipped without a Firefox binary (FIREFOX_PATH, else `firefox` on PATH). Marionette drives only this throwaway
-// browser and profile.
+// browser and profile. FAI_REQUIRE_FIREFOX=1 makes an absent binary fail instead of skipping.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -23,6 +23,7 @@ import { contrastFailures, namedControls } from './helpers/panel-checks.js';
 const ROOT = resolve(import.meta.dirname, '..');
 const FIREFOX = process.env.FIREFOX_PATH || 'firefox';
 const hasFirefox = spawnSync(FIREFOX, ['--version'], { stdio: 'ignore', env: headlessEnv() }).status === 0;
+assert.ok(hasFirefox || process.env.FAI_REQUIRE_FIREFOX !== '1', 'Firefox is required (set FIREFOX_PATH)');
 const skip = hasFirefox ? false : 'no Firefox binary (set FIREFOX_PATH)';
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const SETTINGS = { defaultProvider: null, models: { codex: null, claude: null, opencode: null }, appearance: 'system' };
@@ -77,7 +78,10 @@ test.before(async () => {
   };
   await writeFile(join(profile, 'user.js'),
     Object.entries(prefs).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});`).join('\n'));
-  const env = { ...headlessEnv(), HOME: join(scratch, 'home'), MOZ_HEADLESS: '1', MOZ_CRASHREPORTER_DISABLE: '1',
+  const home = join(scratch, 'home');
+  const env = { ...headlessEnv(), HOME: home, FAI_HOME: join(scratch, 'fai'),
+    XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local', 'share'),
+    XDG_STATE_HOME: join(home, '.local', 'state'), MOZ_HEADLESS: '1', MOZ_CRASHREPORTER_DISABLE: '1',
     MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1', MOZ_HEADLESS_WIDTH: '360', MOZ_HEADLESS_HEIGHT: '720' };
   await mkdir(env.HOME, { recursive: true });
   firefox = spawn(FIREFOX, ['-headless', '-no-remote', '-profile', profile, '-marionette', 'about:blank'], { env, stdio: 'ignore' });
