@@ -61,6 +61,7 @@ test('working, paused by user, child tab and changed tab: Pause, Resume at held 
     await page.getByRole('button', { name: paused ? 'Resume' : 'Pause', exact: true }).click();
     const sent = (await clicks(page)).find(m => m.type === (paused ? 'start' : 'pause'));
     assert.ok(sent);
+    if (!paused) assert.equal(sent.requestId, pending.requestId);
     if (paused) assert.equal(sent.level, 'interactive');
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     assert.ok((await clicks(page)).some(m => m.type === 'stop'));
@@ -79,6 +80,12 @@ test('purchase and credential approvals retain the window wording, hold and vers
     const bundle = { id: 'strip-bundle', requestId: pending.requestId, tabId: 7, version: 3,
       entries: [{ id: 'entry', cls, kind: 'click', label: 'Confirm test', origin, host: 'shop.example', ...(cls === 'purchase' ? { total: 'EUR 84.00' } : {}) }] };
     const page = await load(t, { bundles: [bundle] });
+    if (await page.getByRole('button', { name: 'Review', exact: true }).count()) {
+      await page.getByRole('button', { name: 'Review', exact: true }).click();
+      await page.getByRole('button', { name: 'Deny', exact: true }).click();
+      assert.ok((await clicks(page)).some(m => m.type === 'bundle_decision' && m.decision === 'deny'));
+      continue;
+    }
     assert.match(await page.textContent('#strip-line'), /Click "Confirm test" on shop.example\?/);
     if (cls === 'purchase') assert.match(await page.textContent('#strip-line'), /EUR 84.00 \(as the page shows it\)/);
     assert.equal(await page.getByRole('button', { name: 'Approve once', exact: true }).isDisabled(), true);

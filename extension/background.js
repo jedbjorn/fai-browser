@@ -5192,7 +5192,7 @@ async function panelClick(message) {
       || (['start', 'approval_attempt'].includes(message.type) && !originCovered(message.origin, origins))) {
       throw new Error('This request is for another tab or site.');
     }
-    if (['pause', 'stop'].includes(message.type) && (session?.requestId !== id || session.tabId !== tab.id)) {
+    if (['pause', 'stop'].includes(message.type) && (message.requestId !== session?.requestId || session?.requestId !== id || session.tabId !== tab.id)) {
       throw new Error('This task is for another tab.');
     }
   }

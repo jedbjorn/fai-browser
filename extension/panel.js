@@ -4,7 +4,7 @@
 // settings as a view of its own. It talks to the FAI service only through chat-api.js.
 // Everything the service, an agent or a provider wrote is set with textContent, never as HTML; links are not
 // clickable. The rules (defaults, reason lines, limits) are in chat-view.js.
-import { mountPanelStrip } from './panel-strip.js';
+import { mountPanelStrip, taskWarning } from './panel-strip.js';
 import { chatApi } from './chat-api.js';
 import {
   agentBlockedLine, APPEARANCES, availableProviders, CHATS_PAGE, cleanChatText, composerProblem, defaultAgent, defaultProvider,
@@ -38,6 +38,7 @@ const ui = {
 };
 
 const inviteDrafts = new Map();
+const inviteForms = new Map();
 const inviting = new Set();
 
 const state = {
@@ -283,7 +284,7 @@ async function poll() {
   polling = true;
   try {
     const worker = await chatApi.state(panelWindowId).catch(() => null);
-    if (worker) strip.update(worker);
+    if (worker) { strip.update(worker); renderComposer(); }
     await loadAgents();
     renderDrawer();
     if (state.view === 'chat') await readChat();
@@ -444,10 +445,17 @@ function submit() {
   if (state.view === 'agent') {
     if (!text) return;
     const level = ui.pageLevel.value;
+    // An invite carries one quoted line: line breaks become spaces here, as the wake writes them, and a message
+    // that would be cut is refused rather than shortened without a word.
+    const line = level ? text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ') : text;
+    if (level && line.length > 500) {
+      state.composerError = 'A message sent with Page: Use or Act can be up to 500 characters. Send a longer one with Page: Off.';
+      renderComposer(); return;
+    }
     const opened = state.opened;
     ui.pageLevel.value = '';
     if (level) {
-      inviteHere(state.agent, level, text).then(() => { if (state.opened === opened) ui.text.value = ''; }, error => {
+      inviteHere(state.agent, level, line).then(() => { if (state.opened === opened) ui.text.value = ''; }, error => {
         if (state.opened === opened) state.composerError = error.message;
       }).finally(renderComposer);
       return;
@@ -625,7 +633,38 @@ function renderDrawer() {
   ui.moreChats.hidden = state.chatsNext === null;
 
   const agents = [...state.agents].sort((a, b) => (b.sessionId === state.suggested?.sessionId) - (a.sessionId === state.suggested?.sessionId));
-  syncChildren(ui.agentList, agents.map(agentEntry));
+  // A live task can change the preferred order while a native dropdown is open. Leave that order alone until
+  // focus leaves the list: removing and reinserting even the same node closes the dropdown and drops the caret.
+  if (ui.agentList.contains(document.activeElement)) {
+    const order = [...ui.agentList.querySelectorAll('.drawer-open')].map(node => node.dataset.sessionId);
+    agents.sort((a, b) => (order.includes(a.sessionId) ? order.indexOf(a.sessionId) : order.length)
+      - (order.includes(b.sessionId) ? order.indexOf(b.sessionId) : order.length));
+  }
+  for (const agent of agents) {
+    const row = [...ui.agentList.children].find(r => r.querySelector('.drawer-open')?.dataset.sessionId === agent.sessionId);
+    if (row) {
+      const current = state.view === 'agent' && state.agent?.sessionId === agent.sessionId;
+      row.setAttribute('aria-current', String(current));
+      const meta = row.querySelector('.drawer-open-meta');
+      meta.textContent = agentBlockedLine(agent) ?? (agent.sessionId === state.suggested?.sessionId && state.suggested.why === 'task' ? 'Working in this window' : relativeTime(agent.lastActiveAt));
+    }
+  }
+  syncChildren(ui.agentList, agents.map(agent => {
+    const entry = agentEntry(agent);
+    return { ...entry, sig: agent.sessionId, update: row => {
+      const form = row.querySelector('.agent-invite-control');
+      const draft = inviteDrafts.get(agent.sessionId);
+      if (form && draft) {
+        form.querySelector('button').disabled = !draft.level || inviting.has(agent.sessionId);
+        let error = form.querySelector('.invite-error');
+        if (draft.error && !error) { error = element('p', 'invite-error'); form.append(error); }
+        if (error) { error.textContent = draft.error || ''; error.hidden = !draft.error; }
+      }
+      const status = agentRow(agent, '', false, false, true).querySelector('[data-invite-status]');
+      row.querySelector('[data-invite-status]')?.remove();
+      if (status) row.append(status);
+    } };
+  }));
   ui.agentsEmpty.hidden = state.agents.length > 0;
 }
 
@@ -659,7 +698,7 @@ function agentEntry(agent) {
     build: () => agentRow(agent, line, Boolean(blocked), current) };
 }
 
-function agentRow(agent, line, blocked, current) {
+function agentRow(agent, line, blocked, current, statusOnly = false) {
   const row = element('li', 'drawer-row');
   if (current) row.setAttribute('aria-current', 'true');
   const open = element('button', 'drawer-open');
@@ -672,7 +711,7 @@ function agentRow(agent, line, blocked, current) {
   open.addEventListener('click', () => openAgent(agent.sessionId));
   row.append(open);
   row.classList.add('agent-row');
-  row.append(agentInviteControl(agent));
+  if (!statusOnly) row.append(agentInviteControl(agent));
   const request = agentInvite(agent);
   if (request) {
     const status = element('div', 'agent-invite-status');
@@ -703,6 +742,7 @@ function agentInvite(agent) {
 }
 
 function agentInviteControl(agent) {
+  if (inviteForms.has(agent.sessionId)) return inviteForms.get(agent.sessionId);
   const draft = inviteDrafts.get(agent.sessionId) ?? { text: '', level: '' };
   inviteDrafts.set(agent.sessionId, draft);
   const form = element('form', 'agent-invite-control');
@@ -731,6 +771,7 @@ function agentInviteControl(agent) {
   const help = element('small', 'invite-help', AUTOMATIC_POPUPS_TEXT);
   form.append(text, select, send, help);
   if (draft.error) form.append(element('p', 'invite-error', draft.error));
+  inviteForms.set(agent.sessionId, form);
   return form;
 }
 
@@ -1181,6 +1222,7 @@ function renderComposer() {
   ui.pageLevel.hidden = false;
   ui.pageLevel.title = AUTOMATIC_POPUPS_TEXT;
   ui.pageLevel.setAttribute('aria-description', AUTOMATIC_POPUPS_TEXT);
+  $('page-hint').textContent = taskWarning(strip.current(), null, state.agent?.sessionId) || AUTOMATIC_POPUPS_TEXT;
   $('page-hint').hidden = !ui.pageLevel.value;
   ui.pageLevel.disabled = locked;
   ui.attach.hidden = agent;
@@ -1247,7 +1289,7 @@ function render() {
 
 // --- events ---------------------------------------------------------------------------------------------------------
 
-ui.pageLevel.addEventListener('change', () => { $('page-hint').hidden = !ui.pageLevel.value; });
+ui.pageLevel.addEventListener('change', renderComposer);
 ui.scroller.addEventListener('scroll', rememberConversation, { passive: true });
 window.addEventListener('pagehide', rememberConversation);
 
@@ -1297,6 +1339,12 @@ WIDE.addEventListener('change', () => {
   renderDrawer();
 });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+const refreshPage = async () => {
+  const worker = await chatApi.state(panelWindowId).catch(() => null);
+  if (worker) { strip.update(worker); renderComposer(); }
+};
+chrome.tabs.onActivated?.addListener(refreshPage);
+chrome.tabs.onUpdated?.addListener(refreshPage);
 setInterval(poll, POLL_MS);
 
 await start();

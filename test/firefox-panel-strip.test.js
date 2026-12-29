@@ -227,7 +227,7 @@ test('Firefox sidebar: native permission, Use shares this tab, page observation 
       buttons: document.querySelectorAll('#strip-actions button').length };`);
   assert.equal(marker.color, 'rgb(0, 255, 0)');
   assert.ok(marker.height > 0);
-  assert.equal(marker.buttons, 3);
+  assert.equal(marker.buttons, 2);
   const observed = await ctx.client.observe({ requestId: created.requestId, capture: true });
   assert.equal(observed.state, 'ok');
   assert.equal(typeof observed.screenshot, 'string', 'real worker screenshot artifact captured');

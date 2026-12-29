@@ -4,7 +4,7 @@ import { agentLabel } from './invite-card.js';
 import { formatSize, inviteStage } from './chat-view.js';
 import { askSiteAccess, element, pressGuard } from './ui.js';
 import { approvalTabMode, AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT, requestedLevel } from './permissions.js';
-import { bundleHeadline, bundleItems, decideBundle, directLine, KIND_TEXT, PAGE_CHANGED_TEXT, enterCommitLine, secretUseLine } from './approval-card.js';
+import { bundleHeadline, bundleItems, decideBundle, directLine, KIND_NAME, KIND_TEXT, PAGE_CHANGED_TEXT, enterCommitLine, secretUseLine } from './approval-card.js';
 
 const levelName = level => level === 'read-only' ? 'Use' : 'Act';
 const host = origin => { try { return new URL(origin).host; } catch { return 'No page'; } };
@@ -14,6 +14,13 @@ const PAUSED = { paused: 'by you', child_tab: 'new tab opened', tab_changed: 'ta
 function requestAgent(request) {
   const agent = request?.invite?.joinedBy ?? request?.invite?.session ?? request?.owner;
   return agent?.host ? agentLabel(agent) : request?.client === 'invite' ? 'FAI chat' : request?.client || 'Agent';
+}
+
+export function taskWarning(worker, requestId = null, agentId = null) {
+  const other = (worker.requests ?? []).find(r => ['active', 'paused'].includes(r.state) && r.browser?.mine !== false
+    && r.requestId !== requestId && r.lease?.tabId !== undefined
+    && !(agentId && r.owner?.sessionId === agentId));
+  return other ? other.owner ? `This will end ${agentLabel(other.owner)}'s current tab task.` : 'This will end the current FAI tab task.' : '';
 }
 
 export function requestTab(request, arms = []) {
@@ -34,13 +41,13 @@ export function stripView(worker) {
   const who = requestAgent(request);
   const site = host(tab?.origin);
   if (request?.state === 'pending') return { kind: 'request', request, tab,
-    parts: [who, site, `asks for ${levelName(requestedLevel(request))}`],
+    parts: [who, `${site}${request.origins?.length > 1 ? ` +${request.origins.length - 1} site${request.origins.length > 2 ? 's' : ''}` : ''}`, `asks for ${levelName(requestedLevel(request))}`],
     line: `${who} · ${site} · asks for ${levelName(requestedLevel(request))}` };
   if (session && ['active', 'paused'].includes(session.status)) {
     const paused = session.status === 'paused';
     const stage = request?.invite ? inviteStage(request.invite) : null;
     const progress = stage === 'Joined' ? 'working · Joined' : stage;
-    const phase = `${levelName(session.level)} · ${paused ? `paused: ${PAUSED[request?.stateReason] ?? 'waiting'}` : progress ?? 'working'}`;
+    const phase = stage === 'Not sent: paste this line' ? stage : `${levelName(session.level)} · ${paused ? `paused: ${PAUSED[request?.stateReason] ?? 'waiting'}` : progress ?? 'working'}`;
     return { kind: paused ? 'paused' : 'working', request, session, tab, parts: [who, site, phase],
       line: `${who} · ${site} · ${levelName(session.level)} · ${paused ? `paused: ${PAUSED[request?.stateReason] ?? 'waiting'}` : progress ?? 'working'}` };
   }
@@ -63,6 +70,7 @@ export function mountPanelStrip(root) {
   const fileList = root.querySelector('#strip-file-list');
   const latest = root.querySelector('#strip-latest');
   const note = root.querySelector('#strip-note');
+  note.setAttribute('role', 'status');
   let newest = null;
   let saveSignature = '';
   let saveTimer;
@@ -73,8 +81,12 @@ export function mountPanelStrip(root) {
   let heldChoice = '';
   let busy = false;
   let error = '';
+  let errorView = '';
+  let errorTimer;
+  let viewKey = '';
   let timer;
 
+  const refresh = () => chrome.runtime.sendMessage({ type: 'state', windowId: worker.panelTab?.windowId }).then(update);
   const bound = (view, body) => ({ ...body, surface: 'panel', ...view.tab });
   function call(message) {
     return chrome.runtime.sendMessage(message).then(reply => {
@@ -87,7 +99,9 @@ export function mountPanelStrip(root) {
     busy = true;
     error = '';
     setDisabled();
-    promise.catch(e => { error = e.message; }).finally(() => { busy = false; signature = ''; render(); });
+    const originKey = viewKey;
+    promise.catch(e => { if (viewKey === originKey) { error = e.message; errorView = originKey;
+      clearTimeout(errorTimer); errorTimer = setTimeout(() => { error = ''; signature = ''; render(); }, 4000); } }).finally(() => { busy = false; signature = ''; render(); });
   }
   function grant(view, level) {
     // Native access is asked before the first await, inside the explicit Use, Act or Resume gesture.
@@ -115,6 +129,9 @@ export function mountPanelStrip(root) {
   function render() {
     if (holdRender(render)) return;
     const view = stripView(worker);
+    viewKey = JSON.stringify([view.kind, view.tab, view.request?.requestId, view.request?.mode, view.request?.origins,
+      view.session?.level, view.line, view.bundle?.id, view.bundle?.version]);
+    if (errorView !== viewKey) error = '';
     const key = JSON.stringify([view, error]);
     if (key === signature) return setDisabled();
     const active = document.activeElement;
@@ -131,20 +148,25 @@ export function mountPanelStrip(root) {
     heldChoice = choice;
     signature = key;
     line.replaceChildren();
-    line.toggleAttribute('data-parts', Boolean(view.parts) && !error);
+    line.classList.remove('approval-line');
+    line.toggleAttribute('data-parts', Boolean(view.parts));
     actions.replaceChildren();
-    if (error) line.textContent = error;
-    else if (view.kind === 'approval') {
+    if (view.kind === 'approval') {
       const bundle = view.bundle;
       const entry = bundle.entries?.[0];
       if (!bundle.ask && bundle.entries?.length === 1) {
-        if (['fill_secret', 'copy_secret'].includes(entry.kind)) line.textContent = secretUseLine(entry).line;
-        else if (entry.kind === 'enter_commit') line.textContent = enterCommitLine(entry);
-        else {
-          line.append(...directLine(entry));
-          if (entry.total) line.append(` · ${entry.total} (as the page shows it)`);
-        }
-      } else line.append(...bundleHeadline(bundleItems(bundle)));
+        line.classList.add('approval-line');
+        const fixed = text => line.append(element('span', 'approval-fixed', text));
+        const label = text => line.append(element('span', 'approval-label-short', text));
+        if (entry.kind === 'upload' && entry.file) {
+          fixed(`Upload ${entry.file.name} (${formatSize(entry.file.size)}) to ${entry.origin || entry.host}?`);
+        } else if (entry.kind === 'dialog') { fixed('Accept this page dialog? '); label(entry.label || ''); fixed(` · ${host(entry.origin)}`); }
+        else if (['fill_secret', 'copy_secret'].includes(entry.kind)) fixed(secretUseLine(entry).line);
+        else if (entry.kind === 'enter_commit') fixed(enterCommitLine(entry));
+        else { if (KIND_NAME[entry.cls]) fixed(`${KIND_NAME[entry.cls]} · `); fixed('Click "'); label(entry.label || '(unlabelled control)'); fixed(`" on ${host(entry.origin) || entry.host}?`); }
+        if (entry.frameOf && entry.frameOf !== entry.origin) fixed(` (in a frame of ${entry.frameOf})`);
+        if (entry.total) fixed(` · ${entry.total} (as the page shows it)`);
+      } else line.textContent = `${bundleItems(bundle).length} things to approve`;
     } else if (view.parts) {
       view.parts.forEach((part, index) => {
         if (index) line.append(element('span', 'strip-separator', ' · '));
@@ -155,31 +177,45 @@ export function mountPanelStrip(root) {
     const entry = view.kind === 'approval' ? view.bundle.entries?.[0] : null;
     const detail = entry ? [KIND_TEXT[entry.cls], entry.pageChanged ? PAGE_CHANGED_TEXT : '',
       entry.note ? `Agent says: ${entry.note} (not checked)` : ''].filter(Boolean).join(' ') : '';
-    line.title = [line.textContent, detail].filter(Boolean).join('\n');
+    line.title = [line.textContent, (view.request?.origins?.length > 1 ? `${view.request.origins.join(', ')}. The agent may move between these sites in its tab.` : ''), detail].filter(Boolean).join('\n');
     if (detail) line.setAttribute('aria-description', detail);
     else line.removeAttribute('aria-description');
     if (view.kind === 'request') {
-      for (const [name, level] of [['Use', 'read-only'], ['Act', 'full']]) {
+      if ((view.request.origins ?? []).length > 1 || taskWarning(worker, view.request.requestId)
+        || [...line.querySelectorAll('.strip-site, .strip-phase')].some(n => n.scrollWidth > n.clientWidth)) button('Review', () => finish(chrome.action.openPopup()));
+      else for (const [name, level] of [['Use', 'read-only'], ['Act', 'full']]) {
         const asked = levelName(requestedLevel(view.request)) === name;
         button(`${name}${asked ? ' (asked for)' : ''}`, () => grant(view, level));
       }
       button('Deny', () => finish(call(bound(view, { type: 'deny', requestId: view.request.requestId,
         ...(view.request.currentTab ? { currentTab: true } : {}) }))));
     } else if (['working', 'paused'].includes(view.kind)) {
-      if (view.kind === 'working') button('Pause', () => finish(call(bound(view, { type: 'pause' }))));
+      if (view.kind === 'working') button('Pause', () => finish(call(bound(view, { type: 'pause', requestId: view.session.requestId }))));
       else button('Resume', () => grant(view, view.session.level));
-      button('Stop', () => finish(call(bound(view, worker.session?.requestId === view.session.requestId ? { type: 'stop' }
+      button('Stop', () => finish(call(bound(view, worker.session?.requestId === view.session.requestId ? { type: 'stop', requestId: view.session.requestId }
         : { type: 'deny', requestId: view.request.requestId }))));
     } else if (view.kind === 'approval') {
       const bundle = view.bundle;
-      const count = bundleItems(bundle).length;
-      for (const [name, decision] of [[count === 1 ? 'Approve once' : 'Approve', 'approve'], ['Deny', 'deny']]) {
-        button(name, () => finish(decideBundle(bundle, decision, bound(view, {}))));
+      const single = !bundle.ask && bundle.entries?.length === 1;
+      const fits = single && [...line.querySelectorAll('.approval-fixed')].every(n => n.scrollWidth <= n.clientWidth
+        && n.getBoundingClientRect().right <= line.getBoundingClientRect().right)
+        && line.scrollWidth <= line.clientWidth;
+      const decision = choice => finish(decideBundle(bundle, choice, bound(view, {})).finally(refresh));
+      if (fits && !bundle.entries[0].note && !bundle.entries[0].pageChanged) button('Approve once', () => decision('approve'));
+      else {
+        line.classList.remove('approval-line');
+        line.textContent = `${bundleItems(bundle).length} things to approve`;
+        button('Review', () => finish(call(bound(view, { type: 'bundle_show', bundleId: bundle.id }))));
       }
+      button('Deny', () => decision('deny'));
     }
-    note.textContent = AUTOMATIC_POPUPS_TEXT;
-    note.title = AUTOMATIC_POPUPS_TEXT;
-    note.hidden = !['request', 'paused'].includes(view.kind) || !latest.hidden;
+    const warning = ['request', 'paused'].includes(view.kind) ? taskWarning(worker, view.request?.requestId) : '';
+    const fallback = view.request?.invite && inviteStage(view.request.invite) === 'Not sent: paste this line'
+      ? `join FAI invite ${view.request.invite.inviteId}` : '';
+    if (fallback) button('Copy', () => navigator.clipboard.writeText(fallback));
+    note.textContent = error || warning || fallback || AUTOMATIC_POPUPS_TEXT;
+    note.title = note.textContent;
+    note.hidden = !(error || warning || fallback || ['request', 'paused'].includes(view.kind));
     root.dataset.state = view.kind;
     setDisabled();
     if (focused) [...actions.children].find(node => node.textContent === focused)?.focus({ preventScroll: true });
@@ -199,10 +235,11 @@ export function mountPanelStrip(root) {
       latest.textContent = saves.length ? `Saved ${saves[0].name} · ${formatSize(saves[0].bytes)}` : '';
       latest.title = latest.textContent;
       latest.hidden = !saves.length;
-      if (saves.length) note.hidden = true;
+      if (saves.length && !error && !taskWarning(worker, stripView(worker).request?.requestId)) note.hidden = true;
       if (saves.length) saveTimer = setTimeout(() => { latest.hidden = true; note.hidden = !['request', 'paused'].includes(root.dataset.state); }, 5000);
     }
     render();
   }
+  window.addEventListener('resize', () => { signature = ''; render(); });
   return { update, current: () => worker };
 }

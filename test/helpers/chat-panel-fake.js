@@ -19,7 +19,9 @@ export function installFakeChrome(scenario) {
   globalThis.__appliedEfforts = [];
   globalThis.__scenario = s;
   // Lets a test change what the service says next (a turn ending, an agent turning busy).
+  const tabListeners = [];
   globalThis.__fake = {
+    activate() { tabListeners.forEach(fn => fn({ windowId: 1 })); },
     push(chatId, message) { (s.transcripts[chatId] ??= []).push(message); },
     finish(chatId) { const chat = s.chats.find(item => item.chatId === chatId); if (chat) chat.running = false; },
     agent(sessionId, change) { Object.assign(s.agentReads[sessionId] ??= { messages: [] }, change); },
@@ -150,7 +152,8 @@ export function installFakeChrome(scenario) {
       session: { async get() { return {}; } },
       onChanged: { addListener() {} },
     },
-    tabs: { async query() { return s.windowTabs.map(id => ({ id, windowId: 1, url: 'https://shop.example/cart', title: 'Cart' })); } },
+    action: { async openPopup() { globalThis.__reviewOpened = true; } },
+    tabs: { onActivated: { addListener(fn) { tabListeners.push(fn); } }, onUpdated: { addListener(fn) { tabListeners.push(fn); } }, async query() { return s.windowTabs.map(id => ({ id, windowId: 1, url: 'https://shop.example/cart', title: 'Cart' })); } },
     permissions: { async request() { return true; }, async contains() { return true; } },
     runtime: {
       id: 'fake',

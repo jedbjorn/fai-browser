@@ -6370,7 +6370,7 @@ test('panel strip: an origin-changed task can still Stop, and a panel in another
   const requestId = (await h.send({ type: 'state' })).session.requestId;
   h.push({ type: 'requests', requests: [{ requestId, state: 'paused', origins: [ORIGIN], lease: { tabId: 7 }, stateReason: 'origin_changed' }] });
   h.tab.url = 'https://changed.example/';
-  const stop = await h.send({ type: 'stop', surface: 'panel', tabId: 7, origin: 'https://changed.example' }, panel);
+  const stop = await h.send({ type: 'stop', surface: 'panel', requestId, tabId: 7, origin: 'https://changed.example' }, panel);
   assert.equal(stop.status, 'stopped', JSON.stringify(stop));
   h.chrome.tabs.query = async query => [{ id: query.windowId === 2 ? 8 : 7, windowId: query.windowId ?? 1,
     url: query.windowId === 2 ? 'https://other.example/' : ORIGIN }];
@@ -6424,4 +6424,19 @@ test('panel composer: file retry keeps the original click, and a changed page af
   assert.ok(other.sent.some(m => m.type === 'chat_stop'));
   assert.ok(other.sent.some(m => m.type === 'invite_cancel'));
   assert.equal(other.sent.some(m => m.type === 'lease'), false);
+});
+
+test('review: stale strip Pause and Stop cannot affect the replacement request on the same tab', async t => {
+ const h = harness(); t.after(()=>h.dispose()); await h.waitFor(m=>m.type==='hello');
+ h.push({type:'requests',requests:[{requestId:'review-old',state:'pending',origins:[ORIGIN]}]});
+ await h.send({type:'start',requestId:'review-old',level:'read-only'});
+ h.push({type:'requests',requests:[{requestId:'review-new',state:'pending',origins:[ORIGIN]}]});
+ await h.send({type:'start',requestId:'review-new',level:'read-only'});
+ const missing = await h.send({type:'pause',surface:'panel',tabId:7,origin:ORIGIN},PANEL);
+ assert.ok(missing.error);
+ for(const type of ['pause','stop']){
+  const reply=await h.send({type,surface:'panel',requestId:'review-old',tabId:7,origin:ORIGIN},PANEL);
+  assert.ok(reply.error);
+  assert.equal((await h.send({type:'state'})).session.status,'active');
+ }
 });

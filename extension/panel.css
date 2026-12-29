@@ -267,3 +267,7 @@ body[data-wide] #drawer-close { display: none; }
 .strip-site { flex: 1 1 0; }
 .strip-phase { flex: 0 1 auto; max-width: 60%; }
 .strip-separator { flex: 0 0 auto; white-space: pre; }
+
+.strip-line.approval-line { display: flex; gap: 0; }
+.approval-fixed { flex: 0 0 auto; white-space: pre; }
+.approval-label-short { flex: 0 1 auto; min-width: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
