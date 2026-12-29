@@ -5,6 +5,38 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
+## 0.15.0 (2026-12-29)
+
+### Added
+
+- **Files from the browser.** At Act, a click that starts a download or an export returns a receipt to the agent: the file's name, size, type and its path on your machine. Receipts need Firefox's optional Downloads permission: FAI asks for it once, on a toolbar Act click for a site it already has access to, and the popup's Advanced section has "Download receipts: Allow" at any time. Declining keeps Act working; FAI then says a download may have started and that it cannot see it. A download FAI cannot attribute to the agent's own act gets no path. Nothing below Act can cause a save.
+- **Save this page as PDF.** At Act the agent is offered "Save this page as PDF". In any Firefox it opens the system's save dialog once. In the FAI profile it saves with no dialog to `Downloads/FAI Browser`, and a site's own Print button does the same, so "print this" and "export as PDF" work unattended. In that profile Print saves a PDF instead of opening the print dialog, from the launch after FAI has first paired with it; `launch --no-silent-print` keeps the dialog and `--silent-print` turns it back on. A page that prints by itself is saved for you and listed, and no agent is given its path.
+- **Saves are listed.** The toolbar popup and the panel show each save as one line (name and size). The list holds no paths.
+- **A status strip at the top of the panel.** One or two lines, always in the same place: what the tab beside the panel is doing and the actions that fit. A waiting request shows Use, Act and Deny; a running task shows Pause and Stop; a paused one shows why, with Resume; a single approval shows what it approves with Approve once and Deny. Anything that does not fit in full (several actions, added sites, a request for several sites) shows Review, which opens the full card. Firefox lets the panel ask for site access from a click, so Use and Act grant directly.
+- **Share the page as you send.** Beside Send: Page: Off, Use or Act, Off by default and back to Off after every send. Sending with Use or Act shares the tab beside the panel with that chat's agent in the same click. The same control sits under Open agents for terminal sessions, with a lasting Queued, Sent, Joined line, and "Not sent: paste this line" when a wake cannot be delivered.
+- **FAI chats on OpenCode 2.** The OpenCode provider starts, streams, resumes and cancels turns on OpenCode 2. Models and their variants come from what OpenCode reports at run time. FAI starts a private OpenCode server for each turn (loopback, random password) and stops it and its children on finish, cancel, timeout and shutdown; your own OpenCode service is never touched.
+- **A native baseline for the detection fixture.** 1,347 trusted events captured from Firefox 162.0.1 with native-level input. The fixture now checks per-target and per-key sequences, hover, named keys, point clicks, frames, shadow roots, cancelled edits and non-enumerable page-world markers against it.
+
+### Changed
+
+- **FAI chats need OpenCode 2 or later.** With OpenCode 1.x the OpenCode chat provider is shown as unavailable with that sentence. Wakes still work on OpenCode 1.19 and later.
+- **The panel opens where you left it.** The last conversation and its scroll position are restored.
+- **A page that opens the print dialog returns at once.** The agent gets a `print_dialog` result saying what happened instead of waiting for a time budget, and a tab showing a PDF says so.
+- **Detection reports separate known gaps from inherent limits.** Eleven differences from native input that a page could observe are now listed as named findings (among them Reveal's scroll jump, arrow keys that do not move the caret, and Enter without a `beforeinput`), apart from the limits no content script can remove (`isTrusted`, user activation).
+
+### Fixed
+
+- A message sent to an open agent with the page shared is no longer cut at 500 characters without notice: line breaks become spaces, and a longer message is refused with a reason before anything is sent.
+- "Queued" is no longer shown for an invite whose wake failed or cannot be sent.
+- OpenCode's structured errors are reported as plain notices in the chat.
+
+### Verification
+
+- Browserless suites on Linux, Windows and macOS, and the real-Firefox job (Firefox 162.0.1), in CI for every pull request.
+- Real Firefox 162.0.1 on Linux, disposable profiles: an attachment download with a receipt whose file matches byte for byte; a site Print button and the offered PDF action each producing a valid PDF with no dialog; two saves back to back; a page-initiated print saved without an agent receipt; a declined Downloads permission leaving Act working; Use from the panel strip sharing a tab; an observation and a screenshot taken with the panel open containing only the page.
+- OpenCode 2.6.3 with isolated configuration: a turn, a resume, and a cancel with the server stopped from responding, leaving no process behind.
+- Not run: PDF saving and the Downloads folder on Windows and macOS (written portably, verified on Linux only); OpenCode 2 chats on Windows and macOS with a real install.
+
 ## 0.14.0 (2026-12-29)
 
 ### Added
