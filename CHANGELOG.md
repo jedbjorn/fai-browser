@@ -5,20 +5,49 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
-## Unreleased
+## 0.14.0 (2026-12-29)
 
 ### Added
 
-- **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
-- **Program-reported effort metadata for chats.** Model-list replies now include per-model reasoning levels from Codex's catalogue, Claude Code's prompt-free control initialization (help remains a model-only fallback), and variants from OpenCode 1.x verbose output. No model or effort lists are embedded in FAI. Settings/store persistence and the internal runner support an optional effort; the runner sends only a choice in its latest fetched catalogue, otherwise records a plain fallback notice and uses the program's default. No model discovery runs while sending a message. Settings offers a provider default and the chat header offers a compact next-message choice, hidden without reported capabilities. Stale choices display Program default with a notice. Claude discovery falls back to help on older/malformed responses and terminates its process tree on timeout. OpenCode 2.x remains unsupported; pi is not added.
+- **Effort settings for FAI chats.** Each model's reasoning levels are read from the program that runs it: Codex's catalogue, Claude Code's control initialization and OpenCode 1.x's verbose model list. FAI embeds no model or effort lists. Settings offers a default per provider and the chat header offers a choice for the next message; both stay hidden when the program reports no levels. A choice the program no longer offers falls back to the program's default with a notice. No model discovery runs while a message is being sent.
+- **pi as a host FAI can install into and wake.** `install --host pi` installs a managed pi extension loader and the shared skill, in project or user scope (`PI_CODING_AGENT_DIR` honoured). pi 1.2.0 and later gets FAI's tools, the server instructions on its first prompt, and its own authenticated session socket, so Use, Act, Resume and approval wake it. Automatic pi wakes work on Linux and macOS; Windows keeps the copy line. pi is not a chat provider.
+- **Ask for the tab the user is on.** `fai_browser_open {currentTab: true, reason, task}` asks for the page the user already has open. A small request window names the agent and shows the tab's site and title with Use, Act and Deny; the toolbar popup shows the same card. Use or Act shares that tab in place. The agent learns nothing about the tab before the click, and a tab that cannot be shared gives one fixed answer whatever the reason. Firefox only.
+- **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel. FAI chats still need OpenCode 1.x.
+- **Firefox in CI and before signing.** A hosted job checks the pinned Firefox 162.0.1 archive's SHA-512, then runs the headless smoke and the real-Firefox approval and chat-panel tests in temporary homes and profiles. The release workflow waits for it. A missing Firefox fails the job instead of skipping the tests.
+- **A check before every push.** `npm run test:prepush` runs the browserless suite and a whole-checkout secret scan against a reviewed baseline of per-file counts. New or growing counts fail; `--update-baseline` records reviewed changes.
+- **Retries for runner shortages.** A CI run whose only failures are jobs that no hosted runner picked up is retried up to twice. Test failures are never retried.
+
+### Changed
+
+- **Agent registration from the FAI checkout covers every project.** `install --host claude|codex|opencode|pi` defaults to user scope when run from the FAI package folder, and Claude Code registration runs automatically. Other folders keep project scope; `--scope project` remains explicit. The command prints where the tools will be visible.
+- **Setup's next steps are Firefox-first.** They offer the launcher or the signed `.xpi` on every platform. Chromium and temporary add-on loading are described as development-only.
 
 ### Fixed
 
-- Stop and await model discovery during daemon shutdown, clean descendants on completed Claude initialization, preserve valid effort choices during capability refresh, apply per-message effort independently of pending header saves, and decode discovery output across UTF-8 chunk boundaries. Regression tests cover each case.
+- **Toolbar invites need one click.** Clicking Use or Act on a site FAI has no access to holds that choice while Firefox asks for the site. Allowing it creates the invite once, whether or not the popup is still open. The held choice is dropped on Deny, after 45 seconds, when a newer click replaces it, when the tab leaves the site, and when another FAI window asks for the same site.
+- **Invite progress is honest.** The popup and badge tell a sent wake from an agent that has joined, and bring the copy line forward after about 10 seconds without a join. The popup keeps focus and typed text while the agent list refreshes.
+- **Request windows say what is being approved.** The request modal names the level asked for and every site on a multi-site request. The matching button says **asked for** without taking focus or selecting anything. A failed attempt returns focus to the button pressed.
+- **Quiet pages need one observation.** Automatic cookie and newsletter handling skips its extra page reads when the first read finds nothing to handle, including in approved frames. A quiet observe uses one call and one full read instead of three of each.
+- **Key presses pass the same checks as clicks.** One resolver decides which control Enter would submit, following the HTML rules, and one check runs immediately before any click, Space or Enter acts. A purchase or sign-in control is caught whichever way it is activated, including Enter in a checkout form with no submit button. Enter still clicks the form's default button, as a browser does. Newsletter, contact, search and filter forms on checkout pages behave as before.
+- **Fill read-backs reach the agent.** `kept`, `empty` and `corrected` survive the worker and bridge, including for secret fills; a field that reverted is reported as `fill_not_kept`.
+- **Redaction catches more token formats and masks fewer words.** Slack app, GitLab, Vault, Databricks, Notion, Cloudflare, Azure storage, Telegram, Discord and Twilio formats are redacted without context. Descriptive identifiers that only share a token's prefix stay readable.
+- **The service survives bad connections.** A malformed or half-open WebSocket upgrade closes its own connection without stopping the service or holding its shutdown. The MCP server reconnects once for a refused status, open or observe, re-registers its session after a service restart, and never replays an action.
+- **First launch confirms the right browser.** The launcher waits for the new FAI profile to connect, confirming about two seconds after a single new profile appears. An everyday Firefox that was already connected no longer produces a false "Paired".
+- **Unattended installs run setup.** `install.sh --yes` runs setup without a terminal, including through a pipe, and exits 2 when setup is due but cannot run.
+- **Recovery commands work from a clone.** MCP, guide and launcher hints use the command on `PATH` when present, otherwise `node` with the quoted checkout path.
+- **Claude Code registration on Windows.** npm's `claude.cmd` is run through the command shell found from `ComSpec` or `SystemRoot`, so a restricted `PATH` no longer breaks registration.
+- **Effort discovery cleans up.** Model discovery stops with the service, a valid choice survives a capability refresh, and discovery output split across UTF-8 chunk boundaries decodes correctly.
+- **pi's first prompt and wake reporting.** The first prompt of a pi session always carries FAI's instructions, and input pi has accepted but not yet started is shown as sent rather than failed.
+- **The secret scan runs through a symlinked path.** On macOS the temporary directory is an alias, which had made the scan exit successfully without scanning.
+- **Release tooling is pinned.** Firefox lint and signing use a separately locked `web-ext`; signing installs nothing, and the release job installs dependencies with scripts disabled.
 
-### Fixed
+### Verification
 
-- **Request windows say what is being approved.** The task page's small request modal names the requested Use/Act level and every site on a multi-site request, including sites the browser already permits. It explains that the agent may move between them. The matching button says **asked for** in the modal and toolbar popup without taking focus or selecting a choice. Long descriptions scroll above the buttons. A failed attempt returns keyboard focus to the button pressed, so Enter retries the same approval.
+- Real Firefox 162.0.1 on Linux in disposable profiles: the toolbar invite with Firefox's own site-access prompt (Allow, Allow after closing the popup, Deny); the current-tab request (Use, Deny, Close on a tab that cannot be shared, closing the window, Release after a pause); the headless smoke with the detection fixture.
+- Real pi 1.4.0 in RPC mode with its built-in faux model and isolated directories: installed-loader discovery, a direct tool call, prompt instructions, and idle and busy wakes through FAI's invite path.
+- Effort discovery against the installed Codex, Claude Code and OpenCode 1.x programs with isolated configuration.
+- Hosted CI on Linux (Node 22 and 24), Windows and macOS, including the installer jobs.
+- Not verified: Firefox on Windows and macOS for the new invite and current-tab flows; OpenCode Desktop's live wake; pi wakes on Windows (unsupported).
 
 ## 0.13.0 (2026-11-23)
 
