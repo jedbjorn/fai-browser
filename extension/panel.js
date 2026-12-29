@@ -8,7 +8,7 @@ import { chatApi } from './chat-api.js';
 import {
   agentBlockedLine, APPEARANCES, availableProviders, CHATS_PAGE, cleanChatText, composerProblem, defaultAgent, defaultProvider,
   failedTurn, faiLine, formatSize, MAX_FILES, MAX_PROVIDER_TEXT, needsOpenCodeModel, PROVIDER_ORDER, providerName, reasonLine,
-  readableLine, relativeTime, retryText, unmatchedPending,
+  effortChoice, readableLine, relativeTime, retryText, unmatchedPending,
 } from './chat-view.js';
 import { agentLabel, HOST_NAMES } from './invite-card.js';
 import { element } from './ui.js';
@@ -33,13 +33,14 @@ const ui = {
 const state = {
   connected: false,
   providers: [],
-  settings: { defaultProvider: null, models: { codex: null, claude: null, opencode: null }, appearance: 'system' },
+  settings: { efforts: {}, defaultProvider: null, models: { codex: null, claude: null, opencode: null }, appearance: 'system' },
+  pendingEfforts: new Map(),
   models: {},          // provider -> {models: [...]} | {error}
   chats: [], chatsNext: null,
   agents: [], requests: [], suggested: null,
   view: 'loading',     // loading | offline | none | new | chat | agent
   opened: 0,           // counts conversations opened, so work that outlives one does not land on the next
-  newProvider: null, newModel: '',
+  newProvider: null, newModel: '', newEffort: null,
   chat: null, messages: [], cursor: null,
   agent: null, agentMessages: [], agentCursor: null, busy: false, readable: true, ended: false, pending: [],
   files: [],           // [{file, url}]
@@ -105,13 +106,15 @@ async function start() {
 
 function normalizeSettings(value) {
   const models = {};
+  const efforts = {};
   for (const provider of PROVIDER_ORDER) {
     const model = value?.models?.[provider];
     models[provider] = typeof model === 'string' && model ? model : null;
+    efforts[provider] = typeof value?.efforts?.[provider] === 'string' ? value.efforts[provider] : null;
   }
   return {
     defaultProvider: PROVIDER_ORDER.includes(value?.defaultProvider) ? value.defaultProvider : null,
-    models,
+    models, efforts,
     appearance: APPEARANCES.includes(value?.appearance) ? value.appearance : 'system',
   };
 }
@@ -141,6 +144,7 @@ function newChat({ focus = false, from = null } = {}) {
   const same = Boolean(from) && availableProviders(state.providers).includes(from.provider);
   state.newProvider = same ? from.provider : defaultProvider(state.providers, state.settings);
   state.newModel = same ? from.model ?? '' : state.newProvider ? state.settings.models[state.newProvider] ?? '' : '';
+  state.newEffort = same ? from.effort ?? null : state.settings.efforts?.[state.newProvider] ?? null;
   state.view = state.newProvider ? 'new' : 'none';
   closeDrawer({ restore: false });
   // OpenCode alone, with no model chosen: its model list first (spec #84 "Defaults").
@@ -197,6 +201,8 @@ async function readChat() {
   if (state.chat !== chat) return;
   const wasRunning = chat.running;
   if (reply.chat) Object.assign(chat, reply.chat);
+  const pending = state.pendingEfforts.get(chat.chatId);
+  if (pending) chat.effort = pending.value;
   const messages = Array.isArray(reply.messages) ? reply.messages : [];
   const seen = new Set(state.messages.map(message => message.id));
   const fresh = messages.filter(message => !seen.has(message.id));
@@ -273,6 +279,7 @@ async function sendChat(text) {
   const target = chat?.chatId ?? null;
   const provider = chat?.provider ?? state.newProvider;
   const model = state.newModel || null;
+  const effort = chat ? (state.pendingEfforts.has(chat.chatId) ? state.pendingEfforts.get(chat.chatId).value : chat.effort ?? null) : state.newEffort;
   const items = [...state.files];
   const files = items.map(item => item.file);
   const here = () => state.opened === opened;
@@ -281,7 +288,7 @@ async function sendChat(text) {
   render();
   try {
     const fileIds = await uploadFiles(items, target);
-    const body = chat ? { chatId: chat.chatId, text, files: fileIds } : { provider, model, text, files: fileIds };
+    const body = chat ? { chatId: chat.chatId, effort, text, files: fileIds } : { provider, model, effort, text, files: fileIds };
     const sent = { id: `local-${Date.now()}`, role: 'user', text, at: new Date().toISOString(), local: true,
       files: files.map(file => ({ name: file.name, size: file.size, type: file.type })) };
     let reply;
@@ -297,7 +304,7 @@ async function sendChat(text) {
     loadChats().then(renderDrawer);
     if (!here()) return;
     if (!chat) {
-      state.chat = { chatId: reply.chatId, title: text.slice(0, 60) || 'Chat', provider, model, running: true };
+      state.chat = { chatId: reply.chatId, title: text.slice(0, 60) || 'Chat', provider, model, effort, running: true };
       state.view = 'chat';
     } else chat.running = true;
     state.messages.push(sent);
@@ -636,7 +643,7 @@ async function openSettings({ note = null, focusProvider = null } = {}) {
   render();
   // The lists are read live each time settings open (spec #84 "Browser Chat settings").
   await Promise.all(availableProviders(state.providers).map(async provider => {
-    state.models[provider] = await chatApi.models(provider).then(reply => ({ models: Array.isArray(reply.models) ? reply.models : [] }),
+    state.models[provider] = await chatApi.models(provider).then(reply => ({ models: Array.isArray(reply.models) ? reply.models : [], efforts: reply.efforts ?? {} }),
       error => ({ error: error.message }));
   }));
   renderSettings();
@@ -653,7 +660,7 @@ function closeSettings({ restore = true } = {}) {
 }
 
 async function saveSettings(change) {
-  const next = normalizeSettings({ ...state.settings, ...change, models: { ...state.settings.models, ...change.models } });
+  const next = normalizeSettings({ ...state.settings, ...change, models: { ...state.settings.models, ...change.models }, efforts: { ...state.settings.efforts, ...change.efforts } });
   const previous = state.settings;
   state.settings = next;
   applyTheme();
@@ -673,6 +680,7 @@ async function saveSettings(change) {
   if (state.view === 'new' && !state.chat) {
     state.newProvider = defaultProvider(state.providers, state.settings);
     state.newModel = state.newProvider ? state.settings.models[state.newProvider] ?? '' : '';
+    state.newEffort = state.settings.efforts?.[state.newProvider] ?? null;
   }
   renderSettings();
   renderHeader();
@@ -771,7 +779,16 @@ function renderSettings() {
     provider.disabled = true;
   }
   nodes.push(settingField('Default provider', provider, 'New chats start with this one. You can pick another before the first message.'));
-  for (const id of PROVIDER_ORDER) nodes.push(modelSetting(id));
+  for (const id of PROVIDER_ORDER) {
+    nodes.push(modelSetting(id));
+    const choice = effortChoice(state.models[id], state.settings.models[id], state.settings.efforts[id]);
+    if (choice.levels.length) {
+      const control = metaSelect(`${providerName(id)} effort`, effortOptions(choice), choice.value,
+        value => saveSettings({ efforts: { [id]: value || null } }));
+      control.dataset.setting = `effort-${id}`;
+      nodes.push(settingField(`${providerName(id)} effort`, control, choice.stale ? choice.notice : 'Applies to new chats.'));
+    } else if (choice.stale) nodes.push(element('p', 'setting-help', choice.notice));
+  }
 
   const appearance = element('fieldset', 'setting');
   appearance.append(element('legend', '', 'Appearance'));
@@ -818,10 +835,15 @@ function modelOptions(provider, current, reported = null) {
   return options;
 }
 
+function effortOptions(choice) {
+  return [['', 'Program default'], ...choice.levels.map(level =>
+    [level.value, level.description ? `${level.value} — ${level.description}` : level.value])];
+}
+
 function ensureModels(provider) {
   if (!provider || state.models[provider]) return;
   state.models[provider] = { loading: true };
-  chatApi.models(provider).then(reply => ({ models: Array.isArray(reply.models) ? reply.models : [] }), error => ({ error: error.message }))
+  chatApi.models(provider).then(reply => ({ models: Array.isArray(reply.models) ? reply.models : [], efforts: reply.efforts ?? {} }), error => ({ error: error.message }))
     .then(result => {
       state.models[provider] = result;
       renderHeader();
@@ -848,10 +870,12 @@ function renderHeader() {
     controls.push(selectEntry('new-provider', 'Provider for this chat', providers, state.newProvider, value => {
       state.newProvider = value;
       state.newModel = state.settings.models[value] ?? '';
+      state.newEffort = state.settings.efforts[value] ?? null;
       render();
     }, 'meta-select meta-select-fixed'));
     controls.push(selectEntry(`new-model-${state.newProvider}`, 'Model for this chat', modelOptions(state.newProvider, state.newModel), state.newModel, value => {
       state.newModel = value;
+      renderHeader();
     }));
   } else if (state.view === 'chat' && state.chat) {
     setText(ui.title, state.chat.title || 'Chat');
@@ -863,6 +887,7 @@ function renderHeader() {
     controls.push(selectEntry(`chat-model-${chat.chatId}`, 'Model for this chat', modelOptions(chat.provider, chat.model, chat.reportedModel), chat.model ?? '', value => {
       const open = state.chat;
       open.model = value || null;
+      renderHeader();
       chatApi.setModel(open.chatId, value || null).catch(error => setNotice(error.message));
     }));
   } else if (state.view === 'agent' && state.agent) {
@@ -870,6 +895,26 @@ function renderHeader() {
     meta = `Open agent · ${HOST_NAMES[state.agent.host] ?? 'Agent'}`;
   } else {
     setText(ui.title, 'FAI Chat');
+  }
+  if (!state.settingsOpen && (state.view === 'new' || state.view === 'chat')) {
+    const chat = state.chat;
+    const provider = chat?.provider ?? state.newProvider;
+    const choice = effortChoice(state.models[provider], chat ? chat.model : state.newModel, chat ? chat.effort : state.newEffort);
+    if (choice.levels.length) controls.push(selectEntry(`effort-${chat?.chatId ?? provider}`, 'Effort for this chat',
+      effortOptions(choice), choice.value, value => {
+        if (state.chat) {
+          state.chat.effort = value || null;
+          const chat = state.chat;
+          const pending = { value: chat.effort };
+          state.pendingEfforts.set(chat.chatId, pending);
+          chatApi.setModel(chat.chatId, chat.model, chat.effort).catch(error => setNotice(error.message)).finally(() => {
+            if (state.pendingEfforts.get(chat.chatId) === pending) state.pendingEfforts.delete(chat.chatId);
+          });
+        } else state.newEffort = value || null;
+        renderHeader();
+      }, 'meta-select effort-select'));
+    if (choice.stale) setNotice(choice.notice);
+    else if (ui.notice.textContent === choice.notice) setNotice(null);
   }
   syncChildren(ui.meta, meta ? [{ key: 'meta', sig: meta, build: () => element('span', 'meta-text', meta) }] : []);
   ui.meta.hidden = !meta;
@@ -918,7 +963,7 @@ function newChatAction(message) {
   button.addEventListener('click', () => {
     const chat = state.chat;
     if (!chat) return;
-    newChat({ focus: true, from: { provider: chat.provider, model: chat.model ?? null, text: retryText(state.messages, message.id) } });
+    newChat({ focus: true, from: { provider: chat.provider, model: chat.model ?? null, effort: chat.effort ?? null, text: retryText(state.messages, message.id) } });
   });
   line.append(button);
   return line;

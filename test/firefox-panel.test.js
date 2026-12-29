@@ -155,7 +155,7 @@ test('Firefox: a new chat runs a turn, Stop replaces Send while it runs, and rep
   assert.equal(await run('return document.querySelectorAll(\'#messages img\').length;'), 0);
   assert.equal(await run('return window.__pwned ?? null;'), null);
   const [send] = await run('return globalThis.__sent.filter(message => message.type === \'chat_send\');');
-  assert.deepEqual(send, { type: 'chat_send', provider: 'codex', model: null, text: 'Which has more memory?', files: [] });
+  assert.deepEqual(send, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'Which has more memory?', files: [] });
 });
 
 test('Firefox: an open agent working in this window, with Browsing… and Sending… then Sent', { skip }, async () => {
@@ -200,4 +200,43 @@ test('Firefox: the system theme by default, Appearance forces one; contrast, nam
   await until('return document.activeElement?.id === \'settings-title\';');
   await key('Escape');
   await until('return document.getElementById(\'settings\').hidden && document.activeElement.id === \'text\';');
+});
+
+test('Firefox: effort capabilities, settings default, next message and stale/absent controls', { skip }, async () => {
+  const next = { ...scenarios()['first-open'], models: { codex: ['p/model', 'p/plain'] },
+    efforts: { codex: { 'p/model': { default: null, levels: [{ value: 'ponder', description: 'Program words' }] } } },
+    settings: { ...SETTINGS, models: { ...SETTINGS.models, codex: 'p/model' } } };
+  const choose = (selector, value) => run(`const node = document.querySelector(${JSON.stringify(selector)}); node.value = ${JSON.stringify(value)}; node.dispatchEvent(new Event('change', {bubbles:true}));`);
+  const selector = '[aria-label="Effort for this chat"]';
+  await panel(next, { dark: true });
+  await until(`return !!document.querySelector('${selector}');`);
+  await choose(selector, 'ponder');
+  await run(`document.getElementById('text').value = 'first'; document.getElementById('text').dispatchEvent(new Event('input'));`);
+  await click('#send');
+  await until("return globalThis.__sent.some(m => m.type === 'chat_send');");
+  assert.equal(await run("return globalThis.__sent.find(m => m.type === 'chat_send').effort;"), 'ponder');
+  await until("return document.getElementById('stop').hidden;");
+  await choose(selector, '');
+  await until("return globalThis.__sent.some(m => m.type === 'chat_model');");
+  assert.equal(await run("return globalThis.__sent.find(m => m.type === 'chat_model').effort;"), null);
+  await run(`document.getElementById('text').value = 'next'; document.getElementById('text').dispatchEvent(new Event('input'));`);
+  await click('#send');
+  await until("return globalThis.__sent.filter(m => m.type === 'chat_send').length === 2;");
+  assert.equal(await run('return globalThis.__appliedEfforts.at(-1);'), null);
+  await until("return document.getElementById('stop').hidden;");
+  await choose('[aria-label="Model for this chat"]', 'p/plain');
+  assert.equal(await run(`return document.querySelector('${selector}') === null;`), true);
+  await panel({ ...next, settings: { ...next.settings, efforts: { codex: 'removed-choice' }, appearance: 'dark' } });
+  await until(`return !!document.querySelector('${selector}');`);
+  assert.equal(await run(`return document.querySelector('${selector}').value;`), '');
+  assert.match(await run("return document.getElementById('notice').textContent;"), /no longer lists/);
+  await click('#drawer-toggle');
+  await click('#open-settings');
+  await until('return !!document.querySelector(\'[data-setting="effort-codex"]\');');
+  await choose('[data-setting="effort-codex"]', 'ponder');
+  await until("return globalThis.__sent.some(m => m.type === 'chat_settings_set');");
+  assert.equal(await run("return globalThis.__sent.find(m => m.type === 'chat_settings_set').settings.efforts.codex;"), 'ponder');
+  assert.deepEqual(await run(`return (${contrastFailures})();`), []);
+  await choose('[data-setting="model-codex"]', 'p/plain');
+  await until('return !document.querySelector(\'[data-setting="effort-codex"]\');');
 });
