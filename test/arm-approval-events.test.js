@@ -107,7 +107,7 @@ test('arm.html: a site-access prompt that never answers is bounded, logged, and 
     globalThis.lateAnswer = null;
     chrome.permissions.request = () => new Promise(done => { globalThis.lateAnswer = done; });
   });
-  await prompt.click('#approve');
+  await prompt.click('#act');
   const status = () => prompt.evaluate(() => document.querySelector('#status').textContent);
   const hint = await until(async () => (/click the FAI Browser icon on the 127\.0\.0\.1:\d+ tab instead/.test(await status()) ? await status() : null), WAIT_MS);
   assert.ok(hint, `the modal says where else to approve while it waits: ${await status()}`);
@@ -115,6 +115,7 @@ test('arm.html: a site-access prompt that never answers is bounded, logged, and 
   assert.ok(gaveUp, `the click is given up after the bound: ${await status()}`);
   assert.match(gaveUp, /FAI Browser icon on the 127\.0\.0\.1:\d+ tab/);
   assert.equal(await prompt.evaluate(() => document.querySelector('#approve').disabled), false, 'Approve can be clicked again');
+  assert.equal(await prompt.evaluate(() => document.activeElement.id), 'act', 'a failed Act attempt keeps its choice for a keyboard retry');
   const steps = (await approvals()).map(line => `${line.step}:${line.reason}`);
   assert.deepEqual(steps, ['shown:null', 'attempt:null', 'waiting:site_access_pending', 'failed:site_access_timeout']);
   const view = (await client.status()).requests.find(item => item.requestId === created.requestId);
