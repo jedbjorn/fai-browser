@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, join, relative, resolve, win32 } from 'node:path';
 import { PACKAGE_ROOT } from './paths.js';
 
 export const HOSTS = ['claude', 'codex', 'opencode'];
@@ -725,7 +725,11 @@ export function batchCommandLine(file, args) {
 export function commandRunner({ env = process.env, platform = process.platform, exec = execFileSync } = {}) {
   return (file, args) => {
     if (isBatchFile(file, platform)) {
-      return exec(batchCommandLine(file, args), [], { stdio: 'ignore', env, shell: true, windowsHide: true });
+      // A host can supply a restricted PATH without cmd.exe or ComSpec (the installer tests do).
+      const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.systemroot;
+      const shell = env.ComSpec || env.COMSPEC || env.comspec
+        || (systemRoot ? win32.join(systemRoot, 'System32', 'cmd.exe') : true);
+      return exec(batchCommandLine(file, args), [], { stdio: 'ignore', env, shell, windowsHide: true });
     }
     return exec(file, args, { stdio: 'ignore', env, windowsHide: true });
   };

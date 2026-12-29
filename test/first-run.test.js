@@ -103,3 +103,15 @@ test('review: launcher reads persisted browser ids and refuses unreadable histor
   await writeFile(join(dir, 'browsers.json'), '{broken');
   assert.equal(await knownBrowserIds(env, 'linux'), null);
 });
+
+
+test('Windows recovery hints cover each quoting branch without changing the environment', async () => {
+  const { cliCommand } = await import('../src/cli-command.js');
+  const env = Object.freeze({ PATH: '', SystemRoot: 'D:\\Windows' });
+  for (const [root, expected] of [
+    ['D:\\fai', 'node D:\\fai\\src\\cli.js'],
+    ['D:\\fai folder', 'node "D:\\fai folder\\src\\cli.js"'],
+    ["D:\\Ada's $FAI`", "node 'D:\\Ada''s $FAI`\\src\\cli.js'"],
+  ]) assert.equal(cliCommand({ platform: 'win32', env, root }), expected);
+  assert.deepEqual(env, { PATH: '', SystemRoot: 'D:\\Windows' });
+});

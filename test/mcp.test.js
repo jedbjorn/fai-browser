@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { mkdtemp, rm } from 'node:fs/promises';
+import vm from 'node:vm';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startStubDaemon } from './helpers/stub-daemon.js';
@@ -86,6 +87,35 @@ test('an unreachable daemon is a tool error', async t => {
   assert.match(mcpError(unreachable).code, /daemon_unreachable|port_in_use|timeout/);
   const { cliCommand } = await import('../src/cli-command.js');
   const command = cliCommand({ env: { PATH: '' } });
-  assert.ok(unreachable.content[0].text.includes(`${command} daemon status`), unreachable.content[0].text);
+  assertRecoveryHint(unreachable, command);
   await lonely.close();
+});
+
+
+function assertRecoveryHint(result, command) {
+  assert.ok(mcpError(result).message.includes(`${command} daemon status`), result.content[0].text);
+}
+
+test('Windows startup errors preserve the error code and a runnable decoded recovery hint', async () => {
+  const source = await readFile(new URL('../src/mcp.js', import.meta.url), 'utf8');
+  const { cliCommand } = await import('../src/cli-command.js');
+  const command = cliCommand({ platform: 'win32', env: { PATH: '' }, root: 'D:\\a\\fai-browser\\fai-browser' });
+  // Run the real formatting functions with Windows command selection; no daemon is launched here.
+  const functions = ['errorResult', 'nextStep', 'errorFromException'].map(name => {
+    const body = source.match(new RegExp(`function ${name}\\([^]*?\\n}`))?.[0];
+    assert.ok(body, name);
+    return body;
+  }).join('\n');
+  const format = vm.runInNewContext(`${functions}; errorFromException`, {
+    ToolError: class extends Error {}, cliCommand: () => command,
+  });
+  for (const code of ['port_in_use', 'daemon_unreachable', 'unauthorized']) {
+    const result = format(Object.assign(new Error('The daemon could not start (exit 1)'), { code }));
+    assert.equal(result.isError, true);
+    assert.equal(mcpError(result).code, code);
+    assertRecoveryHint(result, command);
+    assert.equal(mcpError(result).retryable, code === 'daemon_unreachable');
+    assert.equal(mcpError(result).next.kind, 'stop');
+    assert.ok(mcpError(result).next.text.includes(`${command} daemon status`));
+  }
 });

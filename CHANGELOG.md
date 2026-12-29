@@ -13,6 +13,7 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ### Fixed
 
+- **Windows Claude registration with a restricted PATH.** Batch shims resolve their command shell from `ComSpec` or `SystemRoot`, so a PATH containing only the agent shim still works. Registration tests now record arguments through an npm-style shim; MCP recovery tests compare decoded Windows paths rather than JSON escapes.
 - **Prompt first-launch pairing confirmation.** A single new Firefox profile confirms after a two-second settle window instead of waiting the full 30-second timeout. Disconnects reset settling and a second candidate keeps the outcome ambiguous; saved-ID reconnects still confirm immediately.
 - **First-run review corrections.** CI release clone checks explicitly skip setup; Windows CI retains files-only installs. The launcher excludes persisted everyday browser IDs, treats saved profile IDs as authoritative, refuses ambiguous matches and detects reconnects inside disconnect grace. Recreated profiles clear saved IDs. Setup forwards `--yes` through the menu decision.
 - **Windows registration and repair hints.** Claude batch shims with `--always-load` are refused before changing registration or files, and failed adds disclose an earlier removal. Installer copies use the stable command even without PATH; Windows checkout hints use compatible quoting. Chromium development docs name explicit native installation.

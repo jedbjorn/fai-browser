@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MCP_ENTRY, OPENCODE_PLUGIN_SOURCE, SKILL_SOURCE, TASKS_SOURCE, applyPlan, claudeAddCommandWindows, planInstall,
-  refreshUserSkills, runInstall, stampedSkill, taskGuides } from '../src/install.js';
+  refreshUserSkills, runInstall, stampedSkill, taskGuides, commandRunner, claudeAddArgs } from '../src/install.js';
 import { ALWAYS_LOAD_META, TOOLS } from '../src/mcp.js';
 
 const CLI = resolve(import.meta.dirname, '..', 'src', 'cli.js');
@@ -163,6 +163,10 @@ test('claude user scope registers through the CLI and installs the skill in ~/.c
   const env = await fakeClaude(root);
   const result = install(['--host', 'claude', '--scope', 'user'], env);
   assert.equal(result.code, 0, result.stderr);
+  const calls = read(join(root, 'claude-calls.jsonl')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(calls[0], ['mcp', 'remove', '--scope', 'user', 'fai-browser']);
+  if (process.platform === 'win32') assert.deepEqual(calls[1], claudeAddArgs(result.json.server));
+  else assert.deepEqual(JSON.parse(calls[1].at(-1)), { type: 'stdio', command: NODE, args: [MCP_ENTRY] });
   const entry = JSON.stringify({ type: 'stdio', command: NODE, args: [MCP_ENTRY] });
   if (process.platform === 'win32') {
     // A Windows terminal gets plain `claude mcp add` lines (PowerShell 5.1 drops the quotes inside a JSON argument).
@@ -181,12 +185,14 @@ test('claude user scope re-install: the skill is unchanged and the command still
   const env = await fakeClaude(root);
   const first = install(['--host', 'claude', '--scope', 'user'], env);
   assert.equal(first.code, 0, first.stderr);
+  const firstCalls = read(join(root, 'claude-calls.jsonl'));
   // add-json refuses an existing name, so every registration removes first, including after --always-load.
   const again = install(['--host', 'claude', '--scope', 'user', '--always-load'], env);
   if (process.platform === 'win32') {
     // A batch shim cannot pass add-json's quotes; report the failure instead of silently omitting alwaysLoad.
     assert.equal(again.code, 1, again.stderr);
     assert.match(again.json.error.message, /Nothing changed/);
+    assert.equal(read(join(root, 'claude-calls.jsonl')), firstCalls, 'refusal never invokes the shim');
     return;
   }
   assert.equal(again.code, 0, again.stderr);
@@ -456,10 +462,73 @@ test('install runs Claude user registration, including always-load, and reports 
   assert.match(output, /Claude Code command not found/);
 });
 
-async function fakeClaude(root) {
+async function fakeClaude(root, platform = process.platform) {
   const bin = join(root, 'bin');
   await mkdir(bin);
-  const windows = process.platform === 'win32';
-  await writeFile(join(bin, windows ? 'claude.cmd' : 'claude'), windows ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const windows = platform === 'win32';
+  const dump = join(root, 'claude-args.cjs');
+  await writeFile(dump, `require('node:fs').appendFileSync(${JSON.stringify(join(root, 'claude-calls.jsonl'))}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`);
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  // Match npm's shim: forward every argument to Node, rather than merely returning success.
+  const script = windows ? `@ECHO off\r\n"${process.execPath}" "${dump}" %*\r\n`
+    : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(dump)} "$@"\n`;
+  await writeFile(join(bin, windows ? 'claude.cmd' : 'claude'), script, { mode: 0o755 });
   return { PATH: bin };
 }
+
+
+test('Windows batch registration and re-install work with only the shim on PATH', async t => {
+  const { root, home, project } = await sandbox(t);
+  const env = { ...await fakeClaude(root, 'win32'), SystemRoot: 'C:\\Windows' };
+  assert.equal(read(join(root, 'bin', 'claude.cmd')), `@ECHO off\r\n"${process.execPath}" "${join(root, 'claude-args.cjs')}" %*\r\n`);
+  const calls = [];
+  const run = commandRunner({ platform: 'win32', env, exec: (file, args, options) => {
+    // Model the Windows child with no ComSpec and no cmd.exe on PATH.
+    assert.equal(options.shell, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(options.env, env);
+    assert.deepEqual(args, []);
+    const parts = [...file.matchAll(/"([^"\r\n]*)"/g)].map(match => match[1]);
+    assert.match(parts.shift(), /claude\.cmd$/i);
+    const child = spawnSync(process.execPath, [join(root, 'claude-args.cjs'), ...parts], {
+      env: options.env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    calls.push(parts);
+  } });
+  let output = '';
+  const deps = { platform: 'win32', env, home, cwd: project, claudePath: join(root, 'bin', 'claude.cmd'), run,
+    stdout: { write: text => { output += text; } }, stderr: { write() {} } };
+  for (let round = 0; round < 2; round++) {
+    output = '';
+    assert.equal(await runInstall({ host: 'claude', scope: 'user' }, deps), 0, output);
+    const server = JSON.parse(output).server;
+    assert.deepEqual(calls[round * 2], ['mcp', 'remove', '--scope', 'user', 'fai-browser']);
+    assert.deepEqual(calls[round * 2 + 1], claudeAddArgs(server));
+  }
+  assert.deepEqual(read(join(root, 'claude-calls.jsonl')).trim().split('\n').map(line => JSON.parse(line)), calls);
+  const before = calls.length;
+  output = '';
+  assert.equal(await runInstall({ host: 'claude', scope: 'user', 'always-load': true }, deps), 1);
+  assert.equal(calls.length, before, 'refusal never removes a working entry');
+  assert.match(output, /Nothing changed/);
+});
+
+test('Windows native Claude executable preserves alwaysLoad without shell quoting', async t => {
+  const { home, project } = await sandbox(t);
+  const calls = [];
+  const env = { PATH: '', SystemRoot: 'C:\\Windows' };
+  const run = commandRunner({ platform: 'win32', env, exec: (file, args, options) => {
+    assert.equal(options.shell, undefined);
+    assert.equal(options.env, env);
+    calls.push({ file, args });
+  } });
+  let output = '';
+  assert.equal(await runInstall({ host: 'claude', scope: 'user', 'always-load': true }, {
+    platform: 'win32', env, home, cwd: project, claudePath: 'C:\\Claude\\claude.exe', run,
+    stdout: { write: text => { output += text; } }, stderr: { write() {} },
+  }), 0, output);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].args[1], 'remove');
+  assert.deepEqual(calls[1].args.slice(0, 5), ['mcp', 'add-json', '--scope', 'user', 'fai-browser']);
+  assert.equal(JSON.parse(calls[1].args[5]).alwaysLoad, true);
+});
