@@ -1357,8 +1357,8 @@ function reconcileSites() {
 // The daemon's agent list as the popup may show it: names, repo folder names and states only.
 const WAKE_REASONS = ['ok', 'wakes_off', 'claude_no_messaging', 'claude_channel_unbound',
   'codex_not_found', 'codex_no_thread', 'codex_no_queue', 'opencode_no_plugin', 'opencode_version',
-  'opencode_channel_unbound', 'unknown_host'];
-const AGENT_HOSTS = ['claude', 'codex', 'opencode', 'unknown'];
+  'opencode_channel_unbound', 'pi_no_extension', 'pi_channel_unbound', 'pi_windows', 'unknown_host'];
+const AGENT_HOSTS = ['claude', 'codex', 'opencode', 'pi', 'unknown'];
 function cleanAgents(data) {
   const text = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
   const sessions = (Array.isArray(data?.sessions) ? data.sessions : []).slice(0, 32)
@@ -1366,7 +1366,7 @@ function cleanAgents(data) {
     .map(item => ({ sessionId: text(item.sessionId, 64), host: AGENT_HOSTS.includes(item.host) ? item.host : 'unknown',
       repo: text(item.repo, 60) || 'unknown', lastActiveAt: text(item.lastActiveAt, 40) || null,
       startedAt: text(item.startedAt, 40) || null,
-      wake: ['claude-socket', 'codex-queue', 'opencode-plugin', 'fai-chat'].includes(item.wake) ? item.wake : 'none',
+      wake: ['claude-socket', 'codex-queue', 'opencode-plugin', 'pi-socket', 'fai-chat'].includes(item.wake) ? item.wake : 'none',
       ...(WAKE_REASONS.includes(item.wakeReason) ? { wakeReason: item.wakeReason } : {}),
       ready: item.ready !== false }));
   return { sessions };

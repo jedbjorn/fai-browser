@@ -1530,14 +1530,14 @@ export interface DaemonStatus {
   warnings: string[];
 }
 
-export type WakeCapability = 'claude-socket' | 'codex-queue' | 'opencode-plugin' | 'none';
+export type WakeCapability = 'claude-socket' | 'codex-queue' | 'opencode-plugin' | 'pi-socket' | 'none';
 export type WakeReason = 'ok' | 'wakes_off' | 'claude_no_messaging' | 'claude_channel_unbound'
   | 'codex_not_found' | 'codex_no_thread' | 'codex_no_queue' | 'opencode_no_plugin' | 'opencode_version'
-  | 'opencode_channel_unbound' | 'unknown_host';
+  | 'opencode_channel_unbound' | 'pi_no_extension' | 'pi_channel_unbound' | 'pi_windows' | 'unknown_host';
 
 export interface AgentSessionView {
   sessionId: string;
-  host: 'claude' | 'codex' | 'opencode' | 'unknown';
+  host: 'claude' | 'codex' | 'opencode' | 'pi' | 'unknown';
   /** The repository's folder name only. */
   repo: string;
   pid: number;
