@@ -2892,8 +2892,8 @@ async function armDevHooks(current) {
   current.devHooks = true;
   try {
     await chrome.scripting.registerContentScripts([
-      { id: 'fai-devhook', matches, js: ['devhook.js'], runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false },
       { id: 'fai-devlog', matches, js: ['devlog.js'], runAt: 'document_start', persistAcrossSessions: false },
+      { id: 'fai-devhook', matches, js: ['devhook.js'], runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false },
     ]);
   } catch {
     // No host access for those origins yet (the page open now still gets the hook below).

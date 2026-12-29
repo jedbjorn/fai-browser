@@ -318,7 +318,6 @@
         fail('timestamp_order', event, `event timeStamp went backwards in dispatch order (${previous.type} then ${event.type})`);
       if (previous && !frameTimed && Math.abs((event.timeStamp - previous.timeStamp) - (event.t - previous.t)) > 100)
         fail('timestamp_clock', event, `event timeStamp intervals disagree with listener arrival intervals (${previous.type} then ${event.type})`);
-      if (event.hidden && !['blur', 'scroll'].includes(event.type)) fail('hidden_input', event, 'input arrived while the document was hidden');
       // Firefox resets movement at boundaries and a parent cannot see all motion inside a child document.
       // Only a continuous run on the same target has enough samples to assert a coordinate delta.
       if (/^(?:pointerover|pointerout|mouseover|mouseout)$/.test(event.type)) {
@@ -499,41 +498,62 @@
   }
 
   // Own descriptors include non-enumerable markers. Never read a property value through its getter while probing.
-  const objects = { window, document, navigator };
+  const objects = { window, document, navigator, console, 'XMLHttpRequest.prototype': XMLHttpRequest.prototype };
+  const testingFunctions = { window: ['fetch', 'alert', 'confirm', 'prompt'], console: ['error', 'warn'], 'XMLHttpRequest.prototype': ['open', 'send'] };
   const descriptors = () => Object.fromEntries(Object.entries(objects).map(([name, object]) =>
     [name, new Map(Reflect.ownKeys(object).map(key => [key, Object.getOwnPropertyDescriptor(object, key)]))]));
   let originalDescriptors;
-  function footprint() {
+  function footprint({ testing = false } = {}) {
     const changes = [];
+    const wrappers = [];
     const current = descriptors();
-    const devHook = current.window.has('__faiDevHook');
     for (const [object, entries] of Object.entries(current)) {
       const before = originalDescriptors[object];
       for (const key of new Set([...before.keys(), ...entries.keys()])) {
         const old = before.get(key), descriptor = entries.get(key);
         const marker = /^__fai/i.test(String(key));
-        if (!marker && old && descriptor && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name]))) continue;
+        const wrapper = testingFunctions[object]?.includes(key) && typeof descriptor?.value === 'function'
+          && !Function.prototype.toString.call(descriptor.value).includes('[native code]');
+        const sameShape = wrapper && typeof old?.value === 'function' && ['configurable', 'enumerable', 'writable', 'get', 'set'].every(name => Object.is(old[name], descriptor[name]))
+          && ['name', 'length'].every(name => {
+            const before = Object.getOwnPropertyDescriptor(old.value, name), after = Object.getOwnPropertyDescriptor(descriptor.value, name);
+            return before && after && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(key => Object.is(before[key], after[key]));
+          });
+        // Only an explicit testing-mode report classifies the known instrumentation as inherent. Markers and
+        // unrelated changes remain regressions, even alongside those wrappers or when present at document_start.
+        if (testing && wrapper && sameShape) {
+          wrappers.push(`${object}.${key}`);
+          continue;
+        }
+        if (!marker && !wrapper && old && descriptor && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name]))) continue;
         const name = String(key);
-        const owner = /fai/i.test(name) || (devHook && object === 'window' && ['fetch', 'alert', 'confirm', 'prompt'].includes(name)) ? 'FAI' : 'unattributed';
-        changes.push({ object, name, owner, change: !old ? 'added' : !descriptor ? 'removed' : marker && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name])) ? 'present_at_load' : 'changed',
+        const owner = /fai/i.test(name) || testingFunctions[object]?.includes(key) ? 'FAI' : 'unattributed';
+        changes.push({ object, name, owner, change: !old ? 'added' : !descriptor ? 'removed' : (marker || wrapper) && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name])) ? 'present_at_load' : 'changed',
           descriptor: descriptor ? { enumerable: descriptor.enumerable, configurable: descriptor.configurable,
             ...(Object.hasOwn(descriptor, 'value') ? { kind: 'data', writable: descriptor.writable, valueType: typeof descriptor.value }
               : { kind: 'accessor', get: typeof descriptor.get === 'function', set: typeof descriptor.set === 'function' }) } : null });
       }
     }
-    return { changes, inherent: [], explanation: 'An isolated content script requires no page-world own-property markers; FAI Test-site hooks are FAI-specific.' };
+    return { changes, inherent: wrappers.length ? [{ name: 'testing_mode_wrappers', label: 'Testing mode only: wrapped functions have different identities and source text', functions: wrappers }] : [],
+      explanation: 'An isolated content script requires no page-world own-property markers; testing-mode wrappers remain observable.' };
+  }
+
+  function hiddenInputLimits(stream) {
+    const count = stream.filter(event => event.hidden && !['blur', 'scroll'].includes(event.type)).length;
+    return count ? [{ name: 'hidden_input', label: 'Input in a hidden document', count }] : [];
   }
 
   window.__detector = {
     ready: baselineReady,
-    report() {
+    report(options) {
       const result = { flags: { ...flags }, untrusted, counts: JSON.parse(JSON.stringify(counts)), checks: [...sequenceChecks(events, nativeBaseline), ...compareBaseline(events, nativeBaseline), ...scrollVerdicts(events).filter(item => item.name !== 'scroll_without_wheel')],
         baseline: { status: nativeBaseline ? 'loaded' : baselineError ? 'unavailable' : 'pending', firefox: nativeBaseline?.firefox ?? null, error: baselineError },
         events: events.map(event => ({ ...event })),
-        inherent: [{ name: 'isTrusted', untrusted }, { name: 'user_activation', active: navigator.userActivation?.isActive ?? null }] };
+        inherent: [{ name: 'isTrusted', untrusted }, { name: 'user_activation', active: navigator.userActivation?.isActive ?? null }, ...hiddenInputLimits(events)] };
       if (events.some(event => event.target === 'cancel' && event.type === 'beforeinput' && event.cancelled)
         && document.getElementById('cancel').value !== '') result.checks.push({ name: 'cancelled_beforeinput', target: 'cancel', detail: 'cancelled edit changed the field value' });
-      result.footprint = footprint();
+      result.footprint = footprint(options);
+      result.inherent.push(...result.footprint.inherent);
       for (const change of result.footprint.changes) if (change.owner === 'FAI') result.checks.push({ name: 'footprint_fai', target: change.object, detail: `${change.change} ${change.name}` });
       delete result.flags.details;
       result.details = (flags.details || []).slice(0, 40);

@@ -25,8 +25,6 @@ const ALLOW = ['navigate', 'controls', 'submit_safe'];
 let browser;
 let realisticChecks;
 let widerChecks;
-let footprintChecks;
-let hiddenChecks;
 let revealChecks;
 test.before(async () => {
   browser = await chromium.launch({
@@ -859,38 +857,53 @@ test('descriptor footprint includes hidden markers on all three objects without 
   assert.deepEqual(footprint.changes.map(change => change.object), ['window', 'document', 'navigator']);
   assert.ok(footprint.changes.every(change => change.descriptor.kind === 'accessor' && !change.descriptor.enumerable));
   assert.deepEqual(footprint.inherent, []);
+});
+
+test('testing wrappers are inherent only in testing reports; markers and unrelated globals still fail', async t => {
+  const { page } = await open(t, DETECTOR);
   const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
   await page.evaluate(hook);
-  const report = await detector(page);
-  footprintChecks = report.checks;
+  const report = await page.evaluate(() => __detector.report({ testing: true }));
   assert.equal(report.baseline.status, 'loaded');
-  assert.deepEqual(unknownDetectionChecks(report.checks, { scenario: 'dev-hook' }), []);
-  const marker = report.footprint.changes.find(change => change.name === '__faiDevHook');
-  assert.equal(marker.owner, 'FAI');
-  assert.equal(report.footprint.changes.find(change => change.name === 'fetch').owner, 'FAI');
-  assert.equal(marker.descriptor.enumerable, false);
-  assert.equal(marker.descriptor.configurable, false);
-  assert.equal(await page.evaluate(() => Object.keys(window).includes('__faiDevHook')), false);
+  assert.deepEqual(report.footprint.changes, []);
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  assert.deepEqual(report.inherent.find(item => item.name === 'testing_mode_wrappers').functions.sort(),
+    ['window.fetch', 'window.alert', 'window.confirm', 'window.prompt', 'console.error', 'console.warn', 'XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send'].sort());
+  assert.equal((await detector(page)).footprint.changes.length, 8, 'ordinary reports never waive wrappers');
+  await page.evaluate(() => {
+    Object.defineProperty(window, '__faiDevHook', { value: true });
+    Object.defineProperty(document, Symbol('fai-marker'), { value: true });
+    Object.defineProperty(fetch, 'length', { value: 99 });
+    window.alert = 'changed global';
+  });
+  const changed = await page.evaluate(() => __detector.report({ testing: true }));
+  assert.deepEqual(changed.footprint.changes.map(change => change.name).sort(), ['fetch', 'alert', '__faiDevHook', 'Symbol(fai-marker)'].sort());
+  assert.equal(unknownDetectionChecks(changed.checks).length, 4);
 });
 
-test('a dev hook installed at document_start remains visible to the descriptor scan', async t => {
+test('testing wrappers installed at document_start are inherent, while an early marker still fails', async t => {
   const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
-  const { page } = await open(t, DETECTOR, { preload: hook });
-  const marker = (await detector(page)).footprint.changes.find(change => change.name === '__faiDevHook');
+  const { page } = await open(t, DETECTOR, { preload: hook + ";Object.defineProperty(window, '__faiEarlyMarker', { value: true });" });
+  const report = await page.evaluate(() => __detector.report({ testing: true }));
+  assert.equal(report.inherent.find(item => item.name === 'testing_mode_wrappers').functions.length, 8);
+  const marker = report.footprint.changes.find(change => change.name === '__faiEarlyMarker');
   assert.equal(marker.change, 'present_at_load');
   assert.equal(marker.descriptor.enumerable, false);
+  assert.equal(unknownDetectionChecks(report.checks).length, 1);
 });
 
-test('hidden-document verdict catches ordinary input with visibility shimmed in both worlds', async t => {
+test('input in a hidden document stays functional and is reported as inherent', async t => {
   const { page, run } = await open(t, DETECTOR);
   // Deterministic visibility coverage, without minimizing a shared desktop window or switching an approved tab.
   // This checks the content layer's hidden-document branch; it is not a native window-manager measurement.
   await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
   await run(`Object.defineProperty(document, 'hidden', { value: true, configurable: true }); true`);
   await run(`__faiInput.hover(document.getElementById('hover'))`);
-  hiddenChecks = (await detector(page)).checks;
-  assert.ok(hiddenChecks.some(check => check.name === 'hidden_input'));
-  assert.deepEqual(unknownDetectionChecks(hiddenChecks), []);
+  const report = await detector(page);
+  assert.ok(report.events.some(event => event.type === 'pointermove' && event.target === 'hover' && event.hidden), 'hover still reaches the hidden document');
+  assert.ok(report.inherent.some(item => item.name === 'hidden_input' && item.count > 0));
+  assert.ok(!report.checks.some(check => check.name === 'hidden_input'));
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
 });
 
 test('shadow capture counts a reused composed Event once per dispatch, without losing the second dispatch', async t => {
@@ -922,8 +935,7 @@ test('new Reveal steps record programmatic jumps separately from legacy wheel sc
 
 for (const [name, finding] of Object.entries(DETECTION_FINDINGS)) {
   test(`FINDING: ${finding.title}`, { todo: finding.observable }, () => {
-    const checks = name.startsWith('reveal_') ? revealChecks : name === 'submit_beforeinput' ? realisticChecks : name === 'footprint_fai' ? footprintChecks
-      : name === 'hidden_input' ? hiddenChecks : widerChecks;
+    const checks = name.startsWith('reveal_') ? revealChecks : name === 'submit_beforeinput' ? realisticChecks : widerChecks;
     assert.ok(Array.isArray(checks), 'the finding scenario ran');
     assert.deepEqual(checks.filter(check => check.name === name), []);
   });

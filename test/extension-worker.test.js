@@ -1728,6 +1728,41 @@ test('testing is granted only when every requested origin is a listed testing en
   assert.deepEqual(await observeAllow(ok, { level: 'full' }), FULL);
 });
 
+test('dev hooks register at document_start and inject the open page only at testing', async () => {
+  for (const level of ['read-only', 'reversible', 'interactive', 'full', 'testing']) {
+    const h = harness({ hostGrants: [`${ORIGIN}/*`], permissions: { testingOrigins: [TEST_ORIGIN] } });
+    let registered = [];
+    const injected = [];
+    h.chrome.scripting.getRegisteredContentScripts = async () => registered;
+    h.chrome.scripting.registerContentScripts = async scripts => { registered = clone(scripts); };
+    h.chrome.scripting.unregisterContentScripts = async () => { registered = []; };
+    const executeScript = h.chrome.scripting.executeScript;
+    h.chrome.scripting.executeScript = async spec => {
+      if (spec.files?.some(file => ['devhook.js', 'devlog.js'].includes(file))) injected.push(clone(spec));
+      return executeScript(spec);
+    };
+    await withRequest(h, [TEST_ORIGIN]);
+    const reply = await h.send({ type: 'start', requestId: 'req_1', endpoint: ENDPOINT, secret: SECRET, level });
+    assert.equal(reply.status, 'active');
+    if (level !== 'testing') {
+      assert.deepEqual(registered, []);
+      assert.deepEqual(injected, []);
+      continue;
+    }
+    await h.until(() => injected.length === 2);
+    assert.deepEqual(registered, [
+      { id: 'fai-devlog', matches: [`${TEST_ORIGIN}/*`], js: ['devlog.js'], runAt: 'document_start', persistAcrossSessions: false },
+      { id: 'fai-devhook', matches: [`${TEST_ORIGIN}/*`], js: ['devhook.js'], runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false },
+    ]);
+    assert.deepEqual(injected, [
+      { target: { tabId: 7 }, files: ['devlog.js'] },
+      { target: { tabId: 7 }, files: ['devhook.js'], world: 'MAIN' },
+    ]);
+    h.push({ type: 'lease_update', requestId: 'req_1', leaseId: LEASE_ID, state: 'released', reason: 'superseded' });
+    await h.until(() => registered.length === 0);
+  }
+});
+
 test('testing is refused without a known request, with an unlisted tab origin, or with malformed stored origins', async () => {
   const unknown = harness({ hostGrants: [`${ORIGIN}/*`], permissions: { testingOrigins: [TEST_ORIGIN] } });
   await unknown.waitFor(m => m.type === 'hello');
