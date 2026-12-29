@@ -255,7 +255,8 @@ test('currentTab request window: candidate, recipient, asked level, plain text, 
   assert.match(await card.textContent(), /asks for Act/);
   assert.equal(await card.locator('img, .request-reason button, .current-tab-title b').count(), 0);
   assert.equal(await card.locator('input:checked').count(), 0);
-  assert.deepEqual(await card.locator('.approve-request').allTextContents(), ['Use', 'Act']);
+  // As on every request card, the button matching the asked level is marked and nothing is preselected.
+  assert.deepEqual(await card.locator('.approve-request').allTextContents(), ['Use', 'Act (asked for)']);
   await card.locator('.approve-request').first().dispatchEvent('click');
   await card.locator('.deny-request').dispatchEvent('click');
   assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'deny').length), 0);
