@@ -5,11 +5,24 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
-## Unreleased
+## 0.15.1 (2026-12-29)
+
+A fix release for three approval faults in 0.14.0 and 0.15.0. Update from either.
+
+### Security
+
+- **Purchases on forms that looked ordinary ran without Approve once (0.14.0 and 0.15.0).** On a checkout page, a form that contained a newsletter checkbox, or whose name contained "contact" (for example `checkout-contact`), was treated as a newsletter or contact form. Its Confirm or Continue button then ran at Act with no purchase approval, even when the form held a card-number field. 0.13.0 asked in all of these cases, and 0.15.1 asks again, for a click and for Enter in a field. A form now counts as ordinary only when it has no purchase signal of its own, holds no embedded frame, and is a plain newsletter or contact form in the page footer or a search or filter form; in doubt on a checkout page it is a purchase. A button's own label is never lowered: Subscribe asks as before. A checkout form that merely contains a search field, such as an address finder, no longer counts as a search form either; that gap was older than 0.14.0. At `interactive` and below nothing ran in any of these cases.
+- **The panel strip offered Approve once beside a cut-off label (0.15.0).** In a narrow panel a long control label was shortened with an ellipsis while Approve once stayed live. The strip now offers Approve once, Use, Act or Resume only when every part of its line is shown in full, and Review otherwise. So that an ordinary request still fits, the line shows the agent's program name (for example Claude Code); the full name with its folder is in the hover text and in Review. Accepting a Test-site dialog always goes to Review.
+- **Page: Use or Act could change access to sites the composer did not name (0.15.0).** When a chat's request already covered more than one site, sending with Page: Act raised all of them while the composer showed only the current page. Nothing is raised or sent now: the composer keeps the draft, says the request covers more sites and offers Review. The FAI service refuses this too, whatever the panel does. A request that is still waiting for approval on another site does not block a send: the page beside the chat gets a fresh request, as before.
 
 ### Fixed
 
 - **Chat history no longer shows a turn as finished without its answer.** The service read the stored messages and only then checked whether a turn was running, so a turn that ended in between was reported as not running with its last answer missing until the next read. It now checks first.
+
+### Verification
+
+- The purchase cases were run against the published 0.13.0 and 0.15.0 page scripts and against this release: every case 0.13.0 held is held again; Add to cart, footer newsletter and contact forms, search forms on a checkout page, an order-history search and a shop's contact form run as before (24 page cases).
+- Not covered by a test: one Subscribe approval followed from the FAI service through the browser in a single run. The page script and the extension worker are each tested for it.
 
 ## 0.15.0 (2026-12-29)
 

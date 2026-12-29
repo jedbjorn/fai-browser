@@ -5467,7 +5467,7 @@ async function sendChatMessage(body) {
   };
   try {
     if (page) await validate();
-    const reply = await send('chat_send', { ...content, currentTab });
+    const reply = await send('chat_send', { ...content, currentTab, ...(page ? { pageOrigin: page.origin } : {}) });
     const { invite, pageRequestId, ...answer } = reply ?? {};
     if (invite && Number.isInteger(invite.tabId) && typeof invite.inviteId === 'string' && invite.tabId === currentTab?.tabId) {
       chatInvites.set(invite.tabId, { inviteId: invite.inviteId, origin: currentTab.origin });
@@ -5477,6 +5477,11 @@ async function sendChatMessage(body) {
         const tab = await validate();
         const requestId = invite?.requestId ?? pageRequestId;
         if (typeof requestId !== 'string') throw new Error('The chat page request is unavailable. Nothing was shared.');
+        const request = requests.find(item => item.requestId === requestId);
+        // A fresh invite is made for this exact origin. Reusing a request must never regrant its other sites.
+        if (request && (request.origins?.length !== 1 || request.origins[0] !== page.origin)) throw new Error(
+          "This chat's request covers other sites. Review it to change access.");
+        if (!request && !invite) throw new Error('The chat page request is unavailable. Nothing was shared.');
         await startSession({ requestId, level: page.level, automaticPopups: AUTOMATIC_POPUPS_POLICY },
           { ...tab, approvalGuard: validate, modalPattern: taskOriginPattern(page.origin) });
       } catch (error) {

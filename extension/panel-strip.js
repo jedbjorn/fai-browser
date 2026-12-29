@@ -1,6 +1,6 @@
 // A second approval surface in the extension sidebar, never injected into the task page. All clicks use the popup's
 // messages and host-access helper. The worker checks both this sender and the tab and origin the strip showed.
-import { agentLabel } from './invite-card.js';
+import { agentLabel, HOST_NAMES } from './invite-card.js';
 import { formatSize, inviteStage } from './chat-view.js';
 import { askSiteAccess, element, pressGuard } from './ui.js';
 import { approvalTabMode, AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT, requestedLevel } from './permissions.js';
@@ -11,9 +11,10 @@ const host = origin => { try { return new URL(origin).host; } catch { return 'No
 const PAUSED = { paused: 'by you', child_tab: 'new tab opened', tab_changed: 'tab changed', origin_changed: 'site changed',
   session_inactive: 'extension restarted', disconnected: 'disconnected' };
 
-function requestAgent(request) {
+function requestAgent(request, full = false) {
   const agent = request?.invite?.joinedBy ?? request?.invite?.session ?? request?.owner;
-  return agent?.host ? agentLabel(agent) : request?.client === 'invite' ? 'FAI chat' : request?.client || 'Agent';
+  if (agent?.host) return full ? agentLabel(agent) : HOST_NAMES[agent.host] ?? 'Agent';
+  return request?.client === 'invite' ? 'FAI chat' : request?.client || 'Agent';
 }
 
 export function taskWarning(worker, requestId = null, agentId = null) {
@@ -177,12 +178,22 @@ export function mountPanelStrip(root) {
     const entry = view.kind === 'approval' ? view.bundle.entries?.[0] : null;
     const detail = entry ? [KIND_TEXT[entry.cls], entry.pageChanged ? PAGE_CHANGED_TEXT : '',
       entry.note ? `Agent says: ${entry.note} (not checked)` : ''].filter(Boolean).join(' ') : '';
-    line.title = [line.textContent, (view.request?.origins?.length > 1 ? `${view.request.origins.join(', ')}. The agent may move between these sites in its tab.` : ''), detail].filter(Boolean).join('\n');
+    line.title = [view.request ? requestAgent(view.request, true) : '', line.textContent, (view.request?.origins?.length > 1 ? `${view.request.origins.join(', ')}. The agent may move between these sites in its tab.` : ''), detail].filter(Boolean).join('\n');
     if (detail) line.setAttribute('aria-description', detail);
     else line.removeAttribute('aria-description');
+    // Flex children can hide their own text without overflowing the line. Every fact must be visible to consent.
+    // Firefox's fractional flex edges can differ by floating-point noise even when they coincide in layout.
+    const fits = () => line.scrollWidth <= line.clientWidth && [...line.children].every(node => {
+      const box = node.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      // Integer scroll widths can miss an ellipsis caused by fractional clipping.
+      return node.scrollWidth <= node.clientWidth && text.getBoundingClientRect().width <= box.width + 0.001
+        && box.right <= line.getBoundingClientRect().right + 0.001;
+    });
+    const reviewRequest = () => (view.request?.origins ?? []).length > 1 || taskWarning(worker, view.request?.requestId) || !fits();
     if (view.kind === 'request') {
-      if ((view.request.origins ?? []).length > 1 || taskWarning(worker, view.request.requestId)
-        || [...line.querySelectorAll('.strip-site, .strip-phase')].some(n => n.scrollWidth > n.clientWidth)) button('Review', () => finish(chrome.action.openPopup()));
+      if (reviewRequest()) button('Review', () => finish(chrome.action.openPopup()));
       else for (const [name, level] of [['Use', 'read-only'], ['Act', 'full']]) {
         const asked = levelName(requestedLevel(view.request)) === name;
         button(`${name}${asked ? ' (asked for)' : ''}`, () => grant(view, level));
@@ -191,17 +202,15 @@ export function mountPanelStrip(root) {
         ...(view.request.currentTab ? { currentTab: true } : {}) }))));
     } else if (['working', 'paused'].includes(view.kind)) {
       if (view.kind === 'working') button('Pause', () => finish(call(bound(view, { type: 'pause', requestId: view.session.requestId }))));
+      else if (reviewRequest()) button('Review', () => finish(chrome.action.openPopup()));
       else button('Resume', () => grant(view, view.session.level));
       button('Stop', () => finish(call(bound(view, worker.session?.requestId === view.session.requestId ? { type: 'stop', requestId: view.session.requestId }
         : { type: 'deny', requestId: view.request.requestId }))));
     } else if (view.kind === 'approval') {
       const bundle = view.bundle;
       const single = !bundle.ask && bundle.entries?.length === 1;
-      const fits = single && [...line.querySelectorAll('.approval-fixed')].every(n => n.scrollWidth <= n.clientWidth
-        && n.getBoundingClientRect().right <= line.getBoundingClientRect().right)
-        && line.scrollWidth <= line.clientWidth;
       const decision = choice => finish(decideBundle(bundle, choice, bound(view, {})).finally(refresh));
-      if (fits && !bundle.entries[0].note && !bundle.entries[0].pageChanged) button('Approve once', () => decision('approve'));
+      if (single && fits() && entry.kind !== 'dialog' && !entry.note && !entry.pageChanged) button('Approve once', () => decision('approve'));
       else {
         line.classList.remove('approval-line');
         line.textContent = `${bundleItems(bundle).length} things to approve`;
