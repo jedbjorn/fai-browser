@@ -241,7 +241,7 @@ signed in on this computer, on Windows, macOS and Linux:
 |---|---|---|---|
 | ChatGPT (Codex) | the Codex command line, `codex` | 0.169.0 or newer | `codex login` |
 | Claude | Claude Code, `claude` | 2.1.325 or newer | `claude auth login` |
-| OpenCode | the OpenCode command line, `opencode` | 1.19.5 to 1.x (OpenCode 2 is not supported) | `opencode auth login` (FAI cannot check it); also choose an OpenCode model in the panel's Settings |
+| OpenCode | the OpenCode command line, `opencode` | 2.0.0 or later | `opencode auth login` (FAI cannot check it); also choose an OpenCode model in the panel's Settings |
 
 Setup never installs or signs in to these programs, and never reads their credentials. Install and sign in yourself;
 then reopen the panel (setup needs no rerun). With more than one available, a new chat uses Codex, then Claude, then
@@ -259,7 +259,7 @@ closes with which providers can start a chat now and one fix line for each that 
 
 ```text
 FAI chats: ChatGPT (Codex) and Claude can start a chat now (the Chat button in the browser).
-  OpenCode is not installed. Install the OpenCode command line (opencode, version 1), then try again.
+  OpenCode is not installed. Install the OpenCode command line (opencode, version 2 or later), then try again.
 ```
 
 | | Folder |

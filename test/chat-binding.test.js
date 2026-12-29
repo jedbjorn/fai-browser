@@ -87,7 +87,7 @@ async function setup(t, { hold = true, ...daemonOptions } = {}) {
   // The user's Use or Act in this browser (BROWSER).
   const lease = (requestId, { tabId = 1, level = 'read-only' } = {}) => hub.emit({ type: 'lease', requestId, tabId,
     origin: ORIGIN, title: 'Home', level, browserId: BROWSER });
-  return { home, hub, daemon, api, chat, calls, turn, history, idle, release, register, sessionOf, turnText, lease,
+  return { home, hub, daemon, api, chat, calls, turn, history, idle, release, register, sessionOf, turnText, lease, until,
     beforeClose: stop => beforeClose.push(stop),
     control: value => writeFile(join(home, 'control.json'), JSON.stringify({ claude: value })) };
 }
@@ -517,6 +517,35 @@ test('MCP server: presents the turn token once and takes fai-chat; a refused tok
   const copy = agent({ FAI_CHAT_TURN_TOKEN: token }, 5002);
   assert.equal(await copy.ready(1_000), false);
   assert.deepEqual([copy.disabled, copy.sessionId, copy.capability], [true, null, 'none']);
+});
+
+test('OpenCode 2 canonical MCP config carries the chat identity and joins the panel tab through the real MCP server', async t => {
+  const ctx = await setup(t);
+  await writeFile(join(ctx.home, 'control.json'), JSON.stringify({ opencode: { realMcp: true, mcpPort: ctx.daemon.port } }));
+  const sent = await ctx.chat('send', { provider: 'opencode', model: 'p/m', text: 'Read this tab',
+    currentTab: { tabId: 7, origin: ORIGIN } });
+  const first = await ctx.turn(1);
+  assert.equal(first.cwd, join(ctx.home, 'FAI-Local-Chats', 'chats', sent.chatId, 'files'));
+  assert.ok(first.token);
+  let joined;
+  await ctx.until(async () => {
+    joined = ctx.hub.published.at(-1)?.find(view => view.invite?.inviteId === sent.invite.inviteId);
+    return joined;
+  });
+  const sessions = (await ctx.api('GET', '/v1/sessions')).body.sessions;
+  const bound = sessions.find(session => session.wake === 'fai-chat');
+  assert.ok(bound, 'the MCP child claimed the turn token without the wake plugin');
+  assert.equal(joined.owner.sessionId, bound.sessionId);
+  assert.equal(joined.invite.tabId, 7);
+  assert.equal(joined.state, 'pending');
+  // An approval wake may start a later turn; it uses the usual stand-in output after this one.
+  await writeFile(join(ctx.home, 'control.json'), '{}');
+  await ctx.lease(joined.requestId, { tabId: 7 });
+  await ctx.idle(sent.chatId);
+  const raw = (await readFile(join(ctx.home, 'calls.jsonl'), 'utf8')).split('\n').filter(Boolean).map(JSON.parse);
+  const result = raw.find(entry => entry.mcpJoined)?.mcpJoined;
+  assert.ok(result && !result.isError, JSON.stringify(result));
+  assert.ok(result.content.some(block => block.text?.includes('Settings')));
 });
 
 test('one cleaner, one template: a FAI chat turn and an open agent\'s chat wake carry the same text; too long is refused', async t => {

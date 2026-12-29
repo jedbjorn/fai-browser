@@ -1,5 +1,6 @@
 // FAI chats (spec #84, "A turn"): the daemon's chat runner. One turn is one provider process, started with no shell
-// and no window in the chat's own files folder, and nothing runs between turns. The runner checks the provider is
+// and no window in the chat's own files folder. OpenCode also has a private server owned by the runner. Nothing
+// runs between turns. The runner checks the provider is
 // available, mints a single-use turn token, reads the program's output into the transcript, and enforces the limits:
 // one running turn per chat, three across all chats, Stop, and 30 minutes.
 //
@@ -11,10 +12,11 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { newChatId } from './chat-store.js';
-import { OPENCODE_CONFIG_ARGS, PROVIDERS, PROVIDER_NAMES, MIN_VERSIONS, TURN_TOKEN_ENV, argumentSafe, createOutputParser,
-  claudeModelsCommand, findProgram, modelsCommand, opencodeEnv, opencodeServers, parseModelCatalogue, parseVersion, signedIn, statusArgs, turnCommand,
+import { PROVIDERS, PROVIDER_NAMES, MIN_VERSIONS, TURN_TOKEN_ENV, argumentSafe, createOutputParser,
+  claudeModelsCommand, findProgram, modelsCommand, parseModelCatalogue, parseVersion, signedIn, statusArgs, turnCommand,
   versionSupported } from './chat-providers.js';
 import { CARRIED_ENV } from './resume.js';
+import { readOpencodeModels } from './chat-opencode.js';
 import { checkEffortName } from './chat-settings.js';
 // One cleaner and one template for the user's words, in FAI chats and open agents alike (decision #41).
 import { MAX_CHAT_TEXT, cleanChatText, wakeText } from './wake.js';
@@ -26,13 +28,13 @@ const CHECK_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 5_000;
 const CLOSE_WAIT_MS = 5_000;
 const STDERR_KEEP = 8192;
-// A model list or OpenCode's resolved config can be long (OpenCode lists every model of every provider).
+// A model catalogue can include metadata for every model of every provider.
 const LIST_BUFFER = 8 * 1024 * 1024;
 
 const FIX_INSTALL = {
   claude: 'Install Claude Code (the claude command line), then try again.',
   codex: 'Install the Codex command line (codex), then try again.',
-  opencode: 'Install the OpenCode command line (opencode, version 1), then try again.',
+  opencode: 'Install the OpenCode command line (opencode, version 2 or later), then try again.',
 };
 const FIX_SIGN_IN = {
   claude: 'Sign in to the Claude command line once: run "claude auth login" in a terminal.',
@@ -43,8 +45,8 @@ const FIX_SIGN_IN = {
 export const CHAT_CODES = Object.freeze({
   chat_not_installed: provider => `${PROVIDER_NAMES[provider]} is not installed. ${FIX_INSTALL[provider]}`,
   chat_signed_out: provider => `${PROVIDER_NAMES[provider]} is not signed in. ${FIX_SIGN_IN[provider] ?? ''}`.trim(),
-  chat_unsupported_version: provider => `This version of ${PROVIDER_NAMES[provider]} is not supported. Update it to `
-    + `${MIN_VERSIONS[provider]} or newer${provider === 'opencode' ? ' (version 1; OpenCode 2 is not supported yet)' : ''}.`,
+  chat_unsupported_version: provider => provider === 'opencode' ? 'OpenCode 2 or later is needed for FAI chats.'
+    : `This version of ${PROVIDER_NAMES[provider]} is not supported. Update it to ${MIN_VERSIONS[provider]} or newer.`,
   chat_no_model: () => 'Choose an OpenCode model in Browser Chat settings first.',
   chat_start_failed: provider => `${PROVIDER_NAMES[provider]} could not be started.`,
   chat_stopped: () => 'Stopped.',
@@ -137,72 +139,77 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     return file ? { file, prefix: [] } : null;
   }
 
-  function run(program, args, { extraEnv = {}, cwd, maxBuffer = 256 * 1024, input = '', discovery = false } = {}) {
+  function run(program, args, { extraEnv = {}, cwd, maxBuffer = 256 * 1024, input = '', discovery = false, opencode = false } = {}) {
     return new Promise(resolveRun => {
-      if (discovery) {
-        if (closing) { resolveRun({ code: null, stdout: '', stderr: '' }); return; }
-        let stdout = '', stderr = '', failed = false, missing = false, response = false, cleanup;
-        let stopped;
-        const done = new Promise(resolve => { stopped = resolve; });
-        const child = discoverySpawn(program.file, [...program.prefix, ...args], { env: { ...baseEnv, ...extraEnv }, cwd,
-          detached: platform !== 'win32', windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
-        const kill = () => cleanup ??= new Promise(resolve => {
-          if (platform === 'win32' && child.pid) {
-            const taskkill = join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
-            execFile(taskkill, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => {
-              child.kill('SIGKILL'); resolve();
-            });
-          } else {
-            if (child.pid) signalGroup(child.pid, 'SIGKILL');
+      if (closing) { resolveRun({ code: null, stdout: '', stderr: '' }); return; }
+      let stdout = '', stderr = '', failed = false, missing = false, response = false, cleanup;
+      const controller = new AbortController();
+      const password = opencode ? randomBytes(32).toString('base64url') : null;
+      let stopped;
+      const done = new Promise(resolve => { stopped = resolve; });
+      const child = discoverySpawn(program.file, [...program.prefix, ...args], {
+        env: { ...baseEnv, ...extraEnv, ...(opencode ? { OPENCODE_PASSWORD: password } : {}) }, cwd,
+        detached: platform !== 'win32', windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+      const kill = () => cleanup ??= new Promise(resolve => {
+        controller.abort();
+        if (platform === 'win32' && child.pid) {
+          const taskkill = join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
+          execFile(taskkill, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => {
             child.kill('SIGKILL'); resolve();
-          }
-        });
-        const record = { stop: () => { failed = true; return kill(); }, done };
-        discoveries.add(record);
-        const timer = setTimeout(record.stop, discoveryTimeoutMs);
-        // Decode incrementally: a buffer boundary is not a character boundary.
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-        let pending = '';
-        child.stdout.on('data', chunk => {
-          stdout += chunk;
-          if (Buffer.byteLength(stdout) > maxBuffer) { failed = true; kill(); return; }
-          if (!input || response) return;
-          pending += chunk;
-          let end;
-          while ((end = pending.indexOf('\n')) >= 0) {
-            const line = pending.slice(0, end); pending = pending.slice(end + 1);
-            try {
-              if (JSON.parse(line)?.type === 'control_response') {
-                response = true;
-                // Keep stdin open until the reply, so Windows can kill the tree while its parent still exists.
-                kill();
-              }
-            } catch { /* Another event or malformed output is not initialization. */ }
-          }
-        });
-        child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
-        child.on('exit', () => { kill(); });
-        child.on('error', error => { failed = true; missing = ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code); });
-        child.on('close', async code => {
-          clearTimeout(timer);
-          await kill();
-          discoveries.delete(record);
-          resolveRun({ code: failed ? null : response ? 0 : code, missing, stdout, stderr });
-          stopped();
-        });
-        child.stdin.on('error', () => {});
-        if (input) child.stdin.write(input);
-        else child.stdin.end();
-        return;
-      }
-      const child = execFile(program.file, [...program.prefix, ...args], { env: { ...baseEnv, ...extraEnv }, cwd,
-        timeout: CHECK_TIMEOUT_MS, windowsHide: true, maxBuffer }, (error, stdout, stderr) => {
-        resolveRun({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-          missing: ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error?.code), stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+          });
+        } else {
+          if (child.pid) signalGroup(child.pid, 'SIGKILL');
+          child.kill('SIGKILL'); resolve();
+        }
       });
-      child.stdin?.on('error', () => {});
-      child.stdin?.end(input);
+      const record = { stop: () => { failed = true; return kill(); }, done };
+      discoveries.add(record);
+      const timer = setTimeout(record.stop, discovery ? discoveryTimeoutMs : CHECK_TIMEOUT_MS);
+      // Decode incrementally: a buffer boundary is not a character boundary.
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      let pending = '';
+      child.stdout.on('data', chunk => {
+        stdout += chunk;
+        if (Buffer.byteLength(stdout) > maxBuffer) { failed = true; kill(); return; }
+        if (opencode) {
+          if (response || pending.includes('\n')) return;
+          pending += chunk;
+          const end = pending.indexOf('\n');
+          if (end < 0) return;
+          Promise.resolve().then(() => readOpencodeModels(JSON.parse(pending.slice(0, end)).url, password,
+            { signal: controller.signal, maxBuffer, directory: cwd ?? process.cwd() })).then(output => {
+            stdout = output; response = true; kill();
+          }, () => { failed = true; kill(); });
+          return;
+        }
+        if (!input || response) return;
+        pending += chunk;
+        let end;
+        while ((end = pending.indexOf('\n')) >= 0) {
+          const line = pending.slice(0, end); pending = pending.slice(end + 1);
+          try {
+            if (JSON.parse(line)?.type === 'control_response') {
+              response = true;
+              // Keep stdin open until the reply, so Windows can kill the tree while its parent still exists.
+              kill();
+            }
+          } catch { /* Another event or malformed output is not initialization. */ }
+        }
+      });
+      child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+      child.on('exit', () => { kill(); });
+      child.on('error', error => { failed = true; missing = ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code); });
+      child.on('close', async code => {
+        clearTimeout(timer);
+        await kill();
+        discoveries.delete(record);
+        resolveRun({ code: failed ? null : response ? 0 : code, missing, stdout, stderr });
+        stopped();
+      });
+      child.stdin.on('error', () => {});
+      if (input) child.stdin.write(input);
+      else if (!opencode) child.stdin.end();
     });
   }
 
@@ -245,12 +252,15 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
   function killTree(turn, reason) {
     if (turn.stopReason) return;
     turn.stopReason = reason;
+    if (turn.server) killTree(turn.server, reason);
     // Not started yet: launch() sees the reason and starts nothing.
     const pid = turn.child?.pid;
-    if (!pid) return;
+    if (!pid || turn.child.exitCode != null || turn.child.signalCode != null) return;
     if (platform === 'win32') {
       const taskkill = join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
-      execFile(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+      turn.killDone = new Promise(resolve => {
+        execFile(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, resolve);
+      });
       return;
     }
     signalGroup(pid, 'SIGTERM');
@@ -261,6 +271,13 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
   async function finish(turn, { code, startError }) {
     clearTimeout(turn.limitTimer);
     clearTimeout(turn.killTimer);
+    if (turn.server) {
+      killTree(turn.server, 'stopped');
+      await turn.server.closed;
+      await turn.server.killDone;
+      clearTimeout(turn.server.killTimer);
+    }
+    await turn.killDone;
     const { chatId, provider } = turn;
     let line = null;
     if (turn.stopReason === 'timed_out') line = { code: 'chat_timed_out' };
@@ -303,12 +320,33 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
       message: String(error?.message ?? error).slice(0, 200) }));
   }
 
-  // The user's OpenCode MCP server names, from OpenCode's own resolved config under the turn's settings (decision #43).
-  // Only the names are kept. A read that fails starts no turn: FAI cannot then switch those servers off.
-  async function opencodeUserServers(program, cwd) {
-    const answer = await run(program, OPENCODE_CONFIG_ARGS, { extraEnv: opencodeEnv({ server }), cwd, maxBuffer: LIST_BUFFER });
-    if (answer.code !== 0) throw new Error(`opencode debug config exited ${answer.code}`);
-    return opencodeServers(answer.stdout);
+  // Own the private server directly: OpenCode's --standalone child detaches from the CLI's process group.
+  // Its PID is the spawn result, never a server found by name or by a scan of the user's running programs.
+  function startOpencodeServer(turn, program, cwd, serverEnv) {
+    const child = spawn(program.file, [...program.prefix, 'serve', '--stdio', '--port', '0'], {
+      cwd, env: serverEnv, shell: false, windowsHide: true, detached: platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'] });
+    const record = { child, stopReason: null };
+    turn.server = record;
+    record.closed = new Promise(resolve => child.once('close', resolve));
+    child.stdin.on('error', () => {});
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { turn.stderr = (turn.stderr + chunk).slice(-STDERR_KEEP); });
+    child.on('exit', () => { if (platform !== 'win32' && child.pid) signalGroup(child.pid, 'SIGKILL'); });
+    return new Promise((resolve, reject) => {
+      const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      const timer = setTimeout(() => { killTree(record, 'timed_out'); reject(new Error('OpenCode server startup timed out')); }, CHECK_TIMEOUT_MS);
+      const clear = () => { clearTimeout(timer); reader.close(); };
+      child.once('error', error => { clear(); reject(error); });
+      child.once('close', () => { clear(); reject(new Error('OpenCode server exited')); });
+      reader.once('line', raw => {
+        try {
+          const endpoint = JSON.parse(raw).url;
+          if (typeof endpoint !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(endpoint)) throw new Error('Invalid private server endpoint');
+          clear(); resolve(endpoint);
+        } catch (error) { clear(); killTree(record, 'stopped'); reject(error); }
+      });
+    });
   }
 
   // Starts the provider's process for a turn already reserved in `turns`. `files`: this message's attached paths.
@@ -321,7 +359,6 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
       if (!program) throw new Error('not found');
       await prepare();
       await mkdir(filesDir, { recursive: true });
-      const disable = provider === 'opencode' ? await opencodeUserServers(program, filesDir) : [];
       if (turn.stopReason) return finish(turn, {});
       // Only a list explicitly fetched by the panel can authorize an effort. Sending never fetches a catalogue.
       const catalogue = catalogues.get(provider);
@@ -333,10 +370,21 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
           text: "This program no longer lists the saved effort for this model. Using the program's default." });
       }
       if (turn.stopReason) return finish(turn, {});
-      const command = turnCommand(provider, { text, model: header.model, effort, conversationId: header.conversationId,
-        files, filesDir, root, server, tools, opencodeServers: disable, env: baseEnv, platform });
+      const options = { text, model: header.model, effort, conversationId: header.conversationId,
+        files, filesDir, root, server, tools, env: baseEnv, platform };
+      const command = turnCommand(provider, options);
+      let extraEnv = command.env;
+      if (provider === 'opencode') {
+        const password = randomBytes(32).toString('base64url');
+        extraEnv = { ...extraEnv, OPENCODE_PASSWORD: password };
+        turn.limitTimer ??= setTimeout(() => killTree(turn, 'timed_out'), turnLimitMs);
+        const endpoint = await startOpencodeServer(turn, program, filesDir,
+          { ...baseEnv, ...extraEnv, [TURN_TOKEN_ENV]: turn.token });
+        if (turn.stopReason) return finish(turn, {});
+        command.args = turnCommand(provider, { ...options, opencodeEndpoint: endpoint }).args;
+      }
       child = spawn(program.file, [...program.prefix, ...command.args], {
-        cwd: filesDir, env: { ...baseEnv, ...command.env, [TURN_TOKEN_ENV]: turn.token }, shell: false,
+        cwd: filesDir, env: { ...baseEnv, ...extraEnv, [TURN_TOKEN_ENV]: turn.token }, shell: false,
         windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: platform !== 'win32' });
     } catch (error) {
       log('chat_start_error', { chatId, provider, message: String(error?.message ?? error).slice(0, 200) });
@@ -358,15 +406,16 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
       lines.once('close', resolve);
       child.stdout.once('close', () => setImmediate(resolve));
     });
+    child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => {
-      turn.stderr = (turn.stderr + chunk.toString('utf8')).slice(-STDERR_KEEP);
+      turn.stderr = (turn.stderr + chunk).slice(-STDERR_KEEP);
     });
     child.on('exit', () => {
-      // Anything left of the tree after a Stop or the time limit goes now.
-      if (turn.stopReason && platform !== 'win32' && child.pid) signalGroup(child.pid, 'SIGKILL');
+      // A provider can exit before an MCP child. Nothing from this turn may outlive its process.
+      if (platform !== 'win32' && child.pid) signalGroup(child.pid, 'SIGKILL');
     });
     child.on('close', code => linesRead.then(() => finish(turn, { code, startError: startError && !turn.stopReason })));
-    turn.limitTimer = setTimeout(() => killTree(turn, 'timed_out'), turnLimitMs);
+    turn.limitTimer ??= setTimeout(() => killTree(turn, 'timed_out'), turnLimitMs);
     turn.limitTimer.unref?.();
     log('chat_turn_start', { chatId, turnId: turn.turnId, provider, resumed: Boolean(header.conversationId) });
     return undefined;
@@ -484,6 +533,13 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     if (closing) throw new ChatError('chat_start_failed', 'FAI Browser is shutting down.');
     const program = programFor(provider);
     if (!program) { catalogues.delete(provider); throw fail('chat_not_installed', provider); }
+    if (provider === 'opencode') {
+      const available = await availability(provider);
+      if (!available.available) {
+        catalogues.delete(provider);
+        throw new ChatError(available.code, available.line);
+      }
+    }
     if (provider === 'claude') {
       const command = claudeModelsCommand();
       const answer = await run(program, command.args, { input: command.input, maxBuffer: LIST_BUFFER, discovery: true });
@@ -498,7 +554,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     }
     if (closing) throw new ChatError('chat_start_failed', 'FAI Browser is shutting down.');
     const command = modelsCommand(provider, { server });
-    const answer = await run(program, command.args, { extraEnv: command.env, maxBuffer: LIST_BUFFER, discovery: true });
+    const answer = await run(program, command.args, { extraEnv: command.env, maxBuffer: LIST_BUFFER, discovery: true, opencode: command.opencode });
     if (answer.missing) { catalogues.delete(provider); throw fail('chat_not_installed', provider); }
     try {
       if (answer.code !== 0) throw new Error(`exit ${answer.code}`);
@@ -554,6 +610,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     await Promise.all(listing.map(discovery => discovery.done));
     const running = [...turns.values()];
     for (const turn of running) killTree(turn, 'stopped');
+    await Promise.allSettled(running.filter(turn => turn.provider === 'opencode').map(turn => turn.done));
     let timer;
     await Promise.race([Promise.allSettled(running.map(turn => turn.done)),
       new Promise(resolveWait => {

@@ -1232,7 +1232,7 @@ installed beside it.
 |---|---|---|---|
 | ChatGPT (Codex) | `codex` | 0.169.0 | `codex login status` exits 0 |
 | Claude | `claude` (Claude Code) | 2.1.325 | `claude auth status` exits 0 and does not report `loggedIn: false` |
-| OpenCode | `opencode`, version 1 (OpenCode 2 is not supported) | 1.19.5 | Not checked: `opencode auth list` succeeds signed in or not, so a signed-out turn fails with OpenCode's own error |
+| OpenCode | `opencode`, version 2 or later | 2.0.0 | Not checked: `opencode auth list` succeeds signed in or not, so a signed-out turn fails with OpenCode's own error |
 
 FAI never reads or handles credentials, and never installs or signs in to a program; the fix line names the step. On
 Windows the Claude desktop app's sign-in does not sign in the `claude` command line: sign in to the command line
@@ -1246,7 +1246,7 @@ When a provider cannot run a turn, the panel and setup show it as unavailable wi
 |---|---|---|---|
 | ChatGPT (Codex) | "ChatGPT (Codex) is not installed. Install the Codex command line (codex), then try again." | "ChatGPT (Codex) is not signed in. Sign in to the Codex command line once: run "codex login" in a terminal." | "This version of ChatGPT (Codex) is not supported. Update it to 0.169.0 or newer." |
 | Claude | "Claude is not installed. Install Claude Code (the claude command line), then try again." | "Claude is not signed in. Sign in to the Claude command line once: run "claude auth login" in a terminal." | "This version of Claude is not supported. Update it to 2.1.325 or newer." |
-| OpenCode | "OpenCode is not installed. Install the OpenCode command line (opencode, version 1), then try again." | Not checked | "This version of OpenCode is not supported. Update it to 1.19.5 or newer (version 1; OpenCode 2 is not supported yet)." |
+| OpenCode | "OpenCode is not installed. Install the OpenCode command line (opencode, version 2 or later), then try again." | Not checked | "OpenCode 2 or later is needed for FAI chats." |
 
 The other fixed codes are about a turn: `chat_no_model` (OpenCode has no model chosen: choose one in Settings),
 `chat_start_failed` (the program could not be started), `chat_stopped` ("Stopped."), `chat_timed_out` (the turn ran
@@ -1268,8 +1268,8 @@ available, else the first available of Codex, then Claude, then OpenCode; you ca
 before the first message. A chat keeps its provider for life.
 
 FAI passes **no model** unless you picked one, so the program uses its own default, and the header shows the model the
-program reports when it reports one (Claude does). OpenCode has no default by design, and FAI's isolation hides your
-own OpenCode default, so an OpenCode chat needs a model (`chat_no_model`); when OpenCode is the only available
+program reports when it reports one (Claude does). FAI keeps OpenCode chats on an explicit model
+(`chat_no_model` when none is chosen); when OpenCode is the only available
 provider, **New chat** opens Settings on OpenCode's model list first. A new chat takes the provider's model from
 Settings when it is created; after that the chat keeps its own, which its header's model control changes from the next
 turn.
@@ -1284,7 +1284,7 @@ settings are unchanged.
 | Default provider | The available providers | First available of Codex, Claude, OpenCode |
 | Codex model | The visible entries of `codex debug models`, read live, or a typed name | Codex's own default |
 | Claude model | The model values from Claude's prompt-free stream-json initialization, or its `--help` aliases when initialization is unavailable; a typed full name also works | Claude's own default |
-| OpenCode model | `opencode models --pure --verbose` (1.x), read live under the same settings a turn uses (`provider/model`) | None |
+| OpenCode model | OpenCode 2’s `/api/model` records from a private `opencode serve --stdio --port 0`, read live (`provider/model`) | None |
 | Appearance | System, Light, Dark | System |
 
 The model picker reads each list when Settings opens. When a list cannot be read the picker takes a typed name
@@ -1294,14 +1294,14 @@ characters). A name the program refuses fails the turn with the program's own me
 The model-list response also includes `efforts`, keyed by each listed model: `{default: string|null,
 levels: [{value, description}]}`. Codex supplies `default_reasoning_level` and `supported_reasoning_levels`;
 Claude's stream-json `initialize` control response supplies `supportsEffort` and `supportedEffortLevels`;
-OpenCode 1.x verbose records supply `variants` keys. Values and descriptions retain the program's words. A model
+OpenCode 2 model records supply their `variants[].id` values. Values and descriptions retain the program's words. A model
 without levels has no entry. Claude's help fallback supplies names only, without guessed model capabilities. An
-unlisted typed name has no effort choices. OpenCode 2.x is still unsupported for chats; pi is not a chat provider.
+unlisted typed name has no effort choices. OpenCode 1.x is unavailable for chats; its 1.19+ wakes and open-agent conversations are unchanged. Pi is not a chat provider.
 
 The settings file accepts `efforts: {codex, claude, opencode}`, each a plain name or null, alongside `models`.
 The internal chat store and runner also accept a chat's `effort`, with null/absence meaning the program's default.
 Only a choice in the runner's latest explicitly fetched model catalogue is passed: Codex uses a
-`model_reasoning_effort` configuration override, Claude `--effort`, OpenCode 1.x `--variant`, on fresh and resumed
+`model_reasoning_effort` configuration override, Claude `--effort`, OpenCode 2 `-m provider/model#variant`, on fresh and resumed
 turns. A stale choice or unavailable catalogue adds a plain FAI line (`effort_unavailable`) and sends no option.
 Sending a message or waking a chat never fetches a model list. A restart needs the panel's usual model fetch before
 an explicit choice can be used again.
@@ -1312,7 +1312,10 @@ no reported levels. An unavailable saved choice displays Program default with a 
 not sent. Program default sends no effort option. Descriptions, when reported, appear alongside the program's values.
 Claude discovery is prompt-free, bounded to 15 seconds, and terminates its process tree on timeout before falling
 back to help. A response without models also falls back to help without effort capabilities.
-Daemon shutdown terminates and awaits in-flight model discovery. Completed initialization also cleans descendants;
+OpenCode discovery keeps the private server’s input open, waits for its plugin catalogue as OpenCode’s CLI does,
+then reads `/api/model` with `location[directory]` for the working folder. Its output includes configured models
+whose optional type field is absent. No MCP server runs during discovery.
+Daemon shutdown terminates and awaits in-flight provider checks and model discovery. Completed initialization also cleans descendants;
 on Windows FAI keeps input open until the reply so tree cleanup runs while the parent is alive. Output uses
 streaming UTF-8 decoding. Refresh keeps the previous completed catalogue until success or failure; a failed refresh
 invalidates it. An existing-chat send may carry effort (including explicit null), which is captured for that turn
@@ -1320,7 +1323,7 @@ and persisted before launch. The panel includes its selected effort even if its 
 
 #### A turn
 
-One turn is one provider process; nothing runs between turns.
+One turn runs one provider CLI; OpenCode also has a private server that FAI starts and awaits. Nothing runs between turns.
 
 1. The panel sends `{provider, model, text, files}` for a new chat, or `{chatId, text, files}` to continue one, over the
    extension's paired connection.
@@ -1332,15 +1335,27 @@ One turn is one provider process; nothing runs between turns.
 3. Your words travel inside [the chat template](#chat-panel), followed by the attached files' paths and, when the tab
    beside the panel can be offered, the invite sentence ([below](#the-page-beside-the-chat)).
 4. The daemon reads the program's machine-readable output: the conversation id, each completed agent message (appended
-   to the transcript as it arrives), the model it reports, and the turn's end. Output it does not recognise is skipped,
+   to the transcript as it arrives), the model it reports, and the turn's end. OpenCode text blocks are appended as each finishes, before the process exits. Output it does not recognise is skipped,
    never shown raw.
 5. The turn ends when the process exits.
+
+OpenCode 2.6.3's JSON stream reports `sessionID` on each event. `text` carries the next finished text block in
+`part.text`; `tool_use` carries tool input, status and output, which FAI does not display. `step_start` and
+`step_finish` bound individual model steps; a tool step does not end a turn. `reasoning` (only with `--thinking`),
+`retry` and `background_wait` are not chat messages. `error.message` is the program's plain failure; it fails the
+turn even if the process exits zero. Successful completion is process exit, with no separate turn-end event.
+FAI starts OpenCode’s private server itself (`serve --stdio --port 0`), retains the spawned process, and connects
+the CLI with `--server` and a fresh password. Stop, timeout and shutdown signal both owned process groups
+(or Windows process trees), escalate after five seconds, and await server closure. Normal completion also closes
+the owned server and its MCP children. No server is selected by name or discovered from the user’s running programs. These formats were checked with isolated 2.6.3:
+a credential-free public-model turn and resume, plus a local inference fixture and the real FAI MCP server for tools,
+instructions and chat-tab identity. Other 2.x builds and live Windows/macOS runs were not exercised in this check.
 
 | Provider | Command line (FAI's MCP server only, approved, nothing else) |
 |---|---|
 | Claude | `claude -p <text> --output-format stream-json --verbose [--model <m>] --strict-mcp-config --mcp-config <FAI's server as "fai"> --tools Read --allowedTools mcp__fai__<each FAI tool> --permission-mode dontAsk [--resume <id>]` |
 | Codex | `codex exec [resume] [-i <file>]… --json --ignore-user-config --skip-git-repo-check [-m <m>] --disable <shell_tool, unified_exec, apps, plugins, browser_use, computer_use, image_generation and others> -c web_search="disabled" -c project_root_markers=["AGENTS.md"] -c tools.experimental_request_user_input.enabled=false -c mcp_servers.fai.{command,args} -c mcp_servers.fai.default_tools_approval_mode="approve" -c mcp_servers.fai.env_vars=["FAI_CHAT_TURN_TOKEN", …] <sandbox> [<id>] <text>`; the sandbox is a read permission profile (`:minimal`, the chat's files folder and `FAI-Local-Chats/AGENTS.md`) on Linux and macOS, and `read-only` on Windows |
-| OpenCode | `opencode run --pure --format json --agent fai-browser-chat -m <m> [--session <id>] [-f <file>]… -- <text>` with `OPENCODE_DISABLE_PROJECT_CONFIG=1` and `OPENCODE_CONFIG_CONTENT` defining FAI's server, FAI's agent and `instructions` (`FAI-Local-Chats/AGENTS.md`) |
+| OpenCode | `opencode run --server <FAI-owned URL> --format json --agent fai-browser-chat -m <provider/model[#variant]> [--session <id>] [-f <file>]… -- <text>` with `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1` and `OPENCODE_CONFIG_CONTENT` defining FAI’s server, agent, policies, permissions and `instructions` (`FAI-Local-Chats/AGENTS.md`) |
 
 **Limits.** One running turn per chat and three across all chats; another is refused (`chat_too_many`). While a turn
 runs, the composer is disabled and **Stop** replaces **Send**; sending during a turn is not supported. **Stop** ends
@@ -1357,12 +1372,15 @@ never raises one. Its browser authority is the same as any other agent's: every 
 
 - **Claude:** FAI's tools plus `Read`, which `dontAsk` mode confines to the working folder (the chat's `files`).
   Reading anything outside it is denied without a prompt.
-- **OpenCode:** FAI's tools only. Your own OpenCode configuration folder stays, so your providers, models and sign-ins
-  are reachable; `--pure` leaves out every external plugin (FAI's own wake plugin too), project configuration is off,
-  and the turn runs FAI's agent `fai-browser-chat`, whose rules (every tool off and denied except `fai_*`) come last.
-  Each MCP server your configuration names is switched off by name: before each turn FAI reads OpenCode's resolved
-  configuration (`opencode debug config --pure`, under the turn's settings) and keeps only those names, in memory. If
-  that read fails, no turn starts (`chat_start_failed`).
+- **OpenCode 2:** FAI's tools only, exposed directly (`mcp.servers.fai.codemode: false`). Your own OpenCode
+  configuration folder stays, so your providers, models and sign-ins are reachable. A private standalone server
+  belongs to each turn; it never uses your background service. Project configuration and Claude instruction/skill
+  discovery are off. Canonical `policies` deny external plugins before loading, other MCP servers before connecting,
+  skills, web search and non-FAI tools. Both global and `agents.fai-browser-chat` permissions deny everything except
+  `fai_*`. These rules come after user configuration; no pre-turn config or model discovery is needed.
+  The MCP child inherits the turn token and daemon location. Connection pooling is disabled, so each turn's MCP
+  child claims its own single-use chat identity. The wake plugin is unnecessary for panel chats; it stays unchanged
+  for open agents on OpenCode 1.19+ and 2.x.
 - **Codex:** some of its built-in tools cannot be switched off without losing MCP, so these remain on every OS:
   `exec` (code-mode JavaScript, the route FAI's tools run through; it cannot read files), `apply_patch` (writes are
   blocked by the sandbox), `view_image`, the clock, MCP resource listing, and six collaboration tools (`spawn_agent`,
@@ -1386,6 +1404,7 @@ turn's text names each by its absolute path:
 [FAI Browser] The user attached these files, saved in this chat's folder: "<path>", "<path>"
 ```
 
+OpenCode 2.6.3 itself refuses files larger than 10 MiB even though FAI accepts uploads up to 25 MB.
 Codex also gets each file with `-i` and OpenCode with `-f`, their own attachment routes; Claude reads it with its
 confined `Read`. FAI never checks or converts a file's type, and never runs or opens a file: if the program or model
 cannot read a format, it says so in its reply or its error. FAI keeps only its own limits: the count, the size, and the
@@ -1406,6 +1425,9 @@ newer program or another model may read more or less:
 | Claude | PNG, JPEG, GIF, WebP, PDF, TXT, MD, CSV, JSON | DOCX, XLSX, PPTX ("cannot read binary files") |
 | Codex | PNG, JPEG, GIF, WebP (images only) | PDF, text and Office files: with the shell off it has no route for them |
 | OpenCode | PNG, JPEG, WebP, TXT, MD, CSV, JSON | PDF and GIF on that model (it has no PDF input; its provider refused GIF); DOCX, XLSX, PPTX (OpenCode: "Cannot read binary file") |
+
+The OpenCode format row is historical 1.19.5 evidence; it was not rechecked against a live 2.x model.
+OpenCode 2.6.3’s attachment route was checked in its installed source; a model can still refuse an input type.
 
 **A chat the provider will not continue.** When OpenCode or its model refuses an attached file (a GIF's `invalid image
 input`, say), the file stays in OpenCode's own session, so every later message in that chat fails the same way. A
