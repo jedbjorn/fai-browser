@@ -5,7 +5,8 @@ import { headlessEnv } from '../scripts/headless-env.mjs';
 import { panelPage, ALL_PROVIDERS } from './helpers/chat-panel-fake.js';
 import { inviteStage } from '../extension/chat-view.js';
 let browser;
-test.before(async()=>{browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,env:headlessEnv(),args:['--no-sandbox']});});
+test.before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
+  headless: true, env: headlessEnv(), args: ['--no-sandbox'] }); });
 test.after(()=>browser?.close());
 const tab={tabId:7,origin:'https://shop.example'};
 const req={requestId:'review-request',state:'pending',client:'Agent',origins:[tab.origin],mode:'full'};
