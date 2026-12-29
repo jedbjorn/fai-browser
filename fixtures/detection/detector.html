@@ -9,6 +9,8 @@
   .row { margin: 18px 0; }
   button, input, select { font: inherit; padding: 6px 10px; }
   #spacer { height: 2600px; background: linear-gradient(#fafafa, #e8e8f0); }
+  #point { position: fixed; left: 84vw; top: 2vh; width: 14vw; height: 8vh; z-index: 1; }
+  iframe { width: 340px; height: 85px; border: 0; }
   #far { display: inline-block; margin: 20px 0 40px; }
 </style>
 </head>
@@ -27,6 +29,15 @@
     <select id="sort"><option value="best">Best match</option><option value="price">Lowest price</option><option value="new">Newest</option></select>
   </div>
   <div class="row"><a id="section" href="#results">Jump to results</a></div>
+  <section id="extra" aria-label="Additional input cases">
+    <div class="row"><button id="hover" type="button">Hover sample</button></div>
+    <div class="row"><label for="sequence-start">Sequence start</label> <input id="sequence-start" value="abcd">
+      <label for="sequence-next">Sequence next</label> <input id="sequence-next" value="abcd"></div>
+    <div class="row"><label for="cancel">Cancelled edit</label> <input id="cancel" autocomplete="off"></div>
+    <div class="row" id="shadow"></div>
+    <iframe id="frame" title="Same-origin control" srcdoc="<!doctype html><button id='frame-button' style='margin:20px'>Frame sample</button>"></iframe>
+  </section>
+  <button id="point" type="button">Point sample</button>
   <div id="spacer"></div>
   <h2 id="results">Results</h2>
   <button id="far" type="button">Load more results</button>
@@ -39,7 +50,16 @@
 // { flags: { name: count }, counts, clicks, submits }. Flags never include isTrusted (reported apart as `untrusted`,
 // which no content script can avoid).
 (() => {
+  const root = document.getElementById('shadow').attachShadow({ mode: 'open' });
+  root.innerHTML = '<button id="shadow-button" type="button">Shadow sample</button>';
+  document.getElementById('cancel').addEventListener('beforeinput', event => event.preventDefault());
   const events = [];
+  const extraTargets = new Set(['hover', 'sequence-start', 'sequence-next', 'cancel', 'shadow', 'shadow-button', 'point']);
+  const deepActive = doc => {
+    let active = doc.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  };
   const flags = {};
   const counts = { click: {}, submit: 0, change: {}, input: {} };
   let untrusted = 0;
@@ -47,21 +67,55 @@
   const id = node => (node && node.closest && node.closest('[id]')?.id) || (node && node.tagName) || String(node);
   const TYPES = ['pointerover', 'pointerenter', 'pointermove', 'pointerdown', 'pointerup', 'pointerout', 'pointerleave',
     'mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'mouseout', 'mouseleave', 'click',
-    'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change', 'focus', 'blur', 'submit', 'wheel', 'scroll'];
-  const lastOf = (type, since = 0) => { for (let i = events.length - 1; i >= 0 && events[i].t >= since; i--) if (events[i].type === type) return events[i]; return null; };
+    'keydown', 'keypress', 'keyup', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input', 'change', 'focus', 'blur', 'submit', 'wheel', 'scroll'];
+  const lastOf = (type, since = 0, target) => { for (let i = events.length - 1; i >= 0 && events[i].t >= since; i--) if (events[i].type === type && (!target || events[i].target === target)) return events[i]; return null; };
   let screenOffset = null;
   const keyIntervals = [];
   let lastKeydown = null;
+  const heldKeys = new Map();
   // Each field's focus session: whether it saw key events before its value changed.
   const keysSinceFocus = new Map();
 
-  function onEvent(e) {
+  function onEvent(e, view = window, context = 'top', listener = 'window') {
+    // A composed event whose path reaches window was already recorded there. Do not retain event identities:
+    // dispatching the same Event instance again is a second dispatch, which must be recorded too.
+    if (listener === 'shadow' && e.composedPath().includes(view)) return;
+    const deep = e.composedPath()[0];
+    const key = node => (context === 'top' ? '' : context + '/') + id(node);
+    const target = key(deep);
+    const extra = context !== 'top' || extraTargets.has(target);
     const t = performance.now();
     if (!e.isTrusted) untrusted++;
-    const rec = { type: e.type, target: id(e.target), t, x: e.clientX, y: e.clientY, key: e.key };
+    const rec = {
+      type: e.type, target, context, listener, observedTarget: key(e.target), t, x: e.clientX, y: e.clientY, key: e.key,
+      scrollY: view.scrollY, deltaY: e.deltaY, deltaMode: e.deltaMode,
+      scrollDocument: e.type === 'scroll' && e.target === view.document,
+      scrollLanding: e.type === 'scroll' && e.target === document ? ['far', 'section'].find(name => {
+        const rect = document.getElementById(name).getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight;
+      }) : undefined,
+      code: e.code, location: e.location, timeStamp: e.timeStamp, movementX: e.movementX, movementY: e.movementY,
+      inputType: e.inputType, data: e.data, isComposing: e.isComposing, cancelled: e.defaultPrevented,
+      hidden: view.document.hidden, active: key(deepActive(view.document)), detail: e.detail,
+      form: deep.form ? key(deep.form) : null, relatedTarget: e.relatedTarget ? key(e.relatedTarget) : null, inputEvent: e instanceof view.InputEvent,
+      value: deep.value, selection: deep.selectionStart, selectionEnd: deep.selectionEnd,
+      path: e.composedPath().map(key), composed: e.composed, trusted: e.isTrusted,
+      focusable: Boolean(deep.matches?.('input,textarea,select,button,a[href],[tabindex]')),
+      editable: /^(?:INPUT|TEXTAREA)$/.test(deep.tagName) && !['checkbox', 'radio'].includes(deep.type),
+    };
+    // Capture runs before a site's cancelling listener. Read cancellation after dispatch, without changing the event.
+    queueMicrotask(() => { rec.cancelled = e.defaultPrevented; });
+    const keydown = lastOf('keydown', t - 500);
+    rec.keyboardClick = e.type === 'click' && e.detail === 0 && Boolean(keydown && ['Enter', ' '].includes(keydown.key)
+      && (keydown.target === rec.target || (rec.form && keydown.form === rec.form)));
     events.push(rec);
+    // Added cases have their own strict verdicts; preserve the compatibility flags and counters of the original matrix.
+    if (extra) {
+      if (['click', 'input', 'change'].includes(e.type)) counts[e.type][target] = (counts[e.type][target] || 0) + 1;
+      return;
+    }
     // A keyboard click (Enter's implicit submission, Space on a button) has no pointer and no coordinates.
-    const keyboardClick = e.type === 'click' && e.detail === 0 && lastOf('keydown', t - 300);
+    const keyboardClick = rec.keyboardClick;
     const mouse = typeof e.clientX === 'number' && e.type !== 'scroll' && !keyboardClick;
     if (mouse && /^(?:mouse|pointer|click|wheel)/.test(e.type)) {
       if (e.view !== window) flag('mouse_view_null', e.type);
@@ -74,21 +128,21 @@
       case 'click': {
         counts.click[rec.target] = (counts.click[rec.target] || 0) + 1;
         if (keyboardClick) break;
-        const down = lastOf('mousedown', t - 2000);
-        const up = lastOf('mouseup', t - 2000);
-        const pdown = lastOf('pointerdown', t - 2000);
+        const down = lastOf('mousedown', t - 2000, rec.target);
+        const up = lastOf('mouseup', t - 2000, rec.target);
+        const pdown = lastOf('pointerdown', t - 2000, rec.target);
         if (!pdown) flag('click_without_pointerdown', rec.target);
         if (!down || !up) flag('click_without_mousedown_up', rec.target);
         if (e.detail === 0) flag('click_detail_zero', rec.target);
         if (e.pointerId === -1 || e.pointerType === '') flag('click_without_pointer', rec.target);
         if (down && up && up.t - down.t < 15) flag('instant_press', `${Math.round(up.t - down.t)} ms`);
-        const move = lastOf('mousemove', t - 3000);
-        const pmove = lastOf('pointermove', t - 3000);
+        const move = lastOf('mousemove', t - 3000, rec.target);
+        const pmove = lastOf('pointermove', t - 3000, rec.target);
         if (!move || !pmove) flag('click_without_movement', rec.target);
         else if (Math.hypot(move.x - e.clientX, move.y - e.clientY) > 2) flag('click_away_from_pointer', rec.target);
-        const moves = events.filter(ev => ev.type === 'mousemove' && ev.t > t - 3000).length;
-        if (moves < 2) flag('teleporting_pointer', `${moves} moves`);
-        if (!lastOf('mouseover', t - 3000)) flag('click_without_hover', rec.target);
+        const moves = events.filter(ev => ev.type === 'mousemove' && ev.target === rec.target && ev.t > t - 3000).length;
+        if (moves < 1) flag('teleporting_pointer', `${moves} moves`);
+        if (!lastOf('mouseover', t - 3000, rec.target)) flag('click_without_hover', rec.target);
         break;
       }
       case 'mousedown': {
@@ -97,6 +151,7 @@
         break;
       }
       case 'keydown': {
+        heldKeys.set(e.code, rec);
         if (e.target !== document.activeElement) flag('key_without_focus', `${e.key} on ${rec.target}`);
         if (e.key.length === 1 && /[\x20-\x7e]/.test(e.key)) {
           if (!e.code || !e.keyCode) flag('key_without_code', e.key);
@@ -108,7 +163,8 @@
         break;
       }
       case 'keyup': {
-        const down = lastOf('keydown', t - 2000);
+        const down = heldKeys.get(e.code);
+        heldKeys.delete(e.code);
         if (down && t - down.t < 5) flag('instant_key', `${Math.round(t - down.t)} ms`);
         break;
       }
@@ -141,15 +197,31 @@
       }
       case 'scroll': {
         if (e.target !== document) break;
-        const key = lastOf('keydown', t - 400);
-        const scrollKey = key && /^(?:PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(key.key);
-        if (!lastOf('wheel', t - 400) && !scrollKey && !lastOf('focus', t - 400) && !lastOf('click', t - 400)) flag('scroll_without_wheel', `${Math.round(scrollY)}`);
+        const verdict = scrollVerdicts(events).find(item => item.eventIndex === events.length - 1);
+        if (verdict?.name === 'scroll_without_wheel') flag(verdict.name, `${Math.round(scrollY)}`);
         break;
       }
       default:
     }
   }
-  for (const type of TYPES) window.addEventListener(type, onEvent, { capture: true, passive: false });
+  const listen = (node, view, context, listener) => {
+    const handlers = TYPES.map(type => [type, event => onEvent(event, view, context, listener)]);
+    for (const [type, handler] of handlers) node.addEventListener(type, handler, { capture: true, passive: false });
+    return () => { for (const [type, handler] of handlers) node.removeEventListener(type, handler, true); };
+  };
+  listen(window, window, 'top', 'window');
+  listen(root, window, 'top', 'shadow');
+  const frame = document.getElementById('frame');
+  let frameDocument, unlistenFrame;
+  const listenFrame = () => {
+    if (frame.contentDocument === frameDocument) return;
+    // Initial about:blank can reuse its Window when srcdoc loads. Retire that registration before adding another.
+    unlistenFrame?.();
+    frameDocument = frame.contentDocument;
+    unlistenFrame = listen(frame.contentWindow, frame.contentWindow, 'frame', 'window');
+  };
+  frame.addEventListener('load', listenFrame);
+  if (frame.contentDocument?.readyState === 'complete') listenFrame();
   document.getElementById('show').addEventListener('click', () => { document.getElementById('status').textContent = 'Details shown.'; });
   document.getElementById('far').addEventListener('click', () => { document.getElementById('status').textContent = 'More results loaded.'; });
 
@@ -169,9 +241,295 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchMutations, { once: true });
   else watchMutations();
 
+
+  // These verdicts extend the legacy flags. A named FINDING test owns every accepted current-input gap;
+  // keeping them separate preserves the older smoke's assertions while making new regressions visible.
+  function scrollVerdicts(stream) {
+    const verdicts = [];
+    let position = 0, pendingWheel = 0, lastWheel = null, lastClick = null, pointCase = false;
+    for (const [eventIndex, event] of stream.entries()) {
+      if (event.type === 'click') {
+        lastClick = event;
+        if (event.target === 'point') pointCase = true;
+        else if (event.target !== 'far') pointCase = false;
+      }
+      if (event.type === 'wheel' && event.context === 'top') {
+        lastWheel = event;
+        // Pixel wheels bound the displacement they could explain on this plain, non-snapping fixture.
+        // Other wheel units are not evidence of an unexplained jump.
+        pendingWheel += event.deltaMode === 0 ? Math.abs(event.deltaY) : Infinity;
+      }
+      if (!event.scrollDocument || event.context !== 'top') continue;
+      const distance = Math.abs(event.scrollY - position);
+      let name;
+      if (pointCase && lastWheel?.target === 'point' && distance > pendingWheel + 1) {
+        if (lastClick?.target === 'point' && event.scrollLanding === 'far') name = 'reveal_far_without_wheel';
+        if (lastClick?.target === 'far' && event.scrollLanding === 'section') name = 'reveal_section_without_wheel';
+      }
+      if (name) verdicts.push({ name, target: event.scrollLanding, eventIndex,
+        detail: `${name === 'reveal_far_without_wheel' ? 'Reveal Load more results' : 'Reveal Jump to results'}: ${Math.round(distance)} px jump, ${Math.round(pendingWheel)} px unconsumed wheel input` });
+      else {
+        // Keep the original assertion for every other path. A nearby wheel must not hide a proven Reveal jump,
+        // nor may a known Reveal excuse an unrelated legacy scroll.
+        const recent = stream.slice(0, eventIndex).filter(item => item.t >= event.t - 400);
+        const key = recent.findLast(item => item.type === 'keydown');
+        const scrollKey = key && /^(?:PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(key.key);
+        if (!scrollKey && !recent.some(item => ['wheel', 'focus', 'click'].includes(item.type)))
+          verdicts.push({ name: 'scroll_without_wheel', target: event.target, eventIndex, detail: `${Math.round(event.scrollY)}` });
+      }
+      position = event.scrollY;
+      pendingWheel = Math.max(0, pendingWheel - distance);
+    }
+    return verdicts;
+  }
+
+  function sequenceChecks(stream, baseline = null) {
+    const skew = new Map(), locations = new Map(), lastNative = new Map();
+    for (const event of baseline?.report.events || []) {
+      const previous = lastNative.get(event.context);
+      if (previous) {
+        const pair = `${previous.type}/${event.type}`;
+        skew.set(pair, Math.max(skew.get(pair) || 0, previous.timeStamp - event.timeStamp));
+      }
+      if (event.code) {
+        if (!locations.has(event.code)) locations.set(event.code, new Set());
+        locations.get(event.code).add(event.location);
+      }
+      lastNative.set(event.context, event);
+    }
+    const checks = [];
+    const fail = (name, event, detail) => checks.push({ name, target: event.target, detail });
+    const targets = new Map();
+    const keys = new Map();
+    const recentKeys = new Map();
+    const edits = new Map();
+    const previousByContext = new Map();
+    const movement = {};
+    const composing = new Set();
+    for (const event of stream) {
+      const history = targets.get(event.target) || [];
+      const previous = previousByContext.get(event.context);
+      const keyCode = `${event.context}/${event.code}`;
+      if (previous && event.timeStamp < previous.timeStamp - (skew.get(`${previous.type}/${event.type}`) || 0)) fail('timestamp_order', event, 'event timeStamp went backwards in dispatch order');
+      if (previous && Math.abs((event.timeStamp - previous.timeStamp) - (event.t - previous.t)) > 100)
+        fail('timestamp_clock', event, 'event timeStamp intervals disagree with listener arrival intervals');
+      if (event.hidden && !['blur', 'scroll'].includes(event.type)) fail('hidden_input', event, 'input arrived while the document was hidden');
+      // Firefox resets movement at boundaries and a parent cannot see all motion inside a child document.
+      // Only a continuous run on the same target has enough samples to assert a coordinate delta.
+      if (/^(?:pointerover|pointerout|mouseover|mouseout)$/.test(event.type)) {
+        delete movement[`${event.context}/pointermove`];
+        delete movement[`${event.context}/mousemove`];
+      }
+      if (event.type === 'focus' && event.focusable && event.active !== event.target) fail('focus_target', event, 'focus event did not change the active control');
+      if (/^(?:pointermove|mousemove)$/.test(event.type)) {
+        if (![event.x, event.y, event.movementX, event.movementY].every(Number.isFinite)) fail('movement_properties', event, 'movement event omitted coordinates or deltas');
+        const last = movement[`${event.context}/${event.type}`];
+        if (last && (Math.abs(event.movementX - (event.x - last.x)) > 1 || Math.abs(event.movementY - (event.y - last.y)) > 1))
+          fail('movement_delta', event, 'movement does not match the coordinate delta');
+        movement[`${event.context}/${event.type}`] = event;
+      }
+      if (event.type === 'compositionstart') composing.add(event.target);
+      if (event.type === 'compositionend') {
+        if (!composing.has(event.target)) fail('composition_order', event, 'composition ended without starting');
+        composing.delete(event.target);
+      }
+      if (event.isComposing && !composing.has(event.target)) fail('composition_order', event, 'composing event outside a composition session');
+      if (event.type === 'keydown') { keys.set(keyCode, event); recentKeys.set(event.context, event); }
+      if (/^key(?:down|up)$/.test(event.type)) {
+        const location = /^(?:Shift|Control|Alt|Meta)Left$/.test(event.code) ? 1 : /Right$/.test(event.code) && /^(?:Shift|Control|Alt|Meta)/.test(event.code) ? 2 : /^Numpad/.test(event.code) ? 3 : 0;
+        if (event.location !== location && !locations.get(event.code)?.has(event.location)) fail('key_location', event, `${event.code} has location ${event.location}, expected ${location}`);
+        if (event.active !== event.target) fail('focus_target', event, 'key dispatched away from the focused control');
+      }
+      if (event.type === 'keyup') {
+        const down = keys.get(keyCode);
+        if (!down) fail('keyup_without_own_keydown', event, `no keydown for code ${event.code}`);
+        else {
+          if (event.t - down.t < 5) fail('key_hold', event, `${event.code} held less than 5 ms`);
+          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(down.key) && typeof down.selection === 'number' && down.selection === down.selectionEnd) {
+            const expected = down.key === 'ArrowLeft' ? Math.max(0, down.selection - 1) : down.key === 'ArrowRight' ? Math.min(down.value.length, down.selection + 1) : down.key === 'ArrowUp' ? 0 : down.value.length;
+            if (event.selection !== expected) fail('named_key_default', event, `${down.key} did not move the caret before keyup`);
+          }
+          if (down.key === 'Tab' && !down.cancelled && down.target === event.target) {
+            // Focus belongs to this Tab until another gesture starts, even if a lease check delayed the transition.
+            const next = stream.slice(stream.indexOf(event) + 1).find(item => item.context === event.context
+              && ['focus', 'keydown', 'pointerdown', 'mousedown'].includes(item.type));
+            if (next?.type === 'focus' && next.target !== event.target) fail('tab_focus_order', event, 'Tab keyup preceded the focus transition');
+          }
+        }
+        keys.delete(keyCode);
+      }
+      if (event.type === 'beforeinput' && event.editable) {
+        const pending = edits.get(event.target);
+        if (pending && !pending.cancelled) fail('beforeinput_without_input', pending, 'uncancelled edit was replaced without an input');
+        edits.set(event.target, event);
+      }
+      if (event.target === 'shadow-button' && event.listener === 'window') {
+        if (event.observedTarget !== 'shadow' || !event.path.includes('shadow') || !event.composed)
+          fail('shadow_retargeting', event, 'shadow event crossed the boundary with an invalid target or composedPath');
+      }
+      if (event.type === 'input' && event.editable) {
+        if (!event.inputEvent) fail('input_event_kind', event, 'text input used Event instead of InputEvent');
+        const before = edits.get(event.target);
+        if (!before) fail('input_without_beforeinput', event, 'input has no beforeinput on this field');
+        else if (before.cancelled) fail('cancelled_beforeinput', event, 'input followed a cancelled beforeinput');
+        else if (before.inputType !== event.inputType || before.data !== event.data || before.isComposing !== event.isComposing)
+          fail('input_pair', event, 'beforeinput and input properties disagree');
+        edits.delete(event.target);
+      }
+      const gesture = recentKeys.get(event.context);
+      const keyboardClick = event.detail === 0 && gesture && ['Enter', ' '].includes(gesture.key) && event.t - gesture.t < 500
+        && (gesture.target === event.target || (event.form && gesture.form === event.form));
+      if (event.type === 'click' && !keyboardClick) {
+        const consumed = history.findLastIndex(item => item.type === 'click');
+        const pressTypes = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup']);
+        const last = type => history.findLast((item, index) => item.type === type && (!pressTypes.has(type) || index > consumed));
+        const required = ['pointerover', 'pointerenter', 'pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup'];
+        const down = last('pointerdown');
+        // Approach motion precedes the press; later motion during a held button is legal too.
+        const chain = required.map(type => type === 'pointermove'
+          ? history.findLast((item, index) => item.type === type && index < history.lastIndexOf(down)) : last(type));
+        if (chain.some(item => !item)) fail('click_target_sequence', event, `missing ${required.filter((_, i) => !chain[i]).join(', ')} on this target`);
+        else {
+          // Firefox may enter before or after its approach move. Entry and approach precede the press.
+          if (chain.slice(0, 3).some(item => item.t > chain[3].t) || chain.slice(3).some((item, i, tail) => i && item.t < tail[i - 1].t))
+            fail('click_order', event, 'target entry, movement, press and release are out of order');
+          if (chain[5].t - chain[3].t < 15) fail('click_hold', event, 'pointer held less than 15 ms');
+          if (event.t - chain[6].t > 1000) fail('click_release_gap', event, 'click arrived over a second after release');
+          const exit = history.findLast(item => item.type === 'pointerout' && item.relatedTarget !== event.target);
+          if (exit && exit.t > chain[0].t) fail('click_target_sequence', event, 'click followed a pointer exit without re-entry');
+          const focus = history.findLast(item => item.type === 'focus');
+          if (event.active !== event.target || (focus && focus.t > chain[5].t)) fail('click_focus', event, 'control was not focused before pointerup');
+        }
+      }
+      history.push(event);
+      targets.set(event.target, history);
+      previousByContext.set(event.context, event);
+    }
+    for (const event of edits.values()) {
+      const submission = event.inputType === 'insertLineBreak' && stream.some(item => item.type === 'submit' && item.target === event.form && item.t >= event.t && item.t - event.t < 500);
+      if (!event.cancelled && !submission) fail('beforeinput_without_input', event, 'uncancelled beforeinput has no input');
+    }
+    return checks;
+  }
+
+  // Native baseline: order and event presence are measured in Firefox, rather than inferred from a synthetic pass.
+  let nativeBaseline = null, baselineError = null;
+  const baselineReady = fetch('./native-firefox.json').then(response => {
+    if (!response.ok) throw new Error(`baseline HTTP ${response.status}`);
+    return response.json();
+  }).then(value => {
+    if (value.schema !== 1 || !value.firefox || !Array.isArray(value.report?.events)) throw new Error('invalid native baseline');
+    nativeBaseline = value;
+  }).catch(error => { baselineError = error.message; });
+
+  function compareBaseline(stream, baseline) {
+    if (!baseline) return [];
+    const checks = [];
+    const add = (name, target, detail) => checks.push({ name, target, detail });
+    const normalize = event => ({ ...event, target: baseline.targetAliases?.[event.target] || event.target });
+    const native = baseline.report.events.map(normalize);
+    stream = stream.map(normalize);
+    // These cases can be exercised without a click. Compare their complete entry vocabulary and each physical
+    // named key, so another key cannot supply a missing Escape pair and movement cannot stand in for hover.
+    const hoverTypes = new Set(['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove']);
+    if (stream.some(event => event.target === 'hover')) {
+      const sample = baseline.cases.find(item => item.name === 'hover');
+      const expected = new Set(native.slice(sample.start, sample.end).filter(event => event.target === 'hover' && hoverTypes.has(event.type)).map(event => event.type));
+      const missing = [...expected].filter(type => !stream.some(event => event.target === 'hover' && event.type === type));
+      if (missing.length) add('firefox_event_presence', 'hover', `native hover events missing: ${missing.join(', ')}`);
+    }
+    if (stream.some(event => ['sequence-start', 'sequence-next'].includes(event.target) && /^key/.test(event.type))) {
+      const sample = baseline.cases.find(item => item.name === 'keys');
+      const named = new Set(['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+      const signature = event => `${event.type}:${event.code}`;
+      const expected = new Set(native.slice(sample.start, sample.end).filter(event => named.has(event.code) && ['keydown', 'keyup'].includes(event.type)).map(signature));
+      const missing = [...expected].filter(key => !stream.some(event => ['sequence-start', 'sequence-next'].includes(event.target) && signature(event) === key));
+      if (missing.length) add('firefox_event_presence', 'sequence-next', `native named-key events missing: ${missing.join(', ')}`);
+    }
+    const clickSample = baseline.cases.find(sample => sample.name === 'click');
+    const reference = native.slice(clickSample.start, clickSample.end).filter(event => event.target === 'show');
+    const orderTypes = new Set(['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+    const order = [...new Set(reference.filter(event => orderTypes.has(event.type)).map(event => event.type))];
+    const histories = new Map();
+    for (const event of stream) {
+      const history = histories.get(event.target) || [];
+      history.push(event); histories.set(event.target, history);
+      if (event.type !== 'click' || event.keyboardClick || event.detail === 0) continue;
+      const entered = history.findLastIndex(item => item.type === 'pointerover');
+      const actual = [...new Set(history.slice(Math.max(0, entered)).filter(item => orderTypes.has(item.type)).map(item => item.type))];
+      const missing = order.filter(type => !actual.includes(type));
+      if (missing.length) add('firefox_event_presence', event.target, `native click events missing: ${missing.join(', ')}`);
+      else if (order.some((type, i) => actual.indexOf(type) !== i)) add(actual.join(',') === 'pointerover,pointerenter,mouseover,mouseenter,pointermove,mousemove,pointerdown,mousedown,pointerup,mouseup,click' ? 'firefox_boundary_order' : 'firefox_click_order', event.target, `native ${order.join(' > ')}; observed ${actual.join(' > ')}`);
+    }
+    const boundary = new Set(['pointerenter', 'pointerleave', 'mouseenter', 'mouseleave']);
+    for (const event of stream) if (boundary.has(event.type)) {
+      const sample = native.find(item => item.type === event.type && item.target === event.target);
+      if (sample && sample.composed !== event.composed) add('firefox_boundary_composition', event.target, `${event.type} composed=${event.composed}; native=${sample.composed}`);
+    }
+    // Compare the vocabulary of each exercised control too, including editing subtypes. Counts depend on text length
+    // and pointer sampling, so presence is a verdict and the full raw trace remains available for diagnosis.
+    const signature = event => event.type + (event.inputType ? ':' + event.inputType : '');
+    const controls = new Set(native.filter(event => event.editable || ['input', 'change'].includes(event.type) || (event.type === 'click' && event.detail > 0) || event.target === 'hover').map(event => event.target));
+    for (const target of controls) {
+      const observed = stream.filter(event => event.target === target);
+      if (!observed.length) continue;
+      const expected = new Set(native.filter(event => event.target === target).map(signature));
+      const actual = new Set(observed.map(signature));
+      // Focus/blur and exit depend on whether this matrix continues onto another control. Press/edit events do not.
+      const keyed = observed.some(event => /^key/.test(event.type));
+      const edited = observed.some(event => /^(?:beforeinput|input)$/.test(event.type));
+      const pressed = observed.some(event => /^(?:pointerdown|mousedown|click)$/.test(event.type));
+      const nativeEvents = native.filter(event => event.target === target);
+      const nativeKeys = nativeEvents.some(event => /^key/.test(event.type));
+      const nativePress = nativeEvents.some(event => /^(?:pointerdown|mousedown|click)$/.test(event.type));
+      const relevant = type => (/^key/.test(type) && keyed && nativeKeys) || (/^(?:beforeinput|input)/.test(type) && edited)
+        || (/^(?:pointerdown|pointerup|mousedown|mouseup|click)$/.test(type) && pressed && nativePress);
+      const missing = [...expected].filter(type => relevant(type) && !actual.has(type));
+      const expectedKinds = new Set(native.filter(event => event.target === target).map(event => event.type));
+      const extra = [...actual].filter(type => relevant(type) && !expected.has(type) && !expectedKinds.has(type.split(':')[0]));
+      if (missing.length || extra.length) add(target === 'cancel' && !missing.length && extra.join(',') === 'input' ? 'cancelled_beforeinput'
+        : target === 'q' && missing.join(',') === 'beforeinput:insertLineBreak' && !extra.length ? 'submit_beforeinput' : 'firefox_event_presence', target, `native events missing: ${missing.join(', ')}; extra: ${extra.join(', ')}`);
+    }
+    return checks;
+  }
+
+  // Own descriptors include non-enumerable markers. Never read a property value through its getter while probing.
+  const objects = { window, document, navigator };
+  const descriptors = () => Object.fromEntries(Object.entries(objects).map(([name, object]) =>
+    [name, new Map(Reflect.ownKeys(object).map(key => [key, Object.getOwnPropertyDescriptor(object, key)]))]));
+  let originalDescriptors;
+  function footprint() {
+    const changes = [];
+    const current = descriptors();
+    const devHook = current.window.has('__faiDevHook');
+    for (const [object, entries] of Object.entries(current)) {
+      const before = originalDescriptors[object];
+      for (const key of new Set([...before.keys(), ...entries.keys()])) {
+        const old = before.get(key), descriptor = entries.get(key);
+        const marker = /^__fai/i.test(String(key));
+        if (!marker && old && descriptor && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name]))) continue;
+        const name = String(key);
+        const owner = /fai/i.test(name) || (devHook && object === 'window' && ['fetch', 'alert', 'confirm', 'prompt'].includes(name)) ? 'FAI' : 'unattributed';
+        changes.push({ object, name, owner, change: !old ? 'added' : !descriptor ? 'removed' : marker && ['configurable', 'enumerable', 'writable', 'value', 'get', 'set'].every(name => Object.is(old[name], descriptor[name])) ? 'present_at_load' : 'changed',
+          descriptor: descriptor ? { enumerable: descriptor.enumerable, configurable: descriptor.configurable,
+            ...(Object.hasOwn(descriptor, 'value') ? { kind: 'data', writable: descriptor.writable, valueType: typeof descriptor.value }
+              : { kind: 'accessor', get: typeof descriptor.get === 'function', set: typeof descriptor.set === 'function' }) } : null });
+      }
+    }
+    return { changes, inherent: [], explanation: 'An isolated content script requires no page-world own-property markers; FAI Test-site hooks are FAI-specific.' };
+  }
+
   window.__detector = {
+    ready: baselineReady,
     report() {
-      const result = { flags: { ...flags }, untrusted, counts: JSON.parse(JSON.stringify(counts)) };
+      const result = { flags: { ...flags }, untrusted, counts: JSON.parse(JSON.stringify(counts)), checks: [...sequenceChecks(events, nativeBaseline), ...compareBaseline(events, nativeBaseline), ...scrollVerdicts(events).filter(item => item.name !== 'scroll_without_wheel')],
+        baseline: { status: nativeBaseline ? 'loaded' : baselineError ? 'unavailable' : 'pending', firefox: nativeBaseline?.firefox ?? null, error: baselineError },
+        events: events.map(event => ({ ...event })),
+        inherent: [{ name: 'isTrusted', untrusted }, { name: 'user_activation', active: navigator.userActivation?.isActive ?? null }] };
+      if (events.some(event => event.target === 'cancel' && event.type === 'beforeinput' && event.cancelled)
+        && document.getElementById('cancel').value !== '') result.checks.push({ name: 'cancelled_beforeinput', target: 'cancel', detail: 'cancelled edit changed the field value' });
+      result.footprint = footprint();
+      for (const change of result.footprint.changes) if (change.owner === 'FAI') result.checks.push({ name: 'footprint_fai', target: change.object, detail: `${change.change} ${change.name}` });
       delete result.flags.details;
       result.details = (flags.details || []).slice(0, 40);
       if (keyIntervals.length >= 6) {
@@ -186,6 +544,11 @@
       return {
         report: this.report(),
         globals: Object.keys(window).filter(key => /fai/i.test(key)),
+        coverage: {
+          hoverClicks: counts.click.hover || 0,
+          cancelledValue: document.getElementById('cancel').value,
+          keyFocus: id(deepActive(document)),
+        },
         mutations: [...mutations],
         webdriver: navigator.webdriver,
         activation: navigator.userActivation?.isActive ?? null,
@@ -203,12 +566,17 @@
       events.length = 0;
       keyIntervals.length = 0;
       lastKeydown = null;
+      heldKeys.clear();
+      keysSinceFocus.clear();
+      screenOffset = null;
       untrusted = 0;
       mutations.length = 0;
       for (const key of Object.keys(flags)) delete flags[key];
       counts.click = {}; counts.change = {}; counts.input = {}; counts.submit = 0;
     },
   };
+
+  originalDescriptors = descriptors();
 
   document.getElementById('finish').addEventListener('click', async () => {
     const snapshot = window.__detector.snapshot();

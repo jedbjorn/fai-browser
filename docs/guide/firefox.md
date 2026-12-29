@@ -36,6 +36,10 @@ Edition, Nightly, ESR and unbranded builds also take an unsigned one with `xpins
 **Detection stays separate.** web-ext remote-controls its development browser to reload the add-on, so that session is not
 valid for the no-remote-protocol measurement. Stop the development loop, start the profile normally without Marionette or
 another remote protocol, then run `npm run detect:firefox` as described in [REFERENCE.md](../REFERENCE.md#firefox).
+The matrix covers hover, named keys, points, same-origin frames, open shadow roots and cancelled edits as well as
+ordinary controls. It compares with [native Firefox traces](../../fixtures/detection/README.md), reports synthetic trust
+and activation limits separately, and lists remaining differences as FINDING todos. A green run can still contain
+known gaps. The descriptor scan includes non-enumerable Test-site markers without calling property getters.
 
 Release builds: `npm run package` (the reproducible zip), `npm run sign:firefox` (Mozilla's unlisted signature, with the
 maintainer's AMO API key) and the `Release` workflow on a version tag, which also publishes `updates.json` and `SHA256SUMS`.

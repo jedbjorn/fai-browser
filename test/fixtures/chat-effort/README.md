@@ -44,3 +44,5 @@ The PDF save changes add two `none` settle reasons in the worker: a native picke
 observe while that picker is open returns its earlier observation. These are browser protocol values.
 
 Silent PDF dispatch adds one worker `none` settle reason; completion comes from the service spool.
+
+Detection fixture exception: `scripts/detection-findings.mjs` adds `medium` (7), solely as estimated fix complexity for recorded input findings. These are engineering estimates, not model reasoning levels or provider capability names.
