@@ -24,6 +24,42 @@ const numbered = () => {
 };
 const redact = (text, options = {}) => redactText(text, { id: numbered(), ...options });
 
+test('distinctive bare service values are redacted without context, also on Relaxed origins', () => {
+  const cases = [
+    ['slack', F.slackApp], ['gitlab', F.gitlabRunner], ['vault', F.vault], ['databricks', F.databricks],
+    ['notion', F.notion], ['cloudflare', F.cloudflare], ['azure-storage', `AccountKey=${F.azureKey}`],
+    ['telegram-bot', F.telegram], ['discord-bot', F.discordBot], ['twilio', F.twilioSid],
+  ];
+  for (const prefix of ['rtr', 'dt', 'cbt', 'jsrt', 'oas', 'ft', 'imt', 'agent', 'wt', 'soat', 'ffct']) {
+    cases.push(['gitlab', ['gl', prefix, '-', 'FAKE0123456789abcdefghij'].join('')]);
+  }
+  for (const relaxed of [false, true]) {
+    for (const [kind, value] of cases) {
+      const out = redact(`value ${value} end`, { relaxed });
+      assert.match(out, new RegExp(`\\[secret:1 ${kind} `), kind);
+      assert.equal(out.includes(value), false, kind);
+      if (kind === 'azure-storage') assert.ok(out.includes('AccountKey=[secret:'));
+      assert.deepEqual(leaks(out), [], kind);
+    }
+  }
+});
+
+test('service format rules leave short prefixes, identifiers and wrong alphabets alone', () => {
+  const values = [
+    'xapp-1-A0FAKE12345-1234567890123-short', 'glrt-short', 'glwidget-FAKE0123456789abcdefghij',
+    'hvs.example', 'ntn_document_title', 'cfut_example', 'AccountKey=not-a-storage-key',
+    ['da', 'pi', 'z'.repeat(32)].join(''), F.databricks + 'a',
+    ['cf', 'ut_', 'Ab12'.repeat(10), 'zzzzzzzz'].join(''), F.cloudflare + 'a',
+    '123456789:AAshort', '1234567890:BB' + 'Ab12'.repeat(8),
+    ['M'.repeat(24), 'FAKE12', 'Ab12'.repeat(8)].join('.'),
+    ['SK', 'not-an-api-key-identifier'].join(''), F.twilioSid + '0',
+    'AccountKey=' + F.azureKey + 'a',
+    // Unprefixed Twilio secrets and legacy Cloudflare keys share shapes with ordinary hashes.
+    'fa1e0123456789abcdef0123456789abcd', 'a1b2c3d4'.repeat(5),
+  ];
+  for (const value of values) assert.equal(redact(value, { relaxed: true }), value, value);
+});
+
 test('every known format is redacted with its public prefix, last four and length', () => {
   const cases = [
     ['openai', F.openai, '[secret:1 openai sk-proj-…Yz56 len 64]'],
@@ -269,4 +305,25 @@ test('false-positive sweep: no redaction in the text and links of the other fixt
     }
   }
   assert.deepEqual(hits, []);
+});
+
+test('alphabetic distinctive formats are masked with adjacent ordinary prefix negatives', () => {
+  for (const [positive, negative] of [
+    [['nt','n_', 'AbCdEfGhIj'.repeat(4)].join(''), 'ntn_document_title'],
+    [['hv','s.', 'AbCdEfGh'.repeat(3)].join(''), 'hvs.documentation'],
+    [['gl','rt-', 'AbCdEfGhIj'.repeat(2)].join(''), 'glrt-runner-name'],
+    [['cf','ut_', 'AbCdEfGhIj'.repeat(4), 'abcdefab'].join(''), 'cfut_configuration'],
+  ]) {
+    for (const relaxed of [false, true]) {
+      assert.ok(redact(positive, { relaxed }).includes('[secret:'));
+      assert.equal(redact(negative, { relaxed }), negative);
+    }
+  }
+});
+
+test('prefixed descriptive identifiers meeting format lengths stay readable', () => {
+  for (const text of ['glpat-runner-production-west', 'hvs.authenticationconfiguration',
+    'ntn_documentationconfigurationreferenceexample']) {
+    for (const relaxed of [false, true]) assert.equal(redact(text, { relaxed }), text);
+  }
 });

@@ -347,11 +347,12 @@ test('Approve and Resume wake the session that made the request, and no other', 
   const anonymous = await ctx.api('POST', '/v1/requests', { origins: [ORIGIN], reason: 'Check' });
   await ctx.hub.approve(anonymous.body.requestId);
   assert.deepEqual((await poll(ctx, owner)).body.wakes, []);
-  // A forged session header is ignored, not an error, and makes nobody the owner.
+  // Supplied invalid credentials must not become an ownerless request.
+  const before = (await ctx.api('GET', '/v1/requests')).body.requests.length;
   const forged = await ctx.api('POST', '/v1/requests', { origins: [ORIGIN], reason: 'Check' },
     { headers: { 'X-Fai-Session': `${owner.sessionId}:wrong` } });
-  assert.equal(forged.status, 201);
-  await ctx.hub.approve(forged.body.requestId);
+  assert.equal(forged.status, 403);
+  assert.equal((await ctx.api('GET', '/v1/requests')).body.requests.length, before);
   assert.deepEqual((await poll(ctx, owner)).body.wakes, []);
 });
 

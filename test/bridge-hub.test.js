@@ -5,12 +5,28 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { BridgeError, PROTOCOL_VERSION, createHub } from '../src/bridge.js';
 import { createCompanion } from '../bench/companion.js';
+import { BrowserRuntime } from '../src/runtime.js';
 import {
   EXTENSION_ID, EXTENSION_ORIGIN, FakeExtension, SECRET, connectRaw, fixtureObservation,
 } from './helpers/fake-extension.js';
 
 const ORIGIN = 'https://example.com';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('malformed upgrade targets destroy only their socket', () => {
+  const hub = createHub({ secret: SECRET, extensionId: EXTENSION_ID });
+  try {
+    for (const url of ['//', 'http://[::1']) {
+      let destroyed = false;
+      const socket = { destroy() { destroyed = true; } };
+      assert.doesNotThrow(() => assert.equal(hub.handleUpgrade({ url }, socket, Buffer.alloc(0)), true));
+      assert.equal(destroyed, true, url);
+    }
+    assert.equal(hub.handleUpgrade({ url: '/other' }, {}, Buffer.alloc(0)), false);
+  } finally {
+    hub.close();
+  }
+});
 
 async function until(predicate, message = 'condition not met', ms = 2000) {
   const deadline = Date.now() + ms;
@@ -171,6 +187,41 @@ test('observations keep their blocks through the hub, on observe and after execu
   const after = fixtureObservation('/members', { revision: 'doc:2' });
   ext.result((await ext.command()).id, { observation: after, settle: { reason: 'load_complete', ms: 40 } });
   assert.deepEqual((await execution).observation.blocks, after.blocks);
+});
+
+test('a worker fill read-back reaches the runtime through the real hub even when the field is nonempty', async t => {
+  const setup = await daemon(t);
+  const { ext, bridge } = await leased(t, setup);
+  const runtime = new BrowserRuntime({ bridge });
+  const pages = { '/': { title: 'Search', text: 'Departure', controls: [
+    { id: '1', role: 'textbox', type: 'text', label: 'Departure', enabled: true, filled: true },
+  ] } };
+  const observing = runtime.observe({ mode: 'reversible', suppliedText: { departure: '2027-01-12' } });
+  ext.result((await ext.command()).id, fixtureObservation('/', { pages }));
+  const { actions } = await observing;
+  const fill = actions.find(action => action.type === 'fill_supplied_text');
+  assert.ok(fill);
+  const acting = runtime.act(fill.id);
+  ext.result((await ext.command()).id, { observation: fixtureObservation('/', { pages, revision: 'doc:2' }),
+    fill: { kept: false, empty: false, corrected: true }, settle: { reason: 'quiet', ms: 1 } });
+  const result = await acting;
+  assert.equal(result.code, 'fill_not_kept');
+  assert.equal(result.status, 'needs_host');
+  assert.deepEqual(result.steps[0].fill, { kept: false, empty: false, corrected: true });
+});
+
+test('the hub forwards only boolean fill fields, including secret fill read-backs', async t => {
+  const setup = await daemon(t);
+  const { ext, bridge } = await leased(t, setup);
+  for (const [fill, expected] of [
+    [{ kept: false, empty: true, corrected: false, holds: 'untrusted', value: 'private' }, { kept: false, empty: true, corrected: false }],
+    [{ kept: true, empty: 'yes', corrected: 1 }, { kept: true }],
+    [{ kept: 'true', empty: false }, { empty: false }],
+  ]) {
+    const execution = bridge.execute({ type: 'fill_secret', target: '1', handle: '1' }, 'doc:1', { capture: false });
+    ext.result((await ext.command()).id, { observation: fixtureObservation('/'), fill });
+    assert.deepEqual((await execution).fill, expected);
+  }
 });
 
 test('queued extra-tab commands cannot survive a grant downgrade before delivery', async t => {

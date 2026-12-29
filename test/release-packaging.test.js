@@ -165,7 +165,7 @@ test('sign:firefox --dry-run names the file and never prints a credential', asyn
     { cwd: ROOT, env, encoding: 'utf8', timeout: 30_000 });
   const ok = run(homeEnv(home));
   assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /web-ext@8 sign --channel unlisted/);
+  assert.match(ok.stdout, /web-ext[\\/]bin[\\/]web-ext\.js sign --channel unlisted/);
   assert.ok(ok.stdout.includes(`credentials from ${path}`), ok.stdout);
   for (const text of [ok.stdout, ok.stderr]) {
     assert.ok(!text.includes(FAKE_SECRET) && !text.includes(FAKE_KEY), 'no credential in the output');
@@ -199,7 +199,9 @@ test('signFirefox: credentials reach web-ext only through its environment; the s
   assert.equal(calls[0].key, FAKE_KEY);
   assert.equal(calls[0].secret, FAKE_SECRET);
   assert.ok(!calls[0].command.join(' ').includes(FAKE_SECRET), 'never on the command line');
-  assert.deepEqual(calls[0].command.slice(0, 6), ['npx', '--yes', 'web-ext@8', 'sign', '--channel', 'unlisted']);
+  assert.equal(calls[0].command[0], process.execPath);
+  assert.equal(calls[0].command[1], join(ROOT, 'scripts', 'firefox-tools', 'node_modules', 'web-ext', 'bin', 'web-ext.js'));
+  assert.deepEqual(calls[0].command.slice(2, 5), ['sign', '--channel', 'unlisted']);
   assert.equal(result.path, join(root, 'dist', 'fai-browser-firefox-9.8.7.xpi'));
   assert.ok(!JSON.stringify(result).includes(FAKE_SECRET));
   await assert.rejects(signFirefox({ root, env: homeEnv(home), run: fakeWebExt(false) }), /not the signed FAI Browser/);
@@ -267,7 +269,24 @@ test('release workflow: version tags, pinned actions, secrets only for signing, 
     at = index;
   }
   assert.match(text, /persist-credentials: false/);
+  assert.match(text, /run: npm ci --ignore-scripts/);
   assert.ok(!/pull_request_target|\$\{\{ github\.event\.(head_commit|pull_request)/.test(text));
+});
+
+test('Firefox lint and signing use a separately locked tool without installing during signing', async () => {
+  const tool = JSON.parse(await readFile(join(ROOT, 'scripts/firefox-tools/package.json'), 'utf8'));
+  const lock = JSON.parse(await readFile(join(ROOT, 'scripts/firefox-tools/package-lock.json'), 'utf8'));
+  assert.equal(tool.dependencies['web-ext'], '8.10.0');
+  assert.equal(lock.packages['node_modules/web-ext'].version, tool.dependencies['web-ext']);
+  for (const [name, pkg] of Object.entries(lock.packages)) {
+    if (!name) continue;
+    assert.match(pkg.integrity, /^sha512-/);
+  }
+  const root = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(root.devDependencies['web-ext'], undefined);
+  assert.match(root.scripts['lint:firefox'], /npm ci --prefix scripts\/firefox-tools --ignore-scripts/);
+  assert.match(root.scripts['lint:firefox'], /node scripts\/firefox-tools\/node_modules\/web-ext\/bin\/web-ext\.js lint/);
+  assert.ok(!signCommand({ sourceDir: 's', artifactsDir: 'a' }).some(arg => /npx|npm|--yes/.test(arg)));
 });
 
 test('release workflow passes actionlint when it is installed', t => {

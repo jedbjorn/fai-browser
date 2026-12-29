@@ -101,7 +101,8 @@ test('production source never adds a literal model or effort name from the captu
     });
     for (const entry of entries) {
       const path = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) await check(path);
+      // Installed dependencies (scripts/firefox-tools/node_modules) are not FAI's source.
+      if (entry.isDirectory()) { if (entry.name !== 'node_modules') await check(path); }
       else if (/\.(?:[cm]?js|ts|html|css)$/.test(entry.name)) {
         const source = await readFile(new URL(path, root), 'utf8');
         for (const word of words) {

@@ -8,6 +8,7 @@ import { createLogger, homePaths } from '../src/home.js';
 import { LEASE_MESSAGES } from '../src/result.js';
 import { ORIGIN } from './runtime-fixtures.js';
 import { call, createFakeHub } from './helpers/fake-hub.js';
+import { connectRaw } from './helpers/fake-extension.js';
 
 const KEY = 'leftover-key-must-not-be-logged-9137';
 // File modes are POSIX: on Windows a file's access comes from the user profile's ACL and stat reports 0o666.
@@ -50,6 +51,13 @@ async function requestTab(ctx, body = {}) {
   assert.equal(response.status, 201, JSON.stringify(response.body));
   return response.body.requestId;
 }
+
+test('an upgrade handler failure closes its socket and leaves the daemon healthy', async t => {
+  const { hub, daemon, api } = await setup(t);
+  hub.handleUpgrade = () => { throw new Error('handshake failed'); };
+  await assert.rejects(connectRaw({ port: daemon.port }), error => error.code === 'ECONNRESET');
+  assert.equal((await api('GET', '/v1/status')).status, 200);
+});
 
 /** Observe, then act on the offered click on `label` (POST /v1/act); returns the act response body. */
 async function actOn(ctx, requestId, label, extra = {}) {
@@ -652,4 +660,35 @@ test('a request is approved on its page when the extension opens pages right awa
   assert.equal((await viewOf(pageId)).approval, 'page');
   ctx.hub.connected = false;
   assert.equal((await viewOf(pageId)).approval, 'window');
+});
+
+
+test('fallback upgrade 404 has an error listener before handing off to the hub', async t => {
+  const { hub, daemon, api } = await setup(t);
+  let guarded = false;
+  hub.handleUpgrade = (_req, socket) => {
+    guarded = socket.listenerCount('error') > 0;
+    queueMicrotask(() => socket.emit('error', new Error('fallback reset')));
+    return false;
+  };
+  await connectRaw({ port: daemon.port }).catch(() => null);
+  assert.equal(guarded, true);
+  assert.equal((await api('GET', '/v1/status')).status, 200);
+});
+
+test('unhandled upgrade with a half-open peer does not hold shutdown', async t => {
+  const { connect } = await import('node:net');
+  const { daemon } = await setup(t);
+  const socket = connect({ host: '127.0.0.1', port: daemon.port, allowHalfOpen: true });
+  t.after(() => socket.destroy());
+  socket.on('error', () => {});
+  const response = new Promise(resolve => socket.once('data', data => resolve(data.toString())));
+  socket.write('GET /unhandled HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  assert.match(await response, /404/);
+  try {
+    await Promise.race([daemon.close(), new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('half-open upgrade held shutdown')), 1500);
+      timer.unref();
+    })]);
+  } finally { socket.destroy(); }
 });

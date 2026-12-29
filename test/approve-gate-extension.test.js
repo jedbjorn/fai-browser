@@ -36,6 +36,84 @@ async function load(t, path, body) {
 const observe = (page, allow = FULL) => page.evaluate(a => globalThis.__faiPage.observe({ allow: a }), allow);
 const byLabel = (observation, label) => observation.controls.find(control => control.label === label);
 
+const keyAction = (page, action, revision, allow = FULL) => page.evaluate(([a, r, caps]) => __faiPage.execute(a, r,
+  { quietMs: 10, capMs: 50 }, [], [], caps).then(() => ({ ok: true }), error => ({ code: error.code, message: error.message })),
+  [action, revision, allow]);
+
+test('Enter uses the default button purchase and credential gates, including at dispatch', async t => {
+  for (const [path, heading, button, expected] of [
+    ['/checkout', '', 'Confirm', 'purchase'],
+    ['/basket', '<h2>Order summary</h2><p>Total $42.00</p>', 'Continue', 'purchase'],
+    ['/settings', '', 'Create API key', 'secret'],
+  ]) {
+    const page = await load(t, path, `${heading}<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>${button}</button></form>`);
+    const observation = await observe(page);
+    const field = byLabel(observation, 'Name');
+    assert.equal(field.enter, expected, button);
+    const result = await keyAction(page, { type: 'submit_field', target: field.id }, observation.revision);
+    assert.equal(result.code, 'blocked_risky', button);
+    assert.match(result.message, /Click.*button/i);
+    assert.deepEqual(await page.evaluate(() => clicked), []);
+  }
+  const page = await load(t, '/settings', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Continue</button></form>');
+  const observation = await observe(page);
+  assert.equal(byLabel(observation, 'Name').enter, 'submit');
+  // The text and button have not changed: a late checkout context must still stop the old Enter.
+  await page.evaluate(() => __faiPage.useContext({ purchase: true }));
+  const result = await keyAction(page, { type: 'submit_field', target: byLabel(observation, 'Name').id }, observation.revision);
+  assert.equal(result.code, 'blocked_risky');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
+
+test('Space on a focused credential control points to its approved click, even at testing', async t => {
+  for (const label of ['Reveal key', 'Show password']) {
+    const page = await load(t, '/settings', `<button>${label}</button>`);
+    const observation = await observe(page, TESTING);
+    await page.locator('button').focus();
+    const result = await keyAction(page, { type: 'press', key: 'Space' }, observation.revision, TESTING);
+    assert.equal(result.code, 'blocked_risky', label);
+    assert.match(result.message, /Click.*control/i);
+    assert.deepEqual(await page.evaluate(() => clicked), []);
+    await page.evaluate(() => __faiPage.useGates({ secret: false }));
+    assert.deepEqual(await keyAction(page, { type: 'press', key: 'Space' }, observation.revision, TESTING), { ok: true });
+  }
+});
+
+test('Enter in a credential form is withheld even at testing while its credential ask is on', async t => {
+  const page = await load(t, '/settings', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Create API key</button></form>');
+  const observation = await observe(page, TESTING);
+  const field = byLabel(observation, 'Name');
+  assert.equal(field.enter, 'secret');
+  const result = await keyAction(page, { type: 'submit_field', target: field.id }, observation.revision, TESTING);
+  assert.equal(result.code, 'blocked_risky');
+  assert.match(result.message, /Click.*button/i);
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
+
+test('Enter in search and ordinary forms keeps its class and dispatches as before', async t => {
+  for (const [body, expected] of [
+    ['<label>Search <input type="search" value="cats"></label><button>Search</button>', 'submit_safe'],
+    ['<label>Name <input value="Example"></label><button>Send</button>', 'submit'],
+  ]) {
+    const page = await load(t, '/contact', `<form onsubmit="event.preventDefault(); window.submits = (window.submits || 0) + 1; window.submitter = event.submitter?.textContent ?? null">${body}</form>`);
+    const observation = await observe(page);
+    const field = observation.controls.find(control => control.role === 'textbox');
+    assert.equal(field.enter, expected);
+    const result = await keyAction(page, { type: 'submit_field', target: field.id }, observation.revision);
+    assert.deepEqual(result, { ok: true });
+    assert.equal(await page.evaluate(() => window.submits), 1);
+    assert.ok(await page.evaluate(() => window.submitter), 'the submission is bound to the checked button');
+  }
+  const search = await load(t, '/checkout', '<form role="search"><label>Search <input type="search" value="cats"></label><button>Search</button></form>');
+  assert.equal(byLabel(await observe(search), 'Search').enter, 'submit_safe', 'checkout navigation keeps search');
+  const credential = await load(t, '/settings', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Create API key</button></form>');
+  await credential.evaluate(() => __faiPage.useGates({ secret: false }));
+  const observation = await observe(credential);
+  const field = byLabel(observation, 'Name');
+  assert.equal(field.enter, 'submit');
+  assert.deepEqual(await keyAction(credential, { type: 'submit_field', target: field.id }, observation.revision), { ok: true });
+});
+
 function execute(page, target, revision, { allow = FULL, approval = null } = {}) {
   return page.evaluate(([t, r, a, ap]) => globalThis.__faiPage.execute({ type: 'click', target: t }, r, { quietMs: 10, capMs: 50 },
     [], [], a, undefined, [], ap).then(() => ({ ok: true }), error => ({ code: error.code, message: error.message })), [target, revision, allow, approval]);
@@ -251,4 +329,201 @@ test('enter_commit: the Enter runs only with an approval for exactly this field;
   const send = byLabel(next, 'Send');
   assert.equal((await execute(page, send.id, next.revision, { allow: REVERSIBLE, approval: { target: send.id, cls: 'submit', kind: 'enter_commit',
     labelHash: createHash('sha256').update('Send').digest('hex').slice(0, 32) } })).code, 'blocked_risky');
+});
+
+test('Enter rechecks the actual default button after input delay', async t => {
+  const page = await load(t, '/contact', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Send</button></form>');
+  const observation = await observe(page);
+  await page.addScriptTag({ path: new URL('../extension/input.js', import.meta.url).pathname });
+  await page.evaluate(() => document.querySelector('input').addEventListener('keydown', event => {
+    if (event.key === 'Enter') document.querySelector('button').outerHTML = '<button>Create API key</button>';
+  }));
+  const result = await keyAction(page, { type: 'submit_field', target: byLabel(observation, 'Name').id }, observation.revision);
+  assert.equal(result.code, 'blocked_risky');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
+
+test('buttonless checkout Enter is purchase; search, filter and ordinary forms still submit', async t => {
+  for (const [path, name, expected] of [['/checkout', 'Name', 'purchase'], ['/checkout', 'Search', 'submit_safe'],
+    ['/checkout', 'Filter', 'submit_safe'], ['/contact', 'Name', 'submit']]) {
+    const page = await load(t, path, `<form id="${name === 'Name' && path === '/checkout' ? 'checkout' : name}" onsubmit="event.preventDefault(); window.submitted = true"><label>${name} <input value="Example"></label></form>`);
+    const observation = await observe(page);
+    const field = byLabel(observation, name);
+    assert.equal(field.enter, expected);
+    const result = await keyAction(page, { type: 'submit_field', target: field.id }, observation.revision);
+    assert.equal(result.code, expected === 'purchase' ? 'blocked_risky' : undefined);
+    assert.equal(await page.evaluate(() => window.submitted === true), expected !== 'purchase');
+  }
+});
+
+test('a replacement ordinary submitter remains usable after input delay', async t => {
+  const page = await load(t, '/contact', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Send</button></form>');
+  const observation = await observe(page);
+  await page.addScriptTag({ path: new URL('../extension/input.js', import.meta.url).pathname });
+  await page.evaluate(() => document.querySelector('input').addEventListener('keydown', event => {
+    if (event.key === 'Enter') document.querySelector('button').outerHTML = '<button>Save</button>';
+  }));
+  assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(observation, 'Name').id }, observation.revision), { ok: true });
+  // As in a browser, implicit submission clicks the form's default button: the replacement, checked just before.
+  assert.deepEqual(await page.evaluate(() => clicked), ['Save']);
+});
+
+test('Enter retains the field identity binding across the input delay', async t => {
+  const page = await load(t, '/contact', '<form onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Send</button></form>');
+  const observation = await observe(page);
+  await page.addScriptTag({ path: new URL('../extension/input.js', import.meta.url).pathname });
+  await page.evaluate(() => {
+    const enter = __faiInput.enter;
+    __faiInput.enter = (el, submit, validate) => {
+      el.setAttribute('aria-label', 'Different field');
+      return enter(el, submit, validate);
+    };
+  });
+  const result = await keyAction(page, { type: 'submit_field', target: byLabel(observation, 'Name').id }, observation.revision);
+  assert.equal(result.code, 'stale');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
+
+for (const [body, expected] of [
+    ['<button disabled>Create API key</button>', null],
+    ['<input type="image" aria-label="Create API key" src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA==">', 'secret'],
+    ['<button>Send</button>', 'submit'],
+    ['<input aria-label="Second" value="other">', null],
+  ]) {
+  test(`implicit submitter HTML rules: ${body}`, async t => {
+    const page = await load(t, '/contact', `<form onsubmit="event.preventDefault();window.sent=true"><label>Name <input value="Example"></label>${body}</form>`);
+    const o = await observe(page);
+    const f = byLabel(o, 'Name');
+    assert.equal(f.enter ?? null, expected);
+    if (!expected) {
+      await keyAction(page, { type: 'submit_field', target: f.id }, o.revision);
+      assert.equal(await page.evaluate(() => window.sent === true), false);
+    }
+  });
+}
+
+test('implicit submission binds the checked external formaction', async t => {
+  const page = await load(t, '/contact', '<button form="f" formaction="/sent">Send elsewhere</button><form id="f" onsubmit="event.preventDefault();window.which=event.submitter.formAction"><label>Name <input value="Example"></label><button>Other</button></form>');
+  const o = await observe(page);
+  assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Name').id }, o.revision), { ok: true });
+  assert.equal(await page.evaluate(() => window.which), 'https://shop.test/sent');
+});
+
+test('ordinary buttonless footer forms keep their class on checkout pages', async t => {
+  for (const name of ['newsletter', 'contact', 'search', 'filter']) {
+    const page = await load(t, '/checkout', `<h1>Checkout</h1><footer><form id="${name}" onsubmit="event.preventDefault();window.sent=true"><label>${name} <input value="Example"></label></form></footer>`);
+    const o = await observe(page);
+    const f = byLabel(o, name);
+    assert.equal(f.enter, ['search','filter'].includes(name) ? 'submit_safe' : 'submit');
+    assert.deepEqual(await keyAction(page, { type: 'submit_field', target: f.id }, o.revision), { ok: true });
+    assert.equal(await page.evaluate(() => window.sent), true);
+  }
+});
+
+test('Space refreshes purchase and credential context after input delay', async t => {
+  for (const label of ['Continue', 'Show']) {
+    const page = await load(t, '/contact', `<button>${label}</button>`);
+    const o = await observe(page);
+    await page.locator('button').focus();
+    await page.evaluate(label => {
+      __faiInput = { enabled: true, stats: () => ({ ms: 0 }), press: async (at, key, mods, validate) => {
+        if (label === 'Continue') document.body.insertAdjacentHTML('beforeend', '<h2>Order summary</h2><p>Total $42.00</p>');
+        else at.parentElement.insertAdjacentHTML('beforeend', '<input type="password">');
+        await validate(); at.click();
+      } };
+    }, label);
+    const r = await keyAction(page, { type: 'press', key: 'Space' }, o.revision);
+    assert.equal(r.code, 'blocked_risky');
+    assert.deepEqual(await page.evaluate(() => clicked), []);
+  }
+});
+
+test('trusted Enter suppresses native submission and rechecks after keydown', async t => {
+  const page = await load(t, '/contact', '<form onsubmit="event.preventDefault();window.sent=true"><label>Name <input value="Example"></label><button>Send</button></form>');
+  const o = await observe(page);
+  await page.addScriptTag({ path: new URL('../extension/input.js', import.meta.url).pathname });
+  const cdp = await page.context().newCDPSession(page);
+  await page.exposeFunction('trustedSteps', async steps => {
+    for (const step of steps) {
+      if (step.wait) continue;
+      if (step.m === 'key') await cdp.send('Input.dispatchKeyEvent', { type: step.type, key: step.key, code: step.code,
+        windowsVirtualKeyCode: step.keyCode, ...(step.text ? { text: step.text } : {}) });
+    }
+    return { ok: true, dispatched: steps.length };
+  });
+  await page.evaluate(() => {
+    __faiInput.configure({ trusted: true });
+    globalThis.chrome = { runtime: { sendMessage: message => message.kind === 'fai-trusted-input'
+      ? trustedSteps(message.steps) : Promise.resolve({ ok: true, valid: true }) } };
+    document.querySelector('input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.stopPropagation(); document.querySelector('button').textContent = 'Create API key'; }
+    });
+  });
+  const r = await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Name').id }, o.revision);
+  assert.equal(r.code, 'blocked_risky');
+  assert.equal(await page.evaluate(() => window.sent === true), false);
+});
+
+test('trusted click reaches the shared validator after pointerdown changes context', async t => {
+  const page = await load(t, '/contact', '<button>Continue</button>');
+  const o = await observe(page);
+  await page.addScriptTag({ path: new URL('../extension/input.js', import.meta.url).pathname });
+  const cdp = await page.context().newCDPSession(page);
+  await page.exposeFunction('mouseSteps', async steps => {
+    for (const step of steps) if (step.m === 'mouse') {
+      await cdp.send('Input.dispatchMouseEvent', { type: step.type, x: step.x, y: step.y,
+        button: step.type === 'mouseMoved' ? 'none' : 'left', clickCount: step.type === 'mouseMoved' ? 0 : 1 });
+    }
+    return { ok: true, dispatched: steps.length };
+  });
+  await page.evaluate(() => {
+    __faiInput.configure({ trusted: true });
+    globalThis.chrome = { runtime: { sendMessage: m => m.kind === 'fai-trusted-input'
+      ? mouseSteps(m.steps) : Promise.resolve({ ok: true, valid: true }) } };
+    document.querySelector('button').addEventListener('pointerdown', () => {
+      document.body.insertAdjacentHTML('beforeend', '<h2>Order summary</h2><p>Total $42.00</p>');
+    });
+  });
+  const r = await execute(page, byLabel(o, 'Continue').id, o.revision);
+  assert.equal(r.code, 'blocked_risky');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
+
+
+test('ordinary footer submitters do not inherit the checkout URL as their own purchase signal', async t => {
+  for (const name of ['newsletter', 'contact']) {
+    const page = await load(t, '/checkout', `<form id="${name}" onsubmit="event.preventDefault();window.sent=true"><label>Email <input value="example"></label><button>Continue</button></form>`);
+    const o = await observe(page);
+    const field = byLabel(o, 'Email');
+    assert.notEqual(field.enter, 'purchase');
+    assert.deepEqual(await keyAction(page, { type: 'submit_field', target: field.id }, o.revision), { ok: true });
+    assert.equal(await page.evaluate(() => window.sent), true);
+  }
+});
+
+
+test('order fields identify a buttonless checkout while an explicit contact form stays ordinary', async t => {
+  for (const [id, expected] of [['', 'purchase'], ['contact', 'submit']]) {
+    const page = await load(t, '/checkout', `<form id="${id}" onsubmit="event.preventDefault()"><input type="hidden" name="order_id" value="example"><label>Name <input value="Example"></label></form>`);
+    assert.equal(byLabel(await observe(page), 'Name').enter, expected);
+  }
+});
+
+
+test('disabled implicit defaults suppress credential-field Enter classification too', async t => {
+  const page = await load(t, '/login', '<form><label>Password <input type="password" value="Example"></label><button disabled>Sign in</button></form>');
+  const o = await observe(page, TESTING);
+  assert.equal(byLabel(o, 'Password').enter, undefined);
+});
+
+test('credential-field Enter checks the resolved submitter before the field class', async t => {
+  for (const field of ['<input type="password" value="Example">', '<input autocomplete="cc-number" value="Example">']) {
+    const page = await load(t, '/settings', `<form onsubmit="event.preventDefault();window.sent=true"><label>Value ${field}</label><button>Create API key</button></form>`);
+    const o = await observe(page, TESTING);
+    const control = byLabel(o, 'Value');
+    assert.equal(control.enter, 'secret');
+    const result = await keyAction(page, { type: 'submit_field', target: control.id }, o.revision, TESTING);
+    assert.equal(result.code, 'blocked_risky');
+    assert.equal(await page.evaluate(() => window.sent === true), false);
+  }
 });

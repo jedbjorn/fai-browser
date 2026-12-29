@@ -114,7 +114,8 @@ test('Windows startup errors preserve the error code and a runnable decoded reco
     assert.equal(result.isError, true);
     assert.equal(mcpError(result).code, code);
     assertRecoveryHint(result, command);
-    assert.equal(mcpError(result).retryable, code === 'daemon_unreachable');
+    // The server has already retried the connection by this point, and next says stop.
+    assert.equal(mcpError(result).retryable, false);
     assert.equal(mcpError(result).next.kind, 'stop');
     assert.ok(mcpError(result).next.text.includes(`${command} daemon status`));
   }

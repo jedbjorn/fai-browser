@@ -532,7 +532,7 @@ export function secretSource(secret) {
  * The capability pressing Enter in a filled text field needs, from the page script's `enter` class (what its form
  * submit amounts to): submit_safe (a search form, interactive) only on a page without password or payment fields,
  * submit for any other form (full), sign_in or purchase for such forms; null when Enter submits nothing or the
- * request's additions forbid it.
+ * request's additions forbid it, or its default button needs the credential ask (`enter: secret`).
  */
 function enterCapability(control, facts) {
   switch (control.enter) {
@@ -3555,6 +3555,8 @@ export class BrowserRuntime {
     const needed = control ? enterCapability(control, pageFacts(page)) : null;
     if (needed === 'sign_in' || needed === 'purchase') {
       session.refuse(needed, [{ control, kind: needed, capability: needed }]);
+      if (needed === 'purchase') result.needs.message = 'Enter would activate a purchase button. Click the form\'s '
+        + 'submit button instead so FAI Browser can ask the user to approve it.';
       return { result };
     }
     if (needed && !policyOf(config).allows(needed)) {
@@ -3564,8 +3566,10 @@ export class BrowserRuntime {
       return { result };
     }
     setOutcome(result, 'refused_action');
-    result.needs.message = 'Enter does not submit this field (it is not filled, or not in a form FAI Browser can '
-      + 'classify). Click the form\'s own submit button instead.';
+    result.needs.message = control?.enter === 'secret'
+      ? 'Enter would activate a credential button. Click the form\'s submit button instead so FAI Browser can ask the user to approve it.'
+      : 'Enter does not submit this field (it is not filled, or not in a form FAI Browser can '
+        + 'classify). Click the form\'s own submit button instead.';
     session.why('submit:none');
     return { result };
   }

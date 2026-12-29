@@ -476,7 +476,7 @@
    * press removed or disabled gets no click, as with a real mouse.
    * Resolves { clicked, stale, ms }.
    */
-  async function click(el, { point = null, fragment = null, explicitClick = false, stillValid = () => true, think: withThink = true } = {}) {
+  async function click(el, { beforeActivation = null, point = null, fragment = null, explicitClick = false, stillValid = () => true, think: withThink = true } = {}) {
     const started = performance.now();
     if (!explicitClick && withThink) await think();
     if (!explicitClick && !point) await reveal(el);
@@ -530,11 +530,22 @@
     if (trustedMoved) {
       const offset = frameOffset(doc);
       const hold = plan?.hold ?? Math.round(jitter(70, 30, 25));
-      const pressed = await sendTrusted([
+      let activationError = null;
+      const guardClick = event => {
+        try {
+          if (!event.composedPath().includes(el)) throw new Error('The click target changed');
+          beforeActivation();
+        } catch (error) { event.preventDefault(); event.stopImmediatePropagation(); activationError = error; }
+      };
+      if (beforeActivation) view.addEventListener('click', guardClick, true);
+      let pressed;
+      try { pressed = await sendTrusted([
         { m: 'mouse', type: 'mousePressed', x: x + offset.x, y: y + offset.y },
         explicitClick ? { until: hold } : { wait: hold },
         { m: 'mouse', type: 'mouseReleased', x: x + offset.x, y: y + offset.y },
       ]);
+      } finally { if (beforeActivation) view.removeEventListener('click', guardClick, true); }
+      if (activationError) throw activationError;
       // A partial trusted press is never replayed synthetically. The worker attempts a matching release on failure.
       if (pressed.dispatched || pressed.uncertain) return finish(started, { clicked: pressed.ok === true, trusted: true,
         ...(plan ? { plannedMs: plan.total } : {}), ...(!pressed.ok ? { unavailable: true } : {}) });
@@ -556,6 +567,7 @@
       if (pointerOk) fire(release, 'mouseup', 'MouseEvent', up);
     }
     if (!paced || !release.isConnected || disabled(release) || disabled(el)) return finish(started, { clicked: false, ...(!paced ? { unavailable: true } : {}) });
+    beforeActivation?.();
     fire(release, 'click', 'PointerEvent', pointerInit(up, { detail: 1 }));
     return finish(started, { clicked: true, ...(plan ? { plannedMs: plan.total } : {}) });
   }
@@ -1630,15 +1642,35 @@
       el.focus({ preventScroll: true });
     }
     if (config.trusted) {
-      // The browser's own Enter: its keypress runs the implicit submission itself, so onEnter is not called.
-      const reply = await sendTrusted([
-        { m: 'key', type: 'keyDown', key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
-        { wait: Math.round(jitter(70, 30, 25)) },
-        { m: 'key', type: 'keyUp', key: 'Enter', code: 'Enter', keyCode: 13 },
-      ]);
+      // Cancel native implicit activation before it reaches the button or form. This also handles key handlers
+      // that stop propagation: cancellation of the key itself still suppresses the attempted default.
+      let attempted = false;
+      const suppress = event => {
+        const submitClick = event.type === 'click' && event.composedPath().some(node =>
+          node?.form && ['submit', 'image'].includes(node.type));
+        if (event.type !== 'submit' && !submitClick) return;
+        attempted = true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      const win = doc.defaultView;
+      win.addEventListener('click', suppress, true);
+      win.addEventListener('submit', suppress, true);
+      let reply;
+      try {
+        reply = await sendTrusted([
+          { m: 'key', type: 'keyDown', key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
+          { wait: Math.round(jitter(70, 30, 25)) },
+          { m: 'key', type: 'keyUp', key: 'Enter', code: 'Enter', keyCode: 13 },
+        ]);
+      } finally {
+        win.removeEventListener('click', suppress, true);
+        win.removeEventListener('submit', suppress, true);
+      }
       if (reply.dispatched) {
         pending = null;
-        return finish(started, { proceeded: true, trusted: true });
+        if (attempted) await onEnter();
+        return finish(started, { proceeded: attempted, trusted: true });
       }
     }
     let proceeded = fireKey(el, 'keydown', NAMED.Enter);
@@ -1649,7 +1681,7 @@
         pending = null;
         if (el.value !== start) fire(el, 'change', 'Event', { bubbles: true, cancelable: false });
       }
-      onEnter();
+      await onEnter();
     }
     // The keyup comes after the submit: a navigation it started is not waited for (the caller reads its listeners).
     const keyup = () => { if (el.isConnected) fireKey(el, 'keyup', NAMED.Enter); };
@@ -1705,7 +1737,7 @@
    * digit with `mods.ctrl`/`mods.meta`), with Shift/Ctrl/Meta held around it as a keyboard does, and the key's default
    * action (keyDefault) when the page did not cancel it. Resolves { proceeded, ms }.
    */
-  async function press(el, name, mods = {}, stillValid = null) {
+  async function press(el, name, mods = {}, stillValid = null, beforeActivation = null) {
     const started = performance.now();
     await think();
     if (stillValid && !(await stillValid())) return finish(started, { proceeded: false, stale: true });
@@ -1752,6 +1784,7 @@
     }
     if (proceeded && el.isConnected && !held.some(mod => mod !== NAMED.Shift)) {
       if (stillValid && !(await stillValid())) return finish(started, { proceeded: false, stale: true });
+      beforeActivation?.();
       keyDefault(el, name, flags);
     }
     return finish(started, { proceeded });

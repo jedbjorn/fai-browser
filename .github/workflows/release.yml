@@ -52,7 +52,7 @@ jobs:
           manifest="$(node -p "require('./extension/manifest.json').version")"
           test "$TAG" = "v$version" || { echo "tag $TAG but package.json says $version"; exit 1; }
           test "$version" = "$manifest" || { echo "package.json $version, extension/manifest.json $manifest"; exit 1; }
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Browserless tests
         run: npm run test:browserless
       - name: web-ext lint

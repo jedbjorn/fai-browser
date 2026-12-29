@@ -55,8 +55,18 @@ export function checkHandshake(req) {
   return null;
 }
 
+const guardedUpgradeSockets = new WeakSet();
+
+// HTTP gives up its error listener on upgrade, before even a rejected handshake can finish writing.
+export function guardUpgradeSocket(socket) {
+  if (!socket.on || guardedUpgradeSockets.has(socket)) return;
+  guardedUpgradeSockets.add(socket);
+  socket.on('error', () => socket.destroy());
+}
+
 /** Answers an upgrade request with a plain HTTP error and closes the socket. No WebSocket is created. */
 export function rejectUpgrade(socket, status, message = '', extraHeaders = {}) {
+  guardUpgradeSocket(socket);
   if (socket.destroyed) return;
   const body = JSON.stringify({ error: message });
   const lines = [
@@ -374,6 +384,7 @@ export class WebSocketConnection extends EventEmitter {
  * Answers 400/426 itself (returning null) when the handshake fields are invalid.
  */
 export function acceptUpgrade(req, socket, head, options = {}) {
+  guardUpgradeSocket(socket);
   const invalid = checkHandshake(req);
   if (invalid) {
     rejectUpgrade(socket, invalid.status, invalid.message, invalid.headers);
@@ -387,6 +398,7 @@ export function acceptUpgrade(req, socket, head, options = {}) {
   ];
   if (options.protocol) lines.push(`Sec-WebSocket-Protocol: ${options.protocol}`);
   socket.write(`${lines.join('\r\n')}\r\n\r\n`);
+  if (socket.destroyed) return null;
   const connection = new WebSocketConnection(socket, options);
   if (head?.length) socket.unshift(head);
   return connection;

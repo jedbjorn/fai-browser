@@ -105,6 +105,8 @@ fai_browser_act, …" (also `bundle_denied`, `bundle_expired`, and `ask_declined
 [Action approvals](../REFERENCE.md#action-approvals)). Then repeat the act it names: it runs at once. Uploads always
 ask. See [approvals.md](approvals.md).
 
+If Enter would activate a purchase or credential button, click that button instead so its existing approval can run. Space also defers to the click for a focused credential control. A fill that reverts to a different nonempty value returns `fill_not_kept`; use the page's picker or another offered way to set it. Read-backs carry only `kept`, `empty` and optional `corrected` booleans.
+
 **Typed text and forms.** A form of four fields and a submit is one call: `{"fills": [{"actionId": "a2", "text": "Ada"},
 {"actionId": "a3", "text": "ada@example.com"}, ...], "submit": true, "commits": true, "expectation": {"textIncludes": "Thanks"}}`
 (it sends a message, so the user approves the Enter once). A search is one call too: `{"actionId": "a1", "text": "blue kettle",

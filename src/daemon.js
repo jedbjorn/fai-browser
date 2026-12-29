@@ -3,6 +3,7 @@
 // pairing secret. See the Phase 2 design, sections 1 and 2.
 import http from 'node:http';
 import { currentTabRefusal } from './current-tab.js';
+import { guardUpgradeSocket, rejectUpgrade } from './ws.js';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -3680,7 +3681,7 @@ export function createDaemon(options = {}) {
     const body = req.method === 'POST' || req.method === 'DELETE' ? await readJsonBody(req) : {};
     const client = clientName(req.headers['x-fai-client']);
     // The agent session the call comes from (X-Fai-Session), when it names one that authenticates.
-    const caller = route.open ? null : sessionFrom(req, { optional: true });
+    const caller = route.open ? null : sessionFrom(req, { optional: !(route.name === 'requests.create' && Object.hasOwn(req.headers, 'x-fai-session')) });
     const instance = clientInstance(req.headers['x-fai-client']);
     // A session with a combined approval open gets the approval_open receipt instead (spec #87).
     if (PAUSED_ROUTES.has(route.name)) pauseCheck(route, body, caller);
@@ -3838,8 +3839,14 @@ export function createDaemon(options = {}) {
   }
 
   function onUpgrade(req, socket, head) {
-    if (hub && !shuttingDown && hub.handleUpgrade(req, socket, head)) return;
-    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    guardUpgradeSocket(socket);
+    try {
+      if (hub && !shuttingDown && hub.handleUpgrade(req, socket, head)) return;
+      rejectUpgrade(socket, 404, 'Not found');
+    } catch {
+      // An upgrade failure belongs to its socket, never to the service's other requests.
+      socket.destroy();
+    }
   }
 
   // --- lifecycle --------------------------------------------------------------------------------------------

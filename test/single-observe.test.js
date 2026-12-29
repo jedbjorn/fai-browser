@@ -98,6 +98,22 @@ for (const [fixture, body] of [['quiet', ''], ['cookie', cookie]]) {
   }
 }
 
+for (const type of ['click', 'submit_field', 'press']) {
+  test(`${type}: final activation keeps one light observation per act`, async t => {
+    const h = await harness(t, '<form id="contact" onsubmit="event.preventDefault()"><label>Name <input value="Example"></label><button>Send</button></form>');
+    vm.runInContext("session.level = 'full'; command.args.level = 'full';", h.context);
+    const target = await h.page.evaluate(type => {
+      const observation = __faiPage.observe();
+      if (type === 'press') document.querySelector('button').focus();
+      return observation.controls.find(control => control.label === (type === 'submit_field' ? 'Name' : 'Send')).id;
+    }, type);
+    h.context.command.args.action = type === 'press' ? { type, key: 'Space' } : { type, target };
+    const { counts } = await h.run('act');
+    t.diagnostic(JSON.stringify({ type, ...counts }));
+    assert.deepEqual(counts, { calls: 1, full: 1, light: 1 });
+  });
+}
+
 test('one clearing call preserves cookie-first receipts for both popups and returns no unused observation', async t => {
   const h = await harness(t, `${newsletter}${cookie}`);
   const { result, counts } = await h.run('observe');

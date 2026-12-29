@@ -1143,6 +1143,11 @@ function errorFromException(error) {
   const message = String(error?.message || error || 'Unknown error');
   if (status !== undefined && status >= 400) {
     const extra = { status };
+    if (error.code === 'unknown_request') {
+      return errorResult(error.code, message, { status, retryable: true,
+        next: nextStep('choose', 'The service no longer knows this tab request (a restart forgets requests). Call '
+          + 'fai_browser_open again with origins, reason and task, without the old requestId; observe the newly approved tab before acting.') });
+    }
     if (error.retryable !== undefined) {
       extra.retryable = error.retryable;
     } else if (status === 503) {
@@ -1156,7 +1161,7 @@ function errorFromException(error) {
   if (code === 'daemon_unreachable' || code === 'port_in_use' || code === 'unauthorized') {
     return errorResult(code, `${message}. Check \`${cliCommand()} daemon status\` and \`${cliCommand()} daemon logs\`; `
       + 'the user may need to run npm run setup.', {
-      retryable: code === 'daemon_unreachable',
+      retryable: false,
       next: nextStep('stop', `FAI Browser is not reachable. Tell the user to check \`${cliCommand()} daemon status\` (or run `
         + 'npm run setup) and do not call FAI Browser again until they say it is fixed.'),
     });
@@ -1728,6 +1733,11 @@ class McpServer {
   }
 
   async client(call) {
+    const transport = { client: await this.connection(call) };
+    return daemonApi({ request: (...args) => this.daemonRequest(transport, ...args) });
+  }
+
+  async connection(call) {
     if (!this.clientPromise) {
       const clientName = clientNameFrom(this.env, this.clientInfo);
       this.clientPromise = Promise.resolve()
@@ -1737,7 +1747,7 @@ class McpServer {
           client.sessionAuth = () => this.agentSession?.auth() ?? null;
           // This call reached the daemon (perhaps one it just started or replaced): the session loop tries again now.
           this.agentSession?.kick();
-          return daemonApi(client);
+          return client;
         })
         .catch(error => {
           this.clientPromise = null;
@@ -1745,6 +1755,46 @@ class McpServer {
         });
     }
     return abortable(this.clientPromise, call?.signal);
+  }
+
+  async daemonRequest(transport, method, path, body, options) {
+    try {
+      return await transport.client.request(method, path, body, options);
+    } catch (error) {
+      if (method === 'POST' && path === '/v1/requests' && error?.code === 'unknown_session' && this.agentSession) {
+        await this.agentSession.reconnectForRequest(transport.client, options.signal);
+        return transport.client.request(method, path, body, options);
+      }
+      if (error?.status !== 0) throw error;
+      this.clientPromise = null;
+      this.agentSession?.dropClient();
+      // Only a refused connection proves that nothing arrived. Reconnect once for these repeatable routes;
+      // an act, or any request whose connection broke after sending, is never replayed.
+      const safe = (method === 'GET' && path === '/v1/status')
+        || (method === 'POST' && ['/v1/requests', '/v1/observe'].includes(path));
+      if (error.connectionRefused === true && safe && !this.closing) {
+        const fresh = await this.connection({ signal: options.signal });
+        // The rest of an open (its approval read) uses the refreshed transport too.
+        transport.client = fresh;
+        if (method === 'POST' && path === '/v1/requests') {
+          await this.agentSession?.reconnectForRequest(fresh, options.signal);
+        }
+        try {
+          return await fresh.request(method, path, body, options);
+        } catch (retryError) {
+          if (retryError?.status !== 0) throw retryError;
+          this.clientPromise = null;
+          this.agentSession?.dropClient();
+          if (retryError.connectionRefused === true) throw retryError;
+          error = retryError;
+        }
+      }
+      throw new ToolError('daemon_unreachable', error.message, { retryable: true,
+        next: nextStep('observe', 'The connection to FAI Browser was lost. This call was not replayed; it may have '
+          + 'run if the connection broke after sending. Check fai_browser_status, then fai_browser_observe before '
+          + 'choosing another action. A restarted service forgets requests: if the request is missing, call '
+          + 'fai_browser_open again with origins, reason and task, without the old requestId.') });
+    }
   }
 
   requestIdFor(args) {
@@ -2604,10 +2654,11 @@ class McpServer {
     if (!this.clientPromise) {
       return;
     }
-    const client = await this.clientPromise.catch(() => null);
-    if (!client) {
+    const raw = await this.clientPromise.catch(() => null);
+    if (!raw) {
       return;
     }
+    const client = daemonApi(raw);
     const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
     let runId = call.runId;
     if (!runId && call.requestId) {
@@ -2632,8 +2683,9 @@ class McpServer {
       }
       const leaving = this.agentSession?.stop().catch(() => {});
       if (this.clientPromise) {
-        const client = await this.clientPromise.catch(() => null);
-        if (client) {
+        const raw = await this.clientPromise.catch(() => null);
+        if (raw) {
+          const client = daemonApi(raw);
           const tasks = calls.filter(call => call.stopOnCancel).map(call => this.stopRunFor(call));
           for (const requestId of this.ownedRequests) {
             tasks.push(client.release(requestId, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)));

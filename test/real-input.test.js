@@ -143,7 +143,8 @@ test('realistic input trips none of the detector heuristics, once per action, wi
   const report = await detector(page);
   assert.deepEqual(report.flags, {}, report.details.join('\n'));
   assert.ok(report.untrusted > 0, 'isTrusted stays false: the one signal a content script cannot change');
-  // Exactly once: each control's click, the one submit, one change per typed field.
+  // Exactly once: each control's click (Enter clicks the form's default button, as a browser does), the one submit,
+  // one change per typed field.
   assert.deepEqual(report.counts.click, { show: 1, name: 1, notes: 1, q: 1, go: 1, sort: 1, far: 1, section: 1 });
   assert.equal(report.counts.submit, 1);
   assert.deepEqual(report.counts.change, { name: 1, notes: 1, q: 1, sort: 1 });
@@ -322,7 +323,7 @@ test('trusted input: the sequences go to the worker as debugger steps, and nothi
   assert.equal(enter, 'ok');
   const enterSteps = (await steps()).flat().filter(step => step.wait === undefined);
   assert.deepEqual(enterSteps.map(step => `${step.type}:${step.key}`), ['keyDown:Enter', 'keyUp:Enter']);
-  // The browser's own Enter submits by itself: no synthetic press, key, click or submit reached the page.
+  // Trusted keys stay native; the checked submitter is submitted through the guarded callback.
   assert.deepEqual(await page.evaluate(() => window.seen), []);
 });
 
