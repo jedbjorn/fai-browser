@@ -195,6 +195,87 @@ test('dev hook: console errors, uncaught errors and failed requests are drained 
   assert.equal(await page.evaluate(() => confirm('Again?')), false, 'an armed answer is used once');
 });
 
+for (const [name, prepare] of [
+  ['inherited XHR methods', () => { window.XMLHttpRequest = class extends XMLHttpRequest {}; }],
+  ['inherited console methods', () => { window.console = Object.create(console); }],
+  ['accessor fetch', () => {
+    let current = fetch;
+    Object.defineProperty(window, 'fetch', { configurable: true, get() { return current; }, set(value) { current = value; } });
+  }],
+  ['wrapper XHR constructor', () => {
+    const Original = XMLHttpRequest;
+    window.XMLHttpRequest = function () { return Reflect.construct(Original, [], new.target); };
+    XMLHttpRequest.prototype = Object.create(Original.prototype);
+  }],
+]) {
+  test(`dev hook injected after ${name} still answers dialogs and logs requests`, async t => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    t.after(() => context.close());
+    await page.route(`${ORIGIN}/**`, route => route.fulfill({ status: route.request().url().includes('/api/') ? 404 : 200,
+      contentType: 'text/html', body: '<!doctype html><title>Dev</title>' }));
+    await page.goto(`${ORIGIN}/`);
+    const nativeDialogs = [];
+    page.on('dialog', async dialog => { nativeDialogs.push(dialog.type()); await dialog.dismiss(); });
+    await page.evaluate(prepare);
+    await page.evaluate(readFileSync(DEVLOG, 'utf8'));
+    const error = await page.evaluate(readFileSync(DEVHOOK, 'utf8')).then(() => null, error => error.message);
+    await page.evaluate(() => __faiDevLog.arm('accept'));
+    assert.equal(await page.evaluate(() => confirm('Continue?')), true);
+    assert.deepEqual(nativeDialogs, []);
+    assert.equal(error, null, 'late injection completes');
+    await page.evaluate(readFileSync(DEVHOOK, 'utf8'));
+    await page.evaluate(async () => {
+      console.warn('late console');
+      await fetch('/api/fetch');
+      await new Promise(resolve => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', '/api/xhr');
+        xhr.onloadend = resolve;
+        xhr.send();
+      });
+    });
+    const logs = await page.evaluate(() => __faiDevLog.drain());
+    assert.equal(logs.logs.filter(entry => entry.kind === 'warning' && entry.text === 'late console').length, 1);
+    for (const path of ['fetch', 'xhr']) assert.equal(logs.logs.filter(entry => entry.kind === 'network'
+      && entry.url === `${ORIGIN}/api/${path}` && entry.status === 404).length, 1);
+    assert.deepEqual(logs.dialog, { kind: 'confirm', text: 'Continue?', answered: 'accept' });
+  });
+}
+
+for (const failure of ['read-only properties', 'throwing getters', 'read-only confirm']) {
+  test(`dev hook isolates ${failure} from remaining logs and dialog answers`, async t => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    t.after(() => context.close());
+    await page.goto('about:blank');
+    page.on('dialog', dialog => dialog.dismiss());
+    await page.evaluate(failure => {
+      if (failure === 'read-only confirm') {
+        Object.defineProperty(window, 'confirm', { configurable: false, writable: false });
+        return;
+      }
+      const slots = [[console, 'error'], [window, 'fetch'], [XMLHttpRequest.prototype, 'open']];
+      for (const [object, key] of slots) {
+        if (failure === 'throwing getters') Object.defineProperty(object, key, { configurable: true, get() { throw new Error('page getter'); } });
+        else Object.defineProperty(object, key, { configurable: false, writable: false });
+      }
+      if (failure === 'read-only properties') for (const key of ['alert', 'prompt']) Object.defineProperty(window, key, { configurable: false, writable: false });
+    }, failure);
+    await page.evaluate(readFileSync(DEVLOG, 'utf8'));
+    await page.evaluate(readFileSync(DEVHOOK, 'utf8'));
+    const result = await page.evaluate(failure => {
+      console.warn('remaining log');
+      __faiDevLog.arm('accept', 'remaining answer');
+      return failure === 'read-only confirm' ? prompt('Continue?') : confirm('Continue?');
+    }, failure);
+    assert.equal(result, failure === 'read-only confirm' ? 'remaining answer' : true);
+    const logs = await page.evaluate(() => __faiDevLog.drain());
+    assert.deepEqual(logs.logs, [{ kind: 'warning', text: 'remaining log' }]);
+    assert.equal(logs.dialog.answered, 'accept');
+  });
+}
+
 test('dev hook preserves native descriptors and installs once without enumerable bookkeeping', async t => {
   const context = await browser.newContext();
   const page = await context.newPage();

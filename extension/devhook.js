@@ -17,12 +17,33 @@
   // A listener survives reinjection in this document without adding an own property or a DOM marker.
   if (!window.dispatchEvent(new Event('fai:devhook-probe', { cancelable: true }))) return;
   window.addEventListener('fai:devhook-probe', event => event.preventDefault());
-  // Method wrappers have no constructor prototype; rebuild their metadata in the browser's original property order.
-  const wrap = (object, key, replacement) => {
-    const descriptor = Object.getOwnPropertyDescriptor(object, key);
-    for (const name of ['name', 'length']) delete replacement[name];
-    Object.defineProperties(replacement, Object.getOwnPropertyDescriptors(descriptor.value));
-    Object.defineProperty(object, key, { ...descriptor, value: replacement });
+  const wrap = (getObject, key, replace) => {
+    let object, replacement;
+    try {
+      object = getObject();
+      replacement = replace(object);
+      if (!replacement) return;
+    } catch {
+      // Reading a page's replacement must not prevent the other hooks or dialog answers from installing.
+      return;
+    }
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(object, key);
+      if (typeof descriptor?.value === 'function') {
+        // Methods have no constructor prototype; rebuild metadata in the browser's original property order.
+        for (const name of ['name', 'length']) delete replacement[name];
+        Object.defineProperties(replacement, Object.getOwnPropertyDescriptors(descriptor.value));
+        Object.defineProperty(object, key, { ...descriptor, value: replacement });
+        return;
+      }
+    } catch {
+      // An already-open page can supply inherited methods, accessors or restricted properties.
+    }
+    try {
+      object[key] = replacement;
+    } catch {
+      // A property the page will not let us replace leaves only that hook unavailable.
+    }
   };
   const MAX_TEXT = 500;
   const ARM_MS = 60_000;
@@ -53,21 +74,24 @@
   };
 
   for (const [method, kind] of [['error', 'error'], ['warn', 'warning']]) {
-    const original = console[method];
-    if (typeof original !== 'function') continue;
-    wrap(console, method, { [method](...args) {
-      post({ kind, text: clip(args.map(textOf).join(' ')) });
-      return original.apply(this, args);
-    } }[method]);
+    wrap(() => console, method, object => {
+      const original = object[method];
+      if (typeof original !== 'function') return null;
+      return { [method](...args) {
+        post({ kind, text: clip(args.map(textOf).join(' ')) });
+        return original.apply(this, args);
+      } }[method];
+    });
   }
   window.addEventListener('error', event => {
     if (event.error || event.message) post({ kind: 'exception', text: clip(event.error ? textOf(event.error) : event.message) });
   });
   window.addEventListener('unhandledrejection', event => post({ kind: 'rejection', text: clip(textOf(event.reason)) }));
 
-  const fetchOriginal = window.fetch;
-  if (typeof fetchOriginal === 'function') {
-    wrap(window, 'fetch', { fetch(input, init) {
+  wrap(() => window, 'fetch', object => {
+    const fetchOriginal = object.fetch;
+    if (typeof fetchOriginal !== 'function') return null;
+    return { fetch(input, init) {
       const method = String(init?.method ?? input?.method ?? 'GET').toUpperCase().slice(0, 10);
       const url = bareUrl(input?.url ?? input);
       return fetchOriginal.apply(this, arguments).then(response => {
@@ -77,24 +101,28 @@
         post({ kind: 'network', method, url, status: 0, text: clip(textOf(error)) });
         throw error;
       });
-    } }.fetch);
-  }
-  const xhrOpen = XMLHttpRequest.prototype.open;
-  const xhrSend = XMLHttpRequest.prototype.send;
+    } }.fetch;
+  });
   const requests = new WeakMap();
-  wrap(XMLHttpRequest.prototype, 'open', { open(method, url) {
-    requests.set(this, { method: String(method ?? 'GET').toUpperCase().slice(0, 10), url: bareUrl(url) });
-    return xhrOpen.apply(this, arguments);
-  } }.open);
-  wrap(XMLHttpRequest.prototype, 'send', { send() {
-    const request = requests.get(this);
-    if (request) {
-      this.addEventListener('loadend', () => {
-        if (this.status === 0 || this.status >= 400) post({ kind: 'network', ...request, status: this.status, text: clip(this.statusText) });
-      });
-    }
-    return xhrSend.apply(this, arguments);
-  } }.send);
+  wrap(() => XMLHttpRequest.prototype, 'open', object => {
+    const xhrOpen = object.open;
+    return { open(method, url) {
+      requests.set(this, { method: String(method ?? 'GET').toUpperCase().slice(0, 10), url: bareUrl(url) });
+      return xhrOpen.apply(this, arguments);
+    } }.open;
+  });
+  wrap(() => XMLHttpRequest.prototype, 'send', object => {
+    const xhrSend = object.send;
+    return { send() {
+      const request = requests.get(this);
+      if (request) {
+        this.addEventListener('loadend', () => {
+          if (this.status === 0 || this.status >= 400) post({ kind: 'network', ...request, status: this.status, text: clip(this.statusText) });
+        });
+      }
+      return xhrSend.apply(this, arguments);
+    } }.send;
+  });
 
   let armed = null;
   window.addEventListener('fai:dialog-answer', event => {
@@ -113,18 +141,18 @@
     armed = null;
     return current;
   };
-  wrap(window, 'alert', { alert(message) {
+  wrap(() => window, 'alert', () => ({ alert(message) {
     post({ kind: 'dialog', dialog: 'alert', text: clip(message), answered: 'accept' });
     armed = null;
-  } }.alert);
-  wrap(window, 'confirm', { confirm(message) {
+  } }.alert));
+  wrap(() => window, 'confirm', () => ({ confirm(message) {
     const { answer } = answerFor();
     post({ kind: 'dialog', dialog: 'confirm', text: clip(message), answered: answer });
     return answer === 'accept';
-  } }.confirm);
-  wrap(window, 'prompt', { prompt(message, value) {
+  } }.confirm));
+  wrap(() => window, 'prompt', () => ({ prompt(message, value) {
     const { answer, text } = answerFor();
     post({ kind: 'dialog', dialog: 'prompt', text: clip(message), answered: answer });
     return answer === 'accept' ? (text ?? String(value ?? '')) : null;
-  } }.prompt);
+  } }.prompt));
 })();
