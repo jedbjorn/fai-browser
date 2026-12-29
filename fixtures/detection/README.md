@@ -10,7 +10,7 @@ The compatibility assertions remain in `test/real-input.test.js` and `evaluateDe
 only the control's own events, consume each press once, require entry/movement before press/release, and check focus
 and timing. Keys pair by physical code within their own document, including overlapping keys. Edit events pair by
 field and subtype after cancellation has propagated. Composition, key location, timestamp/arrival intervals,
-continuous movement deltas, visibility, shadow retargeting and composed paths have separate verdicts.
+continuous movement deltas, shadow retargeting and composed paths have separate verdicts.
 
 The driver exercises hover without pressing, Tab/Escape/all arrows, a screenshot point, a same-origin frame,
 an open shadow root and a field that cancels every `beforeinput`. Explicit Reveal is consumed and re-observed before
@@ -57,11 +57,9 @@ These are observations of frozen input, not fixes to the extension.
 
 | Finding | What a site can observe | Estimated fix |
 | --- | --- | --- |
-| Hidden input | Events arrive while `document.hidden` is true. | Medium: suspend dispatch or refuse hidden input. |
 | Firefox pointer entry order | Mouse boundary events precede the first pointermove. | Medium: Firefox boundary sequencing. |
 | Boundary composition | Enter/leave events are composed and cross an open shadow root. | Medium: boundary construction and routing. |
 | Enter beforeinput | Search submission omits Firefox's insertLineBreak beforeinput. | Small: cancellable submission event ordering. |
-| Dev-hook footprint | A non-enumerable `window.__faiDevHook` and changed global function descriptors are visible. | Medium: lifecycle teardown; instrumentation remains observable while enabled. |
 | Tab focus order | Keyup reaches the old field before blur/focus. | Medium: move focus before resolving keyup's target. |
 | Arrow defaults | Left/right/up/down events do not perform the editable caret default. | Large: caret/selection behavior across editable controls. |
 | Cancelled edit | A value changes and input arrives after cancelled beforeinput. | Medium: respect cancellation through fallback/read-back. |
@@ -69,10 +67,15 @@ These are observations of frozen input, not fixes to the extension.
 
 Descriptor scanning uses own keys and descriptors, including non-enumerable properties and symbols, without calling
 getters. It detects markers already present at document_start as well as additions/changes after fixture load.
-No page-world own-property marker is inherent to an isolated content script; the Test-site dev hook is FAI-specific.
+No page-world own-property marker is inherent to an isolated content script; the Test-site dev hook adds none.
+An explicit `report({ testing: true })` classifies only its wrapped console, fetch, XMLHttpRequest and dialog functions
+as testing-mode-only `inherent` limits: their identities and source text differ, while descriptors, names and arities
+are preserved. Ordinary reports still reject these wrappers; markers and unrelated changes fail in either mode.
 A clean snapshot cannot prove that every possible extension footprint is absent (for example nested prototype wrappers).
 
-Synthetic `isTrusted: false` and missing manufactured user activation are in `inherent`, outside regression verdicts.
+Synthetic `isTrusted: false`, missing manufactured user activation and input in a hidden document are in `inherent`,
+outside regression verdicts. Hidden input continues without waiting or bringing the task tab forward; keeping that
+tab visible avoids this observation.
 `navigator.webdriver` belongs to the Marionette/Playwright harness and is asserted separately; FAI does not set it.
 The hidden-input runtime test shims visibility in both worlds. Tab ordering is reproduced by the isolated
 Chromium input test but was not flagged by the approved Firefox smoke; that path's difference remains unconfirmed.

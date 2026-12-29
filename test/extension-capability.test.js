@@ -195,6 +195,75 @@ test('dev hook: console errors, uncaught errors and failed requests are drained 
   assert.equal(await page.evaluate(() => confirm('Again?')), false, 'an armed answer is used once');
 });
 
+test('dev hook preserves native descriptors and installs once without enumerable bookkeeping', async t => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  t.after(() => context.close());
+  await page.goto('about:blank');
+  const shape = () => [[window, ['fetch', 'alert', 'confirm', 'prompt']], [console, ['error', 'warn']],
+    [XMLHttpRequest.prototype, ['open', 'send']]].flatMap(([object, keys]) => keys.map(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    const fn = descriptor.value;
+    return { key, descriptor: { ...descriptor, value: typeof fn }, ownKeys: Reflect.ownKeys(fn).map(String), own: Object.getOwnPropertyDescriptors(fn) };
+  }));
+  const before = await page.evaluate(shape);
+  await page.evaluate(() => {
+    globalThis.savedHookKeys = [window, document, navigator, console, XMLHttpRequest.prototype].map(object => Reflect.ownKeys(object).map(String));
+  });
+  await page.evaluate(readFileSync(DEVHOOK, 'utf8'));
+  assert.deepEqual(await page.evaluate(shape), before);
+  await page.evaluate(() => {
+    globalThis.savedHookFunctions = [fetch, alert, confirm, prompt, console.error, console.warn, XMLHttpRequest.prototype.open, XMLHttpRequest.prototype.send];
+  });
+  await page.evaluate(readFileSync(DEVHOOK, 'utf8'));
+  assert.equal(await page.evaluate(() => savedHookFunctions.every((fn, i) => fn ===
+    [fetch, alert, confirm, prompt, console.error, console.warn, XMLHttpRequest.prototype.open, XMLHttpRequest.prototype.send][i])), true);
+  assert.deepEqual(await page.evaluate(() => [window, document, navigator, console, XMLHttpRequest.prototype].map((object, i) =>
+    Reflect.ownKeys(object).map(String).filter(key => !savedHookKeys[i].includes(key) && !['savedHookKeys', 'savedHookFunctions'].includes(key)))), [[], [], [], [], []]);
+  assert.deepEqual(await page.evaluate(() => {
+    const xhr = new XMLHttpRequest();
+    const keys = Reflect.ownKeys(xhr).map(String);
+    xhr.open('GET', 'https://example.com/');
+    return Reflect.ownKeys(xhr).map(String).filter(key => !keys.includes(key));
+  }), []);
+});
+
+test('dev hook reinjection keeps log limits and one-use, bounded, expiring dialog answers', async t => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  t.after(() => context.close());
+  await page.goto('about:blank');
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(readFileSync(DEVLOG, 'utf8'));
+    await page.evaluate(readFileSync(DEVHOOK, 'utf8'));
+  }
+  const logs = await page.evaluate(() => {
+    for (let i = 0; i < 53; i++) console.warn('x'.repeat(600));
+    return __faiDevLog.drain();
+  });
+  assert.equal(logs.logs.length, 50);
+  assert.equal(logs.dropped, 3, 'one collector and one wrapper, even after reinjection');
+  assert.ok(logs.logs.every(entry => entry.text.length === 500));
+  const answers = await page.evaluate(() => {
+    __faiDevLog.arm('accept', 'x'.repeat(6000));
+    const clipped = prompt('message', 'fallback').length;
+    const once = prompt('again');
+    __faiDevLog.arm('accept');
+    const now = Date.now;
+    let expired;
+    try {
+      Date.now = () => now() + 60_001;
+      expired = confirm('too late');
+    } finally {
+      Date.now = now;
+    }
+    __faiDevLog.arm('accept');
+    alert('consumes the answer');
+    return { clipped, once, expired, afterAlert: confirm('again') };
+  });
+  assert.deepEqual(answers, { clipped: 5000, once: null, expired: false, afterAlert: false });
+});
+
 test('upload: a file input (a styled picker behind its label) is offered at Act only, and takes the file only with the user\'s approval', async t => {
   const context = await browser.newContext();
   const page = await context.newPage();

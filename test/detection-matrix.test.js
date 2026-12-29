@@ -71,11 +71,11 @@ test('matrix effects preserve original counts and do not invent change for a fil
   assert.equal(evaluateDetection(detectionSnapshot(), { webdriver: false, persistentProfile: true }).action_effects.status, 'pass');
 });
 
-test('dev-hook findings are accepted only in the explicit dev-hook scenario', () => {
+test('footprint verdicts remain regressions in every scenario after the finding is removed', () => {
   const checks = [{ name: 'footprint_fai', target: 'window', detail: 'added __faiDevHook' },
     { name: 'footprint_fai', target: 'window', detail: 'changed fetch' }];
   assert.deepEqual(unknownDetectionChecks(checks), checks);
-  assert.deepEqual(unknownDetectionChecks(checks, { scenario: 'dev-hook' }), []);
+  assert.deepEqual(unknownDetectionChecks(checks, { scenario: 'dev-hook' }), checks);
   const detection = detectionSnapshot();
   detection.report.checks = checks;
   assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
@@ -88,6 +88,16 @@ test('ordinary matrix requires hover boundaries even when pointermove remains', 
   const hover = detectionSnapshot();
   hover.report.events = hover.report.events.filter(e => !['mouseover', 'mouseenter'].includes(e.type));
   assert.throws(() => evaluateDetection(hover, { webdriver: false, persistentProfile: true }));
+});
+test('hidden input passes as an inherent observation, but never as a waived verdict', () => {
+  const detection = detectionSnapshot();
+  const inherent = { name: 'hidden_input', label: 'Input in a hidden document', count: 3 };
+  detection.report.inherent.push(inherent);
+  assert.deepEqual(evaluateDetection(detection, { webdriver: false, persistentProfile: true }).inherent_synthetic_limits, [inherent]);
+  const checks = [{ name: 'hidden_input', target: 'hover' }];
+  assert.deepEqual(unknownDetectionChecks(checks), checks);
+  detection.report.checks = checks;
+  assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
 });
 test('ordinary matrix requires each named key on its own case controls', () => {
   const keys = detectionSnapshot();

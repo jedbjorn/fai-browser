@@ -14,8 +14,16 @@
 //   agent armed (`fai:dialog-answer`, JSON {answer, text?}: once, within 60 s), else dismissed (confirm false, prompt null), so the page
 //   never stops answering the extension while a native dialog would be open.
 (() => {
-  if (window.__faiDevHook) return;
-  Object.defineProperty(window, '__faiDevHook', { value: true });
+  // A listener survives reinjection in this document without adding an own property or a DOM marker.
+  if (!window.dispatchEvent(new Event('fai:devhook-probe', { cancelable: true }))) return;
+  window.addEventListener('fai:devhook-probe', event => event.preventDefault());
+  // Method wrappers have no constructor prototype; rebuild their metadata in the browser's original property order.
+  const wrap = (object, key, replacement) => {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    for (const name of ['name', 'length']) delete replacement[name];
+    Object.defineProperties(replacement, Object.getOwnPropertyDescriptors(descriptor.value));
+    Object.defineProperty(object, key, { ...descriptor, value: replacement });
+  };
   const MAX_TEXT = 500;
   const ARM_MS = 60_000;
   const post = entry => {
@@ -47,10 +55,10 @@
   for (const [method, kind] of [['error', 'error'], ['warn', 'warning']]) {
     const original = console[method];
     if (typeof original !== 'function') continue;
-    console[method] = function (...args) {
+    wrap(console, method, { [method](...args) {
       post({ kind, text: clip(args.map(textOf).join(' ')) });
       return original.apply(this, args);
-    };
+    } }[method]);
   }
   window.addEventListener('error', event => {
     if (event.error || event.message) post({ kind: 'exception', text: clip(event.error ? textOf(event.error) : event.message) });
@@ -59,7 +67,7 @@
 
   const fetchOriginal = window.fetch;
   if (typeof fetchOriginal === 'function') {
-    window.fetch = function (input, init) {
+    wrap(window, 'fetch', { fetch(input, init) {
       const method = String(init?.method ?? input?.method ?? 'GET').toUpperCase().slice(0, 10);
       const url = bareUrl(input?.url ?? input);
       return fetchOriginal.apply(this, arguments).then(response => {
@@ -69,23 +77,24 @@
         post({ kind: 'network', method, url, status: 0, text: clip(textOf(error)) });
         throw error;
       });
-    };
+    } }.fetch);
   }
   const xhrOpen = XMLHttpRequest.prototype.open;
   const xhrSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (method, url) {
-    this.__faiRequest = { method: String(method ?? 'GET').toUpperCase().slice(0, 10), url: bareUrl(url) };
+  const requests = new WeakMap();
+  wrap(XMLHttpRequest.prototype, 'open', { open(method, url) {
+    requests.set(this, { method: String(method ?? 'GET').toUpperCase().slice(0, 10), url: bareUrl(url) });
     return xhrOpen.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.send = function () {
-    const request = this.__faiRequest;
+  } }.open);
+  wrap(XMLHttpRequest.prototype, 'send', { send() {
+    const request = requests.get(this);
     if (request) {
       this.addEventListener('loadend', () => {
         if (this.status === 0 || this.status >= 400) post({ kind: 'network', ...request, status: this.status, text: clip(this.statusText) });
       });
     }
     return xhrSend.apply(this, arguments);
-  };
+  } }.send);
 
   let armed = null;
   window.addEventListener('fai:dialog-answer', event => {
@@ -104,18 +113,18 @@
     armed = null;
     return current;
   };
-  window.alert = function (message) {
+  wrap(window, 'alert', { alert(message) {
     post({ kind: 'dialog', dialog: 'alert', text: clip(message), answered: 'accept' });
     armed = null;
-  };
-  window.confirm = function (message) {
+  } }.alert);
+  wrap(window, 'confirm', { confirm(message) {
     const { answer } = answerFor();
     post({ kind: 'dialog', dialog: 'confirm', text: clip(message), answered: answer });
     return answer === 'accept';
-  };
-  window.prompt = function (message, value) {
+  } }.confirm);
+  wrap(window, 'prompt', { prompt(message, value) {
     const { answer, text } = answerFor();
     post({ kind: 'dialog', dialog: 'prompt', text: clip(message), answered: answer });
     return answer === 'accept' ? (text ?? String(value ?? '')) : null;
-  };
+  } }.prompt);
 })();
