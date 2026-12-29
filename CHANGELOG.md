@@ -7,6 +7,10 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ## Unreleased
 
+### Fixed
+
+- Pi first prompts always receive the shared server instructions. Idle input awaiting a turn is Sent (`handed`), then confirmed, rather than a failure that invites a duplicate paste. Pi validates exact wake templates; installer refreshes isolate explicit homes, duplicate notices require managed markers, and mcp.json underscore aliases are detected.
+
 ### Added
 
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.

@@ -391,7 +391,9 @@ export function createSessionRegistry(options = {}) {
     // Only the session a wake was addressed to can settle it.
     if (!wake || wake.sessionId !== session.sessionId) throw new SessionError(404, 'unknown_wake', 'No such wake for this session');
     session.lastSeenAt = now();
-    if (wake.state === 'delivered' || wake.state === 'failed' || wake.state === 'skipped') return wakeView(wake);
+    const confirmed = session.host === 'pi' && wake.state === 'delivered' && wake.detail === 'handed'
+      && body.outcome === 'delivered' && body.message === 'turn';
+    if (!confirmed && (wake.state === 'delivered' || wake.state === 'failed' || wake.state === 'skipped')) return wakeView(wake);
     const outcome = ['delivered', 'failed', 'skipped'].includes(body.outcome) ? body.outcome : 'failed';
     wake.state = outcome;
     wake.settledAt = now();

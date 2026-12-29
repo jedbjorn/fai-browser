@@ -68,7 +68,16 @@ not confirmation that the app took a new turn.
 | `opencode_no_plugin` | Install FAI's plugin, restart OpenCode and run a FAI command. Existing `opencode.jsonc` is not auto-edited: setup prints a manual snippet and the exact plugin destination; merge the snippet and copy `src/opencode-plugin.js` there without replacing provider/model config |
 | `opencode_version` | Use OpenCode 1.19 or later; 2.x is supported |
 | `opencode_channel_unbound` | Let OpenCode start FAI directly. The plugin exports `FAI_OPENCODE_PID` and the MCP parent and channel name must match; `OPENCODE_PID` alone no longer binds |
+| `pi_no_extension` | Install with `install --host pi`, remove an overriding mcp.json entry, then restart pi or `/reload` |
+| `pi_channel_unbound` | Let pi start FAI directly through the installed extension |
+| `pi_windows` | Pi wakes need Unix sockets today; use the copy line on Windows |
 | `unknown_host` | This host has no supported wake channel. Use the copy line; ordinary Claude/ChatGPT chat is outside coding-session support |
+
+
+Pi first prompts receive the shipped FAI instructions even before MCP tools connect. A slow idle wake can show
+**Sent** with detail `handed`: pi observed its input, but has not confirmed the turn. The copy line stays soft;
+wait for pi rather than pasting a duplicate. The detail upgrades to `turn` when pi starts it.
+
 
 On Windows, **Registered apps** lists only successful registrations. **OpenCode needs one manual step** means an
 existing JSONC config was preserved, not that OpenCode auto-registration succeeded. On Windows 10, live wakes passed
@@ -85,7 +94,7 @@ OpenCode Desktop no longer supports free models", so it never takes a turn and F
 | "Could not wake …" and a **Tell your agent: join FAI invite inv-…** line | The wake failed: copy the line into the agent. The reason is in brackets: `no_socket` (a `--bare` Claude Code session, or one older than 2.1.224; the token needs 2.1.228), `refused` (see the next row), `unknown_thread` (Codex does not know the thread: it was started with another `CODEX_HOME`, or ended), `no_codex` (no `codex` on the MCP server's `PATH`: set `FAI_CODEX_BIN`), `not_polling` (the agent session froze or ended) |
 | "Sent to …" but Claude Code does nothing | Its `crossSessionInbound` setting holds or refuses messages from other processes (a repository or managed setting can impose it), or the session bypasses permission prompts. FAI cannot tell: Claude Code's socket answers nothing either way, so "Sent" means written, not received. Claude Code shows a held message for you to accept; set `crossSessionInbound` to `accept` in your Claude Code settings, or tell the agent `join FAI invite inv-…` (the id is in the popup's invite card and in `fai_browser_status`). A session busy with a turn takes the invite when that turn ends |
 | The agent says the invite expired, was used or was revoked | An invite lives 10 minutes, is used once, and ends when the tab closes or leaves its site before an agent joined. Invite again from the popup |
-| After Resume the agent did not continue | Only the session that made the request is woken, and only Claude Code (with its messaging socket or Windows named pipe), Codex (with the standalone queue-capable CLI and after its first FAI call) and OpenCode 1.19+ (including 2.x, with FAI's plugin, after its first FAI call). Tell the agent to continue; it calls `fai_browser_observe` with the requestId |
+| After Resume the agent did not continue | Only the session that made the request is woken, and only Claude Code (with its messaging socket or Windows named pipe), Codex (with the standalone queue-capable CLI and after its first FAI call), OpenCode 1.19+ (including 2.x, with FAI's plugin, after its first FAI call), and pi 1.2.0+ on Linux/macOS (FAI extension). Tell the agent to continue; it calls `fai_browser_observe` with the requestId |
 
 ## Chat panel
 

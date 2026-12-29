@@ -20,8 +20,10 @@ export default function piFaux(pi) {
   pi.on('session_start', event => log({ event: 'session_start', reason: event.reason, version: VERSION }));
   pi.on('input', event => log({ event: 'input', source: event.source, text: event.text,
     streamingBehavior: event.streamingBehavior ?? null }));
-  pi.on('before_agent_start', event => log({ event: 'before_agent_start',
-    messageType: event.messageType, prompt: event.prompt }));
+  pi.on('before_agent_start', async event => {
+    if (event.prompt?.includes('Slow wake:')) await delay(2500);
+    log({ event: 'before_agent_start', messageType: event.messageType, prompt: event.prompt });
+  });
   const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
   faux.setResponses(Array.from({ length: 50 }, () => async context => {
     const last = context.messages.at(-1);

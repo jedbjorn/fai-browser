@@ -71,7 +71,7 @@ Neither button has focus, so a stray keypress cannot approve it.
 - **No answer:** the act returns `needs_user` / `approval_pending` after the wait (at most 60 s per call, so hosts that time
   a tool call out at 120 s never cut it off) and the agent ends its turn. Until you answer, the agent is **paused**: any
   other FAI call it makes does nothing and tells it to end its turn (`approval_open`). Your Approve once or Deny wakes it
-  (Claude Code, Codex, OpenCode and FAI chats): it gets a fixed FAI line with the action's id, never the page's text, and
+  (Claude Code, Codex, OpenCode, pi and FAI chats): it gets a fixed FAI line with the action's id, never the page's text, and
   runs the action, or stops and tells you after a Deny. An approval given this way stays usable for 5 minutes, for this
   page only: if the page changed, the agent looks again and asks again. An agent FAI cannot wake waits for you to tell it.
 - **A committing Enter** asks once: every Enter the agent sends says whether it commits you (`commits`). With `true` (a

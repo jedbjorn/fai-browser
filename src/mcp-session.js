@@ -397,6 +397,8 @@ export class AgentSession {
         const toRecent = wake.kind === 'invite' || wake.kind === 'chat';
         const opencodeSession = capability !== 'opencode-plugin' ? null
           : toRecent ? this.opencodeInviteTarget() : this.opencodeOwnerOf(wake.requestId) ?? null;
+        let confirm;
+        const confirmation = new Promise(resolve => { confirm = resolve; });
         const delivered = capability === 'opencode-plugin' && !opencodeSession
           ? (toRecent
             ? { ok: false, code: 'ambiguous_session', message: wake.kind === 'chat'
@@ -404,17 +406,24 @@ export class AgentSession {
               : 'Several OpenCode sessions use FAI here: paste the line into the one you mean' }
             : { ok: false, code: 'unknown_session', message: 'No OpenCode session of this server made this request' })
           : await this.deliver({ capability, text, env: this.env, threadId: this.threadId, opencodeSession,
-            ppid: this.ppid, clientInfo: this.clientInfo });
+            ppid: this.ppid, clientInfo: this.clientInfo, onConfirmed: confirm });
         outcome = delivered.ok ? { outcome: 'delivered', ...(delivered.reply ? { message: delivered.reply } : {}) }
           : { outcome: 'failed', code: delivered.code ?? 'wake_failed', message: delivered.message ?? 'The wake failed.' };
+        if (delivered.reply === 'handed') outcome.confirmation = confirmation;
         this.log(`wake ${wake.kind} ${outcome.outcome}${delivered.ok ? '' : ` (${outcome.code})`}`);
       }
+      const confirmation = outcome.confirmation;
+      delete outcome.confirmation;
       this.onOutcome(wake, outcome);
       // Reported to the daemon that handed it out, and only while that connection is still the current, verified one:
       // after a shutdown something else may hold the port by now (the daemon then fails the wake as no_report).
       if (client && sessionId && this.client === client) {
         await client.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/wakes/${encodeURIComponent(wake.wakeId)}`,
           outcome, { timeoutMs: 5_000 }).catch(() => null);
+        if (confirmation && await confirmation === 'turn' && this.client === client) {
+          await client.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/wakes/${encodeURIComponent(wake.wakeId)}`,
+            { outcome: 'delivered', message: 'turn' }, { timeoutMs: 5_000 }).catch(() => null);
+        }
       }
     })().catch(error => this.log(`wake failed: ${error?.message ?? error}`));
     this.deliveries.add(task);

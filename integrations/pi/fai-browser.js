@@ -1,3 +1,4 @@
+import { INSTRUCTIONS, PI_INSTRUCTIONS } from '../../src/mcp-instructions.js';
 // The FAI Browser extension for pi (@earendil-works/pi-coding-agent 1.2.0+). It runs inside pi's own process, loaded by
 // the small loader `fai-browser install --host pi` writes (.pi/extensions/fai-browser.js or
 // ~/.pi/agent/extensions/fai-browser.js), which passes the MCP server's command. Per pi session it:
@@ -8,12 +9,13 @@
 //   wake (src/pi-wake.js) into pi.sendUserMessage: a new turn when idle, a follow-up when busy. pi's sendUserMessage is
 //   fire and forget (a compaction in progress, no model or no API key fail later, out of sight), so the socket answers
 //   ok only once pi shows it took the message: its input event (queued as a follow-up) or before_agent_start (a turn
-//   starts with it), within CONFIRM_MS; otherwise an error, and FAI shows the user the copy line;
+//   starts with it). Input without a confirmed turn within CONFIRM_MS is handed over, not failed; a later turn
+//   upgrades the acknowledgement. No input is an error with the copy line;
 // - copies the server's instructions into the system prompt (pi does not show MCP server instructions to the model).
 //
 // Fail closed: an old pi, a listen failure, an unsafe value or an mcp.json fai-browser entry means no wake (FAI then shows
 // the user the copy line). It never writes to stdout (that would corrupt pi's TUI and RPC output) and never logs or
-// shows the token, page text or URLs. Node builtins and src/pi-wake.js only.
+// shows the token, page text or URLs. Node builtins, the shared wake protocol and shared instruction constants only.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -154,7 +156,7 @@ function mcpJsonDefinesServer(path) {
   try {
     const text = readFileSync(path, 'utf8').replace(/^﻿/, '');
     const servers = JSON.parse(text)?.mcpServers;
-    return Boolean(servers && typeof servers === 'object' && Object.hasOwn(servers, PI_SERVER_NAME));
+    return Boolean(servers && typeof servers === 'object' && Object.keys(servers).some(name => name.replaceAll('-', '_') === PI_SERVER_NAME.replaceAll('-', '_')));
   } catch {
     return false;
   }
@@ -227,6 +229,9 @@ export default async function activate(pi, options = {}, deps = {}) {
     let submitted = false;
     socket.setEncoding('utf8');
     socket.on('error', () => {});
+    socket.on('close', () => {
+      for (const entry of [...pending]) if (entry.socket === socket) entry.settle(null);
+    });
     socket.setTimeout(SOCKET_IDLE_MS, () => {
       if (!done) socket.destroy();
     });
@@ -245,7 +250,7 @@ export default async function activate(pi, options = {}, deps = {}) {
       // Waiting for pi now, not for the client: the idle timeout no longer applies.
       socket.setTimeout(0);
       let timer = null;
-      const entry = { text, record, inputSeen: false, settle: null };
+      const entry = { text, record, socket, inputSeen: false, settle: null };
       entry.settle = delivery => {
         clearTimeout(timer);
         const index = pending.indexOf(entry);
@@ -255,7 +260,11 @@ export default async function activate(pi, options = {}, deps = {}) {
         else fail('not_started');
       };
       pending.push(entry);
-      timer = setTimeout(() => entry.settle(null), CONFIRM_MS);
+      timer = setTimeout(() => {
+        if (!entry.inputSeen) return entry.settle(null);
+        // Input cannot be withdrawn. Keep listening for a confirmed turn, but never invite a duplicate paste as a failure.
+        socket.write(`${JSON.stringify({ type: 'ok', delivery: 'handed' })}\n`);
+      }, CONFIRM_MS);
       timer.unref?.();
       try {
         // Always followUp, never a steer: a wake never cuts into a run already going. pi ignores it when idle (a new
@@ -454,8 +463,9 @@ export default async function activate(pi, options = {}, deps = {}) {
     const tool = tools.find(item => typeof item?.name === 'string' && item.name.startsWith(PI_TOOL_PREFIX)
       && typeof item.namespace?.instructions === 'string' && item.namespace.instructions);
     const sections = event?.systemPromptOptions?.sections;
-    if (!tool || !sections || typeof sections !== 'object') return undefined;
-    let text = tool.namespace.instructions.slice(0, MAX_INSTRUCTIONS);
+    if (!sections || typeof sections !== 'object') return undefined;
+    if (!tool && registeredSession === undefined) return undefined;
+    let text = tool ? tool.namespace.instructions.slice(0, MAX_INSTRUCTIONS) : `${INSTRUCTIONS}\n${PI_INSTRUCTIONS}`;
     if (!text.includes(PI_TOOL_PREFIX)) text = `${text}\n${MAPPING}`;
     if (sections[SECTION] !== text) sections[SECTION] = text;
     return undefined;

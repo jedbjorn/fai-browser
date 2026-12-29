@@ -342,56 +342,54 @@ export function deliverClaudeSocket({ path, token, text, timeoutMs = SOCKET_TIME
 }
 
 /**
- * One wake to the FAI pi extension's socket (src/pi-wake.js): resolves {ok: true, reply: 'turn'|'followUp'} only on
+ * One wake to the FAI pi extension's socket: resolves {ok: true, reply: 'turn'|'followUp'|'handed'} on
  * pi's {"type":"ok"} line, else {ok: false, code, message}: `bad_text` (checked before connecting), `no_socket`,
  * `connect_failed`, `refused` (an error line: unauthorized, busy_limit, bad_text, closed, failed), `no_ack` (closed
  * without ok), `timeout`. The token is never echoed in a result.
  */
-export function deliverPiSocket({ path, token, text, timeoutMs = SOCKET_TIMEOUT_MS }) {
+export function deliverPiSocket({ path, token, text, timeoutMs = SOCKET_TIMEOUT_MS, onConfirmed = () => {} }) {
   if (!checkWakeText(text)) return Promise.resolve({ ok: false, code: 'bad_text', message: 'Not a FAI wake text.' });
   if (!path || !token) return Promise.resolve({ ok: false, code: 'no_socket', message: 'This session has no wake socket.' });
   return new Promise(resolveDelivery => {
-    let settled = false;
+    let handed = false;
+    let done = false;
     let answer = '';
     const socket = connect({ path });
-    const scrub = value => String(value).split(token).join('[token]').replace(/\s+/g, ' ').trim().slice(0, 200);
     const finish = outcome => {
-      if (settled) return;
-      settled = true;
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       socket.destroy();
-      resolveDelivery(outcome);
+      if (handed) onConfirmed(outcome.ok && outcome.reply === 'turn' ? 'turn' : null);
+      else resolveDelivery(outcome);
     };
-    const judge = () => {
-      const line = answer.split('\n').find(item => item.trim());
-      let parsed = null;
-      try {
-        parsed = line ? JSON.parse(line) : null;
-      } catch {
-        // Not pi's answer.
-      }
-      if (parsed?.type === 'ok') {
-        return finish({ ok: true, reply: parsed.delivery === 'followUp' ? 'followUp' : 'turn' });
-      }
-      if (parsed?.type === 'error' || (line && !parsed)) {
-        return finish({ ok: false, code: 'refused', message: scrub(parsed?.code ?? parsed?.message ?? line) });
-      }
-      return finish({ ok: false, code: 'no_ack', message: 'The pi session closed the socket without taking the wake.' });
-    };
-    const timer = setTimeout(() => finish({ ok: false, code: 'timeout',
-      message: `The pi session did not answer within ${timeoutMs} ms.` }), timeoutMs);
+    let timer = setTimeout(() => finish({ ok: false, code: 'timeout', message: 'The pi session did not answer.' }), timeoutMs);
     timer.unref?.();
     socket.setEncoding('utf8');
     socket.on('data', chunk => {
-      answer = (answer + chunk).slice(0, 8192);
-      if (answer.includes('\n')) judge();
+      answer += chunk;
+      if (answer.length > 8192) return finish({ ok: false, code: 'no_ack' });
+      let index;
+      while ((index = answer.indexOf('\n')) >= 0) {
+        const line = answer.slice(0, index);
+        answer = answer.slice(index + 1);
+        let parsed;
+        try { parsed = JSON.parse(line); } catch { return finish({ ok: false, code: 'no_ack' }); }
+        if (parsed.type === 'ok' && parsed.delivery === 'handed') {
+          if (handed) continue;
+          handed = true;
+          clearTimeout(timer);
+          resolveDelivery({ ok: true, reply: 'handed' });
+          // Bound the confirmation listener; expiry never reverses the handover report.
+          timer = setTimeout(() => finish({ ok: true, reply: 'handed' }), 120_000);
+          timer.unref?.();
+        } else if (parsed.type === 'ok') finish({ ok: true, reply: parsed.delivery === 'followUp' ? 'followUp' : 'turn' });
+        else finish({ ok: false, code: 'refused', message: String(parsed.code ?? 'refused').split(token).join('[token]').replace(/\s+/g, ' ').trim().slice(0, 200) });
+      }
     });
-    socket.on('error', error => {
-      if (answer) return judge();
-      const code = ['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'].includes(error?.code) ? 'no_socket' : 'connect_failed';
-      finish({ ok: false, code, message: `Could not reach the pi session's wake socket (${error?.code ?? 'error'}).` });
-    });
-    socket.on('close', () => judge());
+    socket.on('error', error => finish({ ok: false, code: ['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'].includes(error.code)
+      ? 'no_socket' : 'connect_failed' }));
+    socket.on('close', () => finish({ ok: false, code: 'no_ack' }));
     socket.on('connect', () => socket.write(encodeWake(token, text)));
   });
 }
@@ -678,7 +676,7 @@ export function wakeReason(options) {
 
 /** Deliver one wake through `capability`; resolves {ok} or {ok: false, code, message}, never throws. */
 export async function deliverWake({ capability, text, env = process.env, threadId = null, opencodeSession = null,
-  ppid = process.ppid, clientInfo = null, platform = process.platform, exec = execFileSync }) {
+  ppid = process.ppid, clientInfo = null, platform = process.platform, exec = execFileSync, onConfirmed }) {
   try {
     if (env.FAI_WAKE === '0') return { ok: false, code: 'disabled', message: 'Waking is off (FAI_WAKE=0).' };
     if (capability === 'claude-socket') {
@@ -690,7 +688,7 @@ export async function deliverWake({ capability, text, env = process.env, threadI
     if (capability === 'pi-socket') {
       const socket = piSocket(env, { ppid, platform });
       if (!socket) return { ok: false, code: 'no_socket', message: 'This session has no wake socket.' };
-      return await deliverPiSocket({ ...socket, text });
+      return await deliverPiSocket({ ...socket, text, onConfirmed });
     }
     if (capability === 'opencode-plugin') {
       const channel = opencodeChannel(env, { ppid });

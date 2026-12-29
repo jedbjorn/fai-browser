@@ -45,7 +45,7 @@ test('archive install copies task guides when the skill tasks symlink was extrac
   const source = resolve(import.meta.dirname, '..');
   const archive = join(root, 'archive');
   await mkdir(join(archive, 'src'), { recursive: true });
-  for (const file of ['package.json', 'src/install.js', 'src/paths.js', 'src/opencode-plugin.js', 'src/pi-wake.js']) {
+  for (const file of ['package.json', 'src/install.js', 'src/paths.js', 'src/opencode-plugin.js', 'src/pi-wake.js', 'src/wake-templates.js']) {
     await copyFile(join(source, file), join(archive, file));
   }
   await cp(SKILL_SOURCE, join(archive, 'skills', 'fai-browser'), {

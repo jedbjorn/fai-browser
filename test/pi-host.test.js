@@ -62,7 +62,7 @@ test('pi: the extension registers FAI, the model sees the instructions, an invit
     XDG_RUNTIME_DIR: dirs.run, FAI_HOME: dirs.fai, FAI_DAEMON_PORT: String(daemon.port), FAI_MCP_APPROVAL_WAIT_MS: '1500',
     FAUX_LOG: fauxLog, FAUX_RELEASE: join(root, 'release') };
   const args = [PI_CLI, '--mode', 'rpc', '--offline', '--no-session',
-    ...(!INSTALL_E2E ? ['-e', loader] : []), '-e', FAUX, '--provider', 'faux', '--model', 'faux-1'];
+    '-e', FAUX, ...(!INSTALL_E2E ? ['-e', loader] : []), '--provider', 'faux', '--model', 'faux-1'];
   if (INSTALL_E2E) {
     const installed = spawnSync(process.execPath, [CLI, 'install', '--host', 'pi', '--scope', 'user'],
       { cwd: dirs.project, env, encoding: 'utf8' });
@@ -107,6 +107,8 @@ test('pi: the extension registers FAI, the model sees the instructions, an invit
   const settled = () => events.filter(event => event.type === 'agent_settled').length;
   const fail = what => `${what}; pi stderr: ${stderr}; notes: ${JSON.stringify(events.filter(e => /notify|ui/.test(e.type ?? e.method ?? '')))}`;
 
+  send({ id: 'p1', type: 'prompt', message: 'CALLSTATUS please' });
+
   // 1. The extension registered the server with its wake socket: the registry shows pi and pi-socket.
   const first = await until(async () => (await sessions()).find(item => item.host === 'pi' && item.wake === 'pi-socket'),
     fail('the pi session in the registry'));
@@ -117,7 +119,6 @@ test('pi: the extension registers FAI, the model sees the instructions, an invit
   assert.ok(existsSync(join(dirs.run, sockets[0], `${pi.pid}.sock`)), 'named after pi\'s pid');
 
   // 2. A prompt: the FAI tools are declared directly, the instructions section is in the system prompt, a call works.
-  send({ id: 'p1', type: 'prompt', message: 'CALLSTATUS please' });
   await until(() => settled() >= 1, fail('the first turn'));
   const calls = modelCalls();
   assert.ok(calls[0].tools.includes('mcp__fai_browser__fai_browser_open'), JSON.stringify(calls[0].tools));
@@ -129,14 +130,23 @@ test('pi: the extension registers FAI, the model sees the instructions, an invit
   // 3. An invite while pi is idle: the wake starts a new turn with FAI's text, and pi acknowledged it.
   const before = settled();
   const reply = await hub.emit({ type: 'invite', tabId: 7, origin: ORIGIN, title: 'Home', level: 'reversible',
-    sessionId: first.sessionId, text: 'Summarise this page' });
+    sessionId: first.sessionId, text: 'Slow wake: Summarise this page' });
   assert.ok(reply.invite?.inviteId, JSON.stringify(reply));
+  const handed = await until(() => {
+    const wake = hub.published.at(-1)?.find(item => item.requestId === reply.requestId)?.invite?.wake;
+    return wake?.state === 'delivered' && wake.detail === 'handed' ? wake : null;
+  }, 'unconfirmed handover during slow before_agent_start');
+  assert.equal(handed.state, 'delivered');
+  t.diagnostic('slow idle wake: delivered/handed before confirmed turn');
   const woken = await until(() => modelCalls().find(entry => entry.lastUser.startsWith('[FAI Browser] The user invited you')),
     fail('the wake turn'));
   assert.match(woken.lastUser, new RegExp(`mcp__fai_browser__fai_browser_open with \\{"inviteId": "${reply.invite.inviteId}"\\}`));
-  assert.match(woken.lastUser, /"Summarise this page"/);
+  assert.match(woken.lastUser, /Summarise this page/);
   await until(() => settled() > before, fail('the wake turn to settle'));
-  const view = await until(() => hub.published.at(-1)?.find(item => item.requestId === reply.requestId)?.invite?.wake,
+  const view = await until(() => {
+    const wake = hub.published.at(-1)?.find(item => item.requestId === reply.requestId)?.invite?.wake;
+    return wake?.detail === 'turn' ? wake : null;
+  },
     'the invite view');
   assert.equal(view.state, 'delivered');
   assert.equal(view.detail, 'turn');

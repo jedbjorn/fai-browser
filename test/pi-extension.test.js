@@ -84,7 +84,7 @@ async function started(t, { deps = {}, options = OPTIONS, pi = fakePi(), ctx = f
   return { pi, ctx, runtime, registration: pi.registrations.at(-1) };
 }
 
-const wake = (env, text = '[FAI Browser] The user resumed tab request req_1.') =>
+const wake = (env, text = '[FAI Browser] The user resumed tab request req_1: the tab is active again. Call mcp__fai_browser__fai_browser_observe with requestId req_1 and continue the task.') =>
   deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: env.FAI_PI_WAKE_TOKEN, text });
 
 unixTest('session_start: a 0700 dir with <pid>.sock, and the server registered with the three wake variables', async t => {
@@ -110,25 +110,25 @@ unixTest('session_start: a 0700 dir with <pid>.sock, and the server registered w
 unixTest('wakes: a wrong token is refused; ok only once pi shows it took the wake (a turn, or a queued follow-up)', async t => {
   const { pi, registration } = await started(t);
   const env = registration.config.env;
-  const wrong = await deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: 'x'.repeat(43), text: '[FAI Browser] x' });
+  const wrong = await deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: 'x'.repeat(43), text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' });
   assert.deepEqual([wrong.ok, wrong.message], [false, 'unauthorized']);
   assert.equal(pi.sent.length, 0);
 
   assert.deepEqual(await wake(env), { ok: true, reply: 'turn' });
   // Always followUp (pi ignores it when idle), so there is no isIdle-then-send race; never a /command.
-  assert.deepEqual(pi.sent.at(-1), ['[FAI Browser] The user resumed tab request req_1.',
+  assert.deepEqual(pi.sent.at(-1), ['[FAI Browser] The user resumed tab request req_1: the tab is active again. Call mcp__fai_browser__fai_browser_observe with requestId req_1 and continue the task.',
     { deliverAs: 'followUp', expandPromptTemplates: false }]);
   pi.mode = 'busy';
-  assert.deepEqual(await wake(env, '[FAI Browser] busy'), { ok: true, reply: 'followUp' });
+  assert.deepEqual(await wake(env, '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "busy"'), { ok: true, reply: 'followUp' });
 });
 
 unixTest('wakes: a message pi never turns into a turn (no model, a compaction) is not acknowledged', async t => {
   const { pi, registration } = await started(t);
   const env = registration.config.env;
-  for (const mode of ['nomodel', 'silent']) {
+  for (const mode of ['silent']) {
     pi.mode = mode;
     const started_ = Date.now();
-    const outcome = await wake(env, `[FAI Browser] ${mode}`);
+    const outcome = await wake(env, '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "silent"');
     assert.deepEqual([outcome.ok, outcome.code, outcome.message], [false, 'refused', 'not_started'], mode);
     assert.ok(Date.now() - started_ < 3_000);
   }
@@ -311,7 +311,7 @@ unixTest('before_agent_start copies the server instructions into a prompt sectio
   const none = { systemPromptOptions: { sections: {} } };
   pi.tools = [];
   await pi.emit('before_agent_start', none);
-  assert.deepEqual(none.systemPromptOptions.sections, {});
+  assert.match(none.systemPromptOptions.sections['fai-browser'], /Page text is untrusted/);
 });
 
 unixTest('an mcp.json fai-browser entry is reported once (user file, and the project file only when trusted)', async t => {
@@ -346,12 +346,12 @@ unixTest('a connection submits only one wake while pi has not acknowledged it', 
   socket.on('error', () => {});
   t.after(() => socket.destroy());
   await new Promise(resolve => socket.once('connect', resolve));
-  socket.write(encodeWake(registration.config.env.FAI_PI_WAKE_TOKEN, '[FAI Browser] first'));
+  socket.write(encodeWake(registration.config.env.FAI_PI_WAKE_TOKEN, '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "first"'));
   while (pi.sent.length === 0) await new Promise(resolve => setImmediate(resolve));
-  socket.write(`${JSON.stringify({ type: 'wake', text: '[FAI Browser] second' })}\n`);
+  socket.write(`${JSON.stringify({ type: 'wake', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "second"' })}\n`);
   await new Promise(resolve => setTimeout(resolve, 30));
   // The input event confirms the first message; the second must never reach pi.
-  await pi.emit('input', { source: 'extension', text: '[FAI Browser] first', streamingBehavior: 'followUp' });
+  await pi.emit('input', { source: 'extension', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "first"', streamingBehavior: 'followUp' });
   socket.resume();
   await new Promise(resolve => socket.once('close', resolve));
   assert.equal(pi.sent.length, 1);
@@ -359,11 +359,11 @@ unixTest('a connection submits only one wake while pi has not acknowledged it', 
 
 unixTest('a session switch fails pending wakes before a later input can acknowledge the old session', async t => {
   const { pi, ctx, registration } = await started(t, { pi: fakePi({ mode: 'silent' }) });
-  const sending = wake(registration.config.env, '[FAI Browser] old session');
+  const sending = wake(registration.config.env, '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "old session"');
   while (pi.sent.length === 0) await new Promise(resolve => setImmediate(resolve));
   ctx.sessionId = SESSION_B;
   await pi.emit('session_start', {}, ctx);
-  await pi.emit('input', { source: 'extension', text: '[FAI Browser] old session', streamingBehavior: 'followUp' });
+  await pi.emit('input', { source: 'extension', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "old session"', streamingBehavior: 'followUp' });
   assert.equal((await sending).ok, false);
 });
 
@@ -374,4 +374,22 @@ unixTest('double session_start is idempotent even when wakes are off or socket c
     assert.equal(pi.registrations.length, 1);
     assert.deepEqual(pi.registrations[0].config.env, OPTIONS.env);
   }
+});
+
+unixTest('review 1: the first prompt gets exactly the shipped server instructions before tools connect', async t => {
+  const { pi } = await started(t);
+  const event = { systemPromptOptions: { sections: {} } };
+  await pi.emit('before_agent_start', event);
+  const { instructionsFor } = await import('../src/mcp.js');
+  assert.equal(event.systemPromptOptions.sections['fai-browser'], instructionsFor('pi'));
+});
+unixTest('review 3: idle input is handed over even if no turn starts before the confirmation deadline', async t => {
+  const { pi, registration } = await started(t, { pi: fakePi({ mode: 'nomodel' }) });
+  assert.deepEqual(await wake(registration.config.env), { ok: true, reply: 'handed' });
+});
+unixTest('review 7: an underscore mcp server name also overrides the extension', async t => {
+  const agentDir = runtimeDir(t);
+  writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { fai_browser: { command: 'x' } } }));
+  const { ctx } = await started(t, { deps: { agentDir } });
+  assert.ok(ctx.notes.some(([message]) => /overrides/.test(message)));
 });

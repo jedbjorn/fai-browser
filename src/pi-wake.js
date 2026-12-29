@@ -1,8 +1,9 @@
+import { wakeTextOk } from './wake-templates.js';
 // The pi wake protocol, shared by both ends: the MCP server (src/wake.js deliverPiSocket) and the FAI extension that
 // runs inside pi's own process (integrations/pi/fai-browser.js). Node builtins only, so pi can load it with no deps.
 //
 // One wake per connection, two JSON lines from FAI: {"type":"auth","v":1,"token":…} then {"type":"wake","text":…}.
-// pi answers one line, {"type":"ok","delivery":"turn"|"followUp"} or {"type":"error","code":…}, and closes.
+// pi answers turn/followUp or an error and closes. An interim ok/handed keeps the connection for a later ok/turn.
 
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,12 +31,19 @@ export function encodeWake(token, text) {
 
 /**
  * A wake text the extension passes on: FAI's prefix, at most MAX_WAKE_TEXT characters, no NUL and no control character
- * except a newline (the invite template has one before the user's words). So even a token holder cannot use the socket
- * to inject arbitrary input into pi.
+ * except a newline (the invite template has one before the user's words). The exact template grammar limits control text; quoted user words remain arbitrary input.
  */
 export function checkWakeText(text) {
   if (typeof text !== 'string' || !text.startsWith(WAKE_PREFIX) || text.length > MAX_WAKE_TEXT) return false;
-  return !CONTROL.test(text);
+  if (CONTROL.test(text)) return false;
+  if (text.startsWith("[FAI Browser] The user sent you a message from the FAI chat panel ")) return wakeTextOk(text);
+  const boundary = text.indexOf('\n');
+  const head = boundary < 0 ? text : text.slice(0, boundary);
+  const tail = boundary < 0 ? '' : text.slice(boundary);
+  // Only trusted template words are translated, never the quoted user message.
+  const bare = head.replaceAll(PI_TOOL_PREFIX, '');
+  if (bare.replace(/\bfai_browser_(?:open|act|observe)\b/g, piToolName) !== head) return false;
+  return wakeTextOk(bare + tail);
 }
 
 // Control characters other than a newline, and the line and paragraph separators (U+2028, U+2029).

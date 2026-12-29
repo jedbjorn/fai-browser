@@ -46,7 +46,7 @@ exercised in CI yet: the CI runners already have both.
 - creates a pairing secret in your settings directory, mode 0600. You never see or copy it.
 - installs the **native messaging host** for every browser it finds, so the extension can pair by itself.
 - starts the local service (the "daemon") on `127.0.0.1:4318`.
-- asks whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode), or a detected Windows desktop app. [Windows setup and manual steps](install.md#windows) cover Claude's Code tab, ChatGPT's Codex CLI requirement, and OpenCode's existing JSONC config.
+- asks whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode, pi), or a detected Windows desktop app. [Windows setup and manual steps](install.md#windows) cover Claude's Code tab, ChatGPT's Codex CLI requirement, and OpenCode's existing JSONC config.
 - ends with **Set up the FAI Browser profile for Firefox? [Y/n]** when Firefox is installed (otherwise it prints
   `node src/cli.js launch`, which can download Firefox from Mozilla). Say yes and skip step 2.
 
@@ -104,7 +104,7 @@ What happens:
 4. It answers, or acts (`fai_browser_act`) and gets the next page.
 
 Pause or stop at any time from the top of the popup; the tab sits in the window's one `FAI` tab group while the agent has it. After you
-approve or resume, a Claude Code, Codex or OpenCode session that FAI can wake continues by itself (see
+approve or resume, a Claude Code, Codex, OpenCode or pi session that FAI can wake continues by itself (see
 [troubleshooting](troubleshooting.md) for the versions); otherwise tell the agent to continue.
 
 You can also start from a page you already have open: the popup's **Invite an agent to this tab** hands that tab to a

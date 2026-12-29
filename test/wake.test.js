@@ -390,9 +390,9 @@ test('pi: wake texts name the tools the way pi shows them', () => {
 });
 
 test('pi protocol helpers: wake lines, text check, config values, path length', () => {
-  assert.deepEqual(encodeWake('tok', '[FAI Browser] hi').trim().split('\n').map(line => JSON.parse(line)),
-    [{ type: 'auth', v: 1, token: 'tok' }, { type: 'wake', text: '[FAI Browser] hi' }]);
-  assert.equal(checkWakeText('[FAI Browser] a\nb'), true);
+  assert.deepEqual(encodeWake('tok', '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "hi"').trim().split('\n').map(line => JSON.parse(line)),
+    [{ type: 'auth', v: 1, token: 'tok' }, { type: 'wake', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "hi"' }]);
+  assert.equal(checkWakeText('[FAI Browser] a\nb'), false);
   assert.equal(checkWakeText('hello'), false);
   assert.equal(checkWakeText('[FAI Browser] a\u0000'), false);
   assert.equal(checkWakeText('[FAI Browser] a\rb'), false);
@@ -409,26 +409,26 @@ test('pi protocol helpers: wake lines, text check, config values, path length', 
 
 test('pi socket: ok with its delivery; refused, no ack, timeout and no socket each fail with a code', { skip: WINDOWS }, async t => {
   const fake = await startFakePiSocket(t);
-  assert.deepEqual(await deliverPiSocket({ path: fake.path, token: fake.token, text: '[FAI Browser] one' }),
+  assert.deepEqual(await deliverPiSocket({ path: fake.path, token: fake.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "one"' }),
     { ok: true, reply: 'turn' });
-  assert.deepEqual(fake.received, [{ type: 'wake', text: '[FAI Browser] one' }]);
+  assert.deepEqual(fake.received, [{ type: 'wake', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "one"' }]);
   const busy = await startFakePiSocket(t, { delivery: 'followUp' });
-  assert.deepEqual(await deliverPiSocket({ path: busy.path, token: busy.token, text: '[FAI Browser] two' }),
+  assert.deepEqual(await deliverPiSocket({ path: busy.path, token: busy.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "two"' }),
     { ok: true, reply: 'followUp' });
 
-  const wrong = await deliverPiSocket({ path: fake.path, token: 'wrong', text: '[FAI Browser] x' });
+  const wrong = await deliverPiSocket({ path: fake.path, token: 'wrong', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' });
   assert.deepEqual([wrong.ok, wrong.code, wrong.message], [false, 'refused', 'unauthorized']);
   const limited = await startFakePiSocket(t, { mode: 'refuse' });
-  assert.deepEqual(await deliverPiSocket({ path: limited.path, token: limited.token, text: '[FAI Browser] x' }),
+  assert.deepEqual(await deliverPiSocket({ path: limited.path, token: limited.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' }),
     { ok: false, code: 'refused', message: 'busy_limit' });
   const noAck = await startFakePiSocket(t, { mode: 'no-ack' });
-  assert.equal((await deliverPiSocket({ path: noAck.path, token: noAck.token, text: '[FAI Browser] x' })).code, 'no_ack');
+  assert.equal((await deliverPiSocket({ path: noAck.path, token: noAck.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' })).code, 'no_ack');
   const silent = await startFakePiSocket(t, { mode: 'silent' });
   const started = Date.now();
-  const timedOut = await deliverPiSocket({ path: silent.path, token: silent.token, text: '[FAI Browser] x', timeoutMs: 300 });
+  const timedOut = await deliverPiSocket({ path: silent.path, token: silent.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"', timeoutMs: 300 });
   assert.equal(timedOut.code, 'timeout');
   assert.ok(Date.now() - started < 3000);
-  const missing = await deliverPiSocket({ path: join(fake.dir, 'nope.sock'), token: 't', text: '[FAI Browser] x' });
+  const missing = await deliverPiSocket({ path: join(fake.dir, 'nope.sock'), token: 't', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' });
   assert.equal(missing.code, 'no_socket');
 
   const before = fake.received.length;
@@ -439,7 +439,7 @@ test('pi socket: ok with its delivery; refused, no ack, timeout and no socket ea
 
 test('pi socket: the token never appears in a result', { skip: WINDOWS }, async t => {
   const echo = await startFakePiSocket(t, { mode: 'echo-token' });
-  const refused = await deliverPiSocket({ path: echo.path, token: echo.token, text: '[FAI Browser] x' });
+  const refused = await deliverPiSocket({ path: echo.path, token: echo.token, text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"' });
   assert.equal(refused.code, 'refused');
   assert.ok(!JSON.stringify(refused).includes(echo.token));
   assert.match(refused.message, /\[token\]/);
@@ -448,10 +448,10 @@ test('pi socket: the token never appears in a result', { skip: WINDOWS }, async 
 test('deliverWake routes pi-socket to the parent\'s socket only', { skip: WINDOWS }, async t => {
   const fake = await startFakePiSocket(t, { pid: 4242 });
   const env = { FAI_PI_WAKE_SOCKET: fake.path, FAI_PI_WAKE_TOKEN: fake.token };
-  assert.deepEqual(await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] one', env, ppid: 4242 }),
+  assert.deepEqual(await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "one"', env, ppid: 4242 }),
     { ok: true, reply: 'turn' });
-  assert.equal((await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] x', env, ppid: 5151 })).code, 'no_socket');
-  const off = await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] x', env: { ...env, FAI_WAKE: '0' }, ppid: 4242 });
+  assert.equal((await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"', env, ppid: 5151 })).code, 'no_socket');
+  const off = await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] The user sent you a message from the FAI chat panel (the user\'s own words): "x"', env: { ...env, FAI_WAKE: '0' }, ppid: 4242 });
   assert.equal(off.code, 'disabled');
   assert.equal(fake.received.length, 1);
 });
