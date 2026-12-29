@@ -432,7 +432,8 @@ function levelSelector(request) {
   const listeners = [];
   testing.addEventListener('change', () => chosenLevels.set(request.requestId, testing.checked ? 'testing' : 'read-only'));
   return { node: wrap, buttons: options.filter(option => option.level !== 'testing')
-    .map(option => ({ ...option, asked: option.level === (requested === 'read-only' ? 'read-only' : 'full') })), value: () => selected,
+    // A page the user offered (an invite) carries no level the agent asked for, so neither button is marked.
+    .map(option => ({ ...option, asked: !request.invite && option.level === (requested === 'read-only' ? 'read-only' : 'full') })), value: () => selected,
     pick: level => { selected = level === 'full' && testing.checked ? 'testing' : level; for (const listener of listeners) listener(); return selected; },
     onChange: listener => listeners.push(listener) };
 }

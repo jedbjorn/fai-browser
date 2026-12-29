@@ -74,8 +74,8 @@ function render() {
   siteList.hidden = sites.length <= 1;
   document.getElementById('site-help').hidden = siteList.hidden;
   document.querySelector('main').setAttribute('aria-describedby', `detail requested-level${siteList.hidden ? '' : ' sites site-help'}`);
-  document.getElementById('use-asked').hidden = !request || requested !== 'read-only';
-  document.getElementById('act-asked').hidden = !request || requested === 'read-only';
+  document.getElementById('use-asked').hidden = !request || !!request.invite || requested !== 'read-only';
+  document.getElementById('act-asked').hidden = !request || !!request.invite || requested === 'read-only';
   const options = request ? levelChoices(request, permissions).options : [];
   const canTest = options.some(option => option.level === 'testing');
   document.getElementById('testing-choice').hidden = !canTest;
