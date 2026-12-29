@@ -78,3 +78,13 @@ test('pending silent rendering asks for observation, never for a nonexistent sav
  const result=await runtime.act(action.id,{revision:page.observation.revision});
  assert.equal(result.code,'print_pending');assert.equal(result.needs.who,'host');assert.doesNotMatch(result.needs.message,/dialog/);
 });
+
+ test('late save evidence survives runtime observe and leanObserve',async()=>{
+ const {leanObserve}=await import('../src/result.js');const bridge=new FakeBridge();const observe=bridge.observe.bind(bridge);
+ const saved={kind:'download',name:'late.csv',path:'/isolated/late.csv',bytes:3,mime:'text/csv'};
+ const saves=[{id:'s-late',kind:'download',name:'late.csv',bytes:3,mime:'text/csv',at:'2026-01-01T00:00:00.000Z'}];
+ bridge.observe=async(...args)=>({...await observe(...args),saved:[saved],saves,downloads:[{kind:'download',state:'pending',name:'next.csv'}],save:{kind:'pdf',state:'pending',silent:true}});
+ const runtime=new BrowserRuntime({bridge});const response=await runtime.observe({mode:'full',capture:'none'});
+ assert.deepEqual(response.observation.saved,[saved]);assert.deepEqual(response.observation.saves,saves);
+ const lean=leanObserve({...response,page:response.observation});assert.deepEqual(lean.saved,[saved]);assert.equal(lean.downloads[0].state,'pending');assert.equal(lean.save.silent,true);
+ });

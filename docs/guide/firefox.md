@@ -92,10 +92,11 @@ Use cannot run this action; ask for Act. The action is absent in a browser witho
 
 In the FAI profile, **Print saves a PDF to Downloads/FAI Browser instead of opening the print dialog**. This applies
 to the page's Print button and to your own Print command. Pass `launch --no-silent-print` to keep the dialog; the
-setting persists and applies when that profile next starts. FAI supplies the spool path and Save-to-PDF printer
+setting persists and applies when that profile next starts. Pass `--silent-print` to enable it again. A new or
+recreated profile keeps the dialog until its paired browser id has been recorded and the profile is launched again. FAI supplies the spool path and Save-to-PDF printer
 together. Pages cannot choose the destination. If Downloads is unavailable, the fallback is `<FAI_HOME>/downloads`.
 Files printed by a page or the user appear as **Page saved** in the toolbar, without an agent receipt or path.
 
 To allow export receipts, click **Download receipts: Allow** in the toolbar popup's Advanced section. A refusal
-does not affect Act approval. FAI asks automatically only on an Act click that already has site access, and never
+does not affect Act approval. FAI asks automatically only on a toolbar Act click that already has site access, and never
 automatically asks again after refusal. Without this permission Firefox can still download; FAI cannot confirm it.

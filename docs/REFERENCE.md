@@ -371,21 +371,27 @@ save-dialog names are labelled as user-chosen and sizes are `null`. Download/exp
 Firefox downloads have no tab id: FAI matches the act window, exact link URL or referrer, and withholds paths when
 there are multiple candidates. Blob exports without a referrer use the blob origin only when a browser-tab census
 finds a single tab on that origin; otherwise they get no path. Interrupted/cancelled downloads are reported separately; `pending` downloads are
-checked on later observation, without repeating the action. FAI leaves unrelated browser downloads alone.
+checked on later observation, without repeating the action. Export/download clicks allow up to 2.5 seconds within
+the act budget for a delayed start; `waiting` means no download was seen yet. A later observe checks the next ten
+seconds for an attributable late start. Ordinary controls do not take this extra wait. FAI leaves unrelated browser downloads alone.
 
 `downloads` is optional. Act requests it only when site access was already held before that click; otherwise the
 click requests site access alone. Declining never denies Act, is remembered, and is never automatically asked again.
+The short-lived approval window does not request this permission; use the toolbar instead.
 The toolbar Advanced control **Download receipts: Allow / Allowed** can request it explicitly at any time. Without
-permission an apparent export reports that a download may have started and names that control. A file outside the
+permission an apparent export reports that a download may have started and names that control. Browser-named download files are never renamed; only FAI-created PDF names are shortened while keeping their extension. A file outside the
 service's expected Downloads folder gets metadata but no path; FAI never relocates an unrelated file.
 
 In the launcher-created FAI profile, Print saves a PDF rather than opening the print dialog. The service identifies
-that browser by the saved launcher browser id and silent-print setting. It serializes saves through
+that browser by the saved launcher browser id and silent-print setting. Silent preferences are written only after that profile id is known, on the next launch; an unknown or recreated
+profile keeps dialog printing. `--silent-print` enables the saved preference again after opt-out. It serializes saves through
 `<FAI_HOME>/print-spool/spool.pdf`, accepts stable complete PDFs with an EOF trailer, and writes unique sanitized files
 under the platform Downloads folder's **FAI Browser** directory (`<FAI_HOME>/downloads` is the fallback). A slow silent render returns `print_pending` (observe again), rather than claiming that a save dialog is open. Agent receipts
 include paths only for prints begun during their full act. An unsolicited complete spool is saved for the user,
 recorded with `by: "page"`, and produces `page_print_saved` on the next observe, with no agent receipt or path. Further
-unsolicited prints from that tab within ten seconds are discarded. The spool is FAI's own file.
+unsolicited prints from a known tab within ten seconds are discarded. Prints with no known tab are not rate-limited
+or assigned to the previous task. Lost reservations are replaced, marked jobs expire after 60 seconds, and an
+unchanging incomplete spool is removed after 60 seconds. Reconnection/disconnection drops job ownership. The spool is FAI's own file.
 
 `launch --no-silent-print` persists the dialog preference. On the next profile startup the launcher omits/removes the
 silent-print preferences, including persisted values in prefs.js. A running profile is not rewritten; the requested

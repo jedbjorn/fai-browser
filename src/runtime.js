@@ -3034,7 +3034,7 @@ export class BrowserRuntime {
             ...(observation.recordState ? { recordState: observation.recordState } : {}) } : {}),
           ...(observation.overlay ? { overlay: observation.overlay } : {}),
           // Logs only when asked for on a Test site, a dialog only on a Test site (the hook exists only there).
-          ...pageExtras({ tabs: observation.tabs, frames: observation.frames, ...(config.level === 'testing' ? { dialog: observation.dialog } : {}),
+          ...pageExtras({ saved: observation.saved, downloads: observation.downloads, save: observation.save, saves: observation.saves, tabs: observation.tabs, frames: observation.frames, ...(config.level === 'testing' ? { dialog: observation.dialog } : {}),
             ...(session.wantLogs ? { logs: observation.logs ?? [], logsDropped: observation.logsDropped } : {}) }) },
         actions: actions.map(action => ({ ...action })),
         offer: { cap: listing.cap, listed: listing.actions.map(action => action.id), dropped: listing.dropped },

@@ -1,14 +1,17 @@
 // Browser-originated downloads stay where Firefox put them. Only an attributed Act download may be finalized here.
-import { lstat, realpath, readFile, mkdir, link, unlink } from 'node:fs/promises';
+import { lstat, realpath, readFile, mkdir } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join, dirname, basename, isAbsolute, resolve } from 'node:path';
 
 export function saveName(value, mime = '') {
-  let name = String(value ?? '').trim().replace(/[\\/\p{Cc}<>:"|?*]/gu, '_').replace(/^\.+/, '').replace(/[. ]+$/, '').slice(0, 120);
+  let name = String(value ?? '').trim().replace(/[\\/\p{Cc}<>:"|?*]/gu, '_').replace(/^\.+/, '').replace(/[. ]+$/, '');
   if (!name || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = 'file';
-  while(Buffer.byteLength(name)>116) name=Array.from(name).slice(0,-1).join('');
-  if (mime.split(';')[0].trim().toLowerCase() === 'application/pdf') name = name.replace(/\.[^.]*$/, '').slice(0, 116) + '.pdf';
+  const pdf=mime.split(';')[0].trim().toLowerCase()==='application/pdf';
+  const suffix=pdf?'.pdf':(/\.[^.]{1,16}$/.exec(name)?.[0] ?? '');
+  let stem=suffix?name.replace(/\.[^.]*$/,''):name;
+  while(Buffer.byteLength(stem+suffix)>120)stem=Array.from(stem).slice(0,-1).join('');
+  name=stem+suffix;
   return name;
 }
 export async function downloadsFolder(env = process.env) {
@@ -25,7 +28,8 @@ export async function downloadsFolder(env = process.env) {
       const found = /^XDG_DOWNLOAD_DIR="([^"\n]+)"/m.exec(config)?.[1];
       if (found) target = found.replace(/^\$HOME(?=\/|$)/, home);
     }
-    if (isAbsolute(target) && await lstat(target).then(s => s.isDirectory() && !s.isSymbolicLink(), () => false)) return target;
+    const resolved=isAbsolute(target)?await realpath(target).catch(()=>null):null;
+    if(resolved && await lstat(resolved).then(s=>s.isDirectory(),()=>false))return resolved;
   }
   const fallback = join(env.FAI_HOME, 'downloads');
   await mkdir(fallback, { recursive: true });
@@ -44,14 +48,5 @@ export async function finalizeDownload(item, env) {
   const expected=parent===root || (parent===join(root,'FAI Browser') && !(await lstat(parent)).isSymbolicLink());
   if (!file?.isFile() || file.isSymbolicLink() || !expected
     || file.size !== item.bytes) return {};
-  let path = item.filename;
-  const name = saveName(basename(path), item.mime);
-  if (name !== basename(path)) {
-    for (let i = 0; ; i++) {
-      const candidate = join(parent, i ? saveName(`${i}-${name}`,item.mime) : name);
-      try { await link(path, candidate); await unlink(path); path = candidate; break; }
-      catch (error) { if (error.code !== 'EEXIST') throw error; }
-    }
-  }
-  return { path: resolve(path), name: basename(path), bytes: file.size };
+  return { path: resolve(item.filename), name: basename(item.filename), bytes: file.size };
 }

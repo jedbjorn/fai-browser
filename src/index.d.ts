@@ -349,7 +349,7 @@ export interface SaveRecord {
   at: string;
 }
 export interface SaveEvidence {
-  downloads?: Array<{kind: 'download'; name?: string; state: 'pending' | 'failed' | 'cancelled' | 'unseen' | 'ambiguous' | 'unmatched'}>;
+  downloads?: Array<{kind: 'download'; name?: string; state: 'waiting' | 'pending' | 'failed' | 'cancelled' | 'unseen' | 'ambiguous' | 'unmatched'}>;
   saved?: SavedFile[];
   save?: { kind: 'pdf'; silent?: true; state: 'saved' | 'pending' | 'cancelled' | 'failed' };
 }

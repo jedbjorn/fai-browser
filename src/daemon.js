@@ -447,13 +447,17 @@ const APPROVAL_REMEDIES = Object.freeze({
 export function createDaemon(options = {}) {
   const env = options.env ?? process.env;
   const paths = homePaths({ home: options.home, env });
-  const printSpool = new PrintSpool({...env, FAI_HOME:paths.home}, {authorize:async()=>{
-    const settings=await readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null);
-    return settings?.silentPrint===true;
-  },onSave:async({requestId,by,...item})=>{
-    const settings=await readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null);
-    if(settings?.browserId)hub?.publishSaves?.(settings.browserId,requestId,[{...item,...(by==='page'?{by}: {})}]);
-  }});
+  let printSettings=null, printConnected=false;
+  const refreshPrintSettings=async()=>{
+    printSettings=await readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null);
+    return printSettings;
+  };
+  const printSpool = new PrintSpool({...env,FAI_HOME:paths.home},{
+    authorize:async()=>printConnected && printSettings?.silentPrint===true,
+    onSave:async({requestId,by,...item})=>{
+      if(printSettings?.browserId)hub?.publishSaves?.(printSettings.browserId,requestId,[{...item,...(by==='page'?{by}: {})}]);
+    },
+  });
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
   const version = options.version ?? DAEMON_VERSION;
@@ -2270,9 +2274,11 @@ export function createDaemon(options = {}) {
   }
 
   function onHelloEvent(event) {
+    if(event.browserId===printSettings?.browserId)printSpool.job=null;
     // Replayed metadata contains no paths; an event page reconnecting after a user print can still show the save.
-    readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null).then(settings=>{
+    refreshPrintSettings().then(settings=>{
       if(settings?.browserId===event.browserId && settings?.silentPrint===true){
+        printConnected=true;printSpool.job=null;
         for(const {requestId,by,...item} of printSpool.records)hub?.publishSaves?.(event.browserId,requestId,[{...item,...(by==='page'?{by}: {})}]);
       }
     }).catch(()=>{});
@@ -2350,13 +2356,15 @@ export function createDaemon(options = {}) {
       switch (event?.type) {
         case 'file_print': {
           (async () => {
-            const settings = await readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null);
+            const settings = await refreshPrintSettings();
             if (!settings?.browserId || settings.browserId !== event.browserId || settings.silentPrint !== true) return replyTo(event,{silent:false});
+            printConnected=true;
             const record = findByLease(event.leaseId);
             if (event.op === 'begin') {
               if (!record || !sameBrowser(record,event.browserId) || !['full','testing'].includes(record.grant?.level)) return replyTo(event,{silent:true});
               return replyTo(event,{silent:true,token:await printSpool.open(record.requestId,event.tab)});
             }
+            if (event.op === 'cancel' && printSpool.job?.token===event.token) printSpool.job=null;
             if (event.op === 'mark') printSpool.mark(event.token);
             if (event.op === 'page') {printSpool.pageTab = event.tab;printSpool.pageRequestId=record?.requestId;}
             if (event.op === 'close' && printSpool.job?.token === event.token && !printSpool.job.marked) printSpool.job=null;
@@ -2388,6 +2396,7 @@ export function createDaemon(options = {}) {
         case 'update':
           return onUpdateEvent(event);
         case 'disconnected':
+          if(event.browserId===printSettings?.browserId){printConnected=false;printSpool.job=null;}
           onDisconnected(event);
           return changed();
         case 'connected':

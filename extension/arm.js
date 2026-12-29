@@ -1,4 +1,3 @@
-import { maybeDownloadReceipts } from './download-permission.js';
 // The waiting prompt for a page that opened by itself (arm.html?tab=<tabId>, opened by the worker's showPrompt next
 // to the page's window): Use or Act approves its bound task tab using native optional host access.
 // Listed test requests may explicitly enable testing with Act. Toolbar approval offers the same choices.
@@ -237,7 +236,6 @@ function approveChoice(level) {
   if (!asked.every(item => typeof heldBefore.get(item) === 'boolean')) return;
   // This click's own snapshot: its grant changes the browser's permissions (and so heldBefore) before it is reported.
   const before = new Map(asked.map(item => [item, heldBefore.get(item)]));
-  maybeDownloadReceipts(level, asked, asked.every(item => before.get(item) === true));
   approving = true;
   approve.disabled = true;
   useLabel.textContent = 'Approving…';

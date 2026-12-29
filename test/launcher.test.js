@@ -446,7 +446,7 @@ test('launch: system Firefox, secret, native host, signed add-on, profile, welco
   assert.equal(manifest.path, join(home, '.config', 'fai-browser', 'native-host'));
   // Profile and add-on.
   assert.ok((await readFile(join(paths.profile, 'user.js'), 'utf8')).startsWith(userJs()));
-  assert.match(await readFile(join(paths.profile, 'user.js'), 'utf8'), /print.always_print_silent/);
+  assert.doesNotMatch(await readFile(join(paths.profile, 'user.js'), 'utf8'), /print.always_print_silent/);
   assert.deepEqual(await readFile(profileAddonPath(paths.profile)), await readFile(xpi));
   assert.equal(result.plan.policies, false, 'no policies.json for a system Firefox');
   // The command.
@@ -672,6 +672,11 @@ test('launch attributes pairing to a new Firefox id and remembers it across laun
     return { browserId: null, anotherConnected: true };
   };
   assert.equal((await launch({ desktop: false }, again.deps)).paired, false);
+  assert.match(await readFile(join(paths.profile,'user.js'),'utf8'),/print.always_print_silent/);
+  await launch({desktop:false,wait:false,noSilentPrint:true},again.deps);
+  assert.doesNotMatch(await readFile(join(paths.profile,'user.js'),'utf8'),/print.always_print_silent/);
+  await launch({desktop:false,wait:false,silentPrint:true},again.deps);
+  assert.match(await readFile(join(paths.profile,'user.js'),'utf8'),/print.always_print_silent/);
   assert.match(again.lines.join('\n'), /Another browser is connected, but the FAI profile is not yet/);
   assert.doesNotMatch(again.lines.join('\n'), /^Paired:/m);
   assert.equal(JSON.parse(await readFile(paths.state, 'utf8')).browserId, 'fai-profile');
@@ -715,6 +720,7 @@ test('review: yes installs the menu without asking; recreating a profile clears 
   };
   assert.equal((await launch({ xpi, desktop: false }, run.deps)).paired, false);
   assert.equal(JSON.parse(await readFile(paths.state, 'utf8')).browserId, null);
+  assert.doesNotMatch(await readFile(join(paths.profile,'user.js'),'utf8'),/print.always_print_silent/);
   assert.match(run.lines.join('\n'), /connections are ambiguous/);
 });
 

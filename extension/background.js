@@ -4124,15 +4124,22 @@ async function savePagePDF(command, tab, options) {
 
 async function executeCommand(command) {
   if(command.args?.action?.type === 'save_page_pdf' && !['full','testing'].includes(minLevel(cleanLevel(command.args?.level) ?? 'read-only',grantedLevel())))throw new ExtensionError('save_requires_act','Ask the user for Act to save a file');
-  if(silentJob)throw new ExtensionError('print_pending','Another PDF save is active');
+  if(silentJob){
+    if(command.args?.action?.type==='save_page_pdf')throw new ExtensionError('print_pending','Another PDF save is active');
+    return executeCommandOnce(command);
+  }
   const full = ['full','testing'].includes(minLevel(cleanLevel(command.args?.level) ?? 'read-only', grantedLevel()));
   const tab = await assertTab();
   const info = full ? await send('file_print', {op:'begin',leaseId:session.leaseId,tab:tab.id}).catch(()=>({})) : {};
-  if (info.silent && !info.token) throw new ExtensionError('print_pending','Another PDF save is pending');
+  if (info.silent && !info.token && command.args?.action?.type === 'save_page_pdf') throw new ExtensionError('print_pending','Another PDF save is pending');
   if (info.token) silentJob = {token:info.token,tab:tab.id,printed:false};
   try {
     const run = () => executeCommandOnce(command);
     const result = await (globalThis.faiDownloads ? faiDownloads.run(command,run) : run());
+    if(silentJob && !silentJob.printed && command.args?.action?.type==='click' && /print/i.test(result.observation?.controls?.find(c=>c.id===command.args.action.target)?.label ?? '')) {
+      const until=Math.min(Date.now()+1500,command.deadline-700);
+      while(!silentJob.printed && Date.now()<until)await delay(50);
+    }
     if (silentJob?.printed) {
       await send('file_print',{op:'mark',token:info.token,leaseId:session.leaseId,tab:tab.id});
       let receipt;
@@ -4146,6 +4153,9 @@ async function executeCommand(command) {
       if (receipt.saves) mergeTaskSaves(session.requestId,receipt.saves);
     }
     return result;
+  } catch(error) {
+    if(info.token) await send('file_print',{op:'cancel',token:info.token,leaseId:session?.leaseId}).catch(()=>{});
+    throw error;
   } finally {
     silentJob=null;
     if(info.token) await send('file_print',{op:'close',token:info.token,leaseId:session?.leaseId,tab:tab.id}).catch(()=>{});
@@ -4191,13 +4201,12 @@ async function executeCommandOnce(command) {
     const observation=checkedObservation(await observePage(tab.id,'observe',[{terms,forbid,allow,sites,expectText}]),tab.id);
     if(observation.revision !== expectedRevision) throw new ExtensionError('stale','Stale observation');
     checkCommand(command);
-    silentJob.printed=true;
-    await send('file_print',{op:'mark',token:silentJob.token,leaseId:session.leaseId,tab:tab.id});
-    await chrome.windows.update(tab.windowId,{focused:true});
     await assertTab();
     checkCommand(command);
     if(cancelled.has(command.id))throw new ExtensionError('timeout','Command cancelled');
-    await (globalThis.browser?.tabs ?? chrome.tabs).print();
+    await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => window.print()});
+    silentJob.printed=true;
+    await send('file_print',{op:'mark',token:silentJob.token,leaseId:session.leaseId,tab:tab.id});
     return {observation,settle:{reason:'none',ms:0}};
   }
   if (action.type === 'save_page_pdf') return savePagePDF(command, tab, { terms, forbid, allow, sites, expectText });

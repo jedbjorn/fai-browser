@@ -14,6 +14,7 @@ export class PrintSpool {
     this.timer.unref();
   }
   async open(requestId, tab) {
+    if(this.job && (!this.job.marked || Date.now() >= this.job.expires)) this.job=null;
     if(this.opening || this.job) return null;
     this.opening=true;
     try {
@@ -21,7 +22,7 @@ export class PrintSpool {
     await this.tick();
     if(await lstat(this.path).then(()=>true,()=>false)) return null;
     const token = randomUUID();
-    this.job = { token, requestId, tab, marked:false, saved:null };
+    this.job = { token, requestId, tab, marked:false, saved:null, expires:Date.now()+60_000 };
     this.last = null;
     return token;
     } finally { this.opening=false; }
@@ -33,6 +34,7 @@ export class PrintSpool {
     return this.busy;
   }
   async scan() {
+    if(this.job && Date.now() >= this.job.expires) this.job=null;
     if(!(await this.authorize())) return;
     const stat = await lstat(this.path).catch(() => null);
     if (!stat?.isFile() || stat.isSymbolicLink()) { this.last = null; return; }
@@ -40,12 +42,17 @@ export class PrintSpool {
     if (this.last?.key !== key) { this.last = {key,at:Date.now()}; return; }
     if(Date.now()-this.last.at<this.stableMs)return;
     const bytes = await readFile(this.path);
-    if (bytes.subarray(0,5).toString() !== '%PDF-' || !/%%EOF\s*$/.test(bytes.subarray(-128).toString())) return;
+    if (bytes.subarray(0,5).toString() !== '%PDF-' || !/%%EOF\s*$/.test(bytes.subarray(-128).toString())) {
+      if(Date.now()-this.last.at>=60_000){await unlink(this.path);this.last=null;}
+      return;
+    }
     if (this.job && !this.job.marked) return;
     const job = this.job;
-    const tab = job?.tab ?? this.pageTab ?? 'unknown';
+    const tab = job?.tab ?? this.pageTab;
+    const pageRequestId=this.pageRequestId;
+    this.pageTab=undefined;this.pageRequestId=undefined;
     const by = job ? 'agent' : 'page';
-    if (!job && Date.now() - (this.pageTimes.get(tab) ?? 0) < 10_000) {
+    if (!job && tab !== undefined && Date.now() - (this.pageTimes.get(tab) ?? 0) < 10_000) {
       await unlink(this.path); this.last = null; return;
     }
     const folder = await faiDownloadFolder(this.env);
@@ -60,9 +67,9 @@ export class PrintSpool {
     await unlink(this.path); this.last=null;
     const receipt={kind:'pdf',name:target.split(/[\\/]/).pop(),path:target,bytes:bytes.length,mime:'application/pdf'};
     if(job) {job.saved=receipt; this.job=null;}
-    else this.pageTimes.set(tab,Date.now());
+    else if(tab !== undefined)this.pageTimes.set(tab,Date.now());
     this.records.unshift({id:`s-${randomUUID()}`,kind:'pdf',name:receipt.name,bytes:receipt.bytes,mime:receipt.mime,
-      at:new Date().toISOString(),by,requestId:job?.requestId ?? this.pageRequestId});
+      at:new Date().toISOString(),by,requestId:job?.requestId ?? pageRequestId});
     this.records=this.records.slice(0,20);
     if(job) this.completed={token:job.token,saved:receipt};
     await this.onSave(this.records[0]).catch(()=>{});

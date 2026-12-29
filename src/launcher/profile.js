@@ -118,7 +118,9 @@ export async function prepareProfile(profile, { spool = null, downloads = null }
     // user.js omissions alone do not clear values Firefox already persisted in prefs.js.
     const file = join(profile, 'prefs.js');
     const prior = await readFile(file, 'utf8').catch(()=>null);
-    if (prior !== null) await writeFile(file, prior.split('\n').filter(line => !/^user_pref\("(?:print\.always_print_silent|print_printer|print\.printer_Mozilla_Save_to_PDF\.print_to_(?:file|filename)|print\.print_(?:header|footer)(?:left|center|right))"/.test(line)).join('\n'));
+    const written=await readFile(join(profile,'user.js'),'utf8').catch(()=> '');
+    const owned=written.includes('print.printer_Mozilla_Save_to_PDF.print_to_filename') && prior?.split('\n').some(line=>/print_printer|print_to_filename/.test(line) && written.includes(line));
+    if (prior !== null && owned) await writeFile(file, prior.split('\n').filter(line => !(written.includes(line) && /^user_pref\("(?:print\.always_print_silent|print_printer|print\.printer_Mozilla_Save_to_PDF\.print_to_(?:file|filename)|print\.print_(?:header|footer)(?:left|center|right))"/.test(line))).join('\n'));
   }
   await writeFile(temporary, userJs(prefs), { mode: 0o600 });
   await rename(temporary, join(profile, 'user.js'));

@@ -4,14 +4,15 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 const source = await readFile(new URL('../extension/downloads.js',import.meta.url),'utf8');
 function fixture(items=[], allowed=true) {
+  let control={id:'1',label:'Export',href:'https://fixture.test/file'};
   const state={requestId:'r',leaseId:'l'}; const records=new Map(); let checks=0;
   const context=vm.createContext({Date,Promise,Infinity,setTimeout,URL,
     commandCapabilities:()=>[],sessionSites:()=>[],minLevel:a=>a,cleanLevel:a=>a,grantedLevel:()=> 'full',session:state,taskSaves:records,mergeTaskSaves:(id,items)=>{records.set(id,items);return items;},
     assertTab:async()=>({id:1,url:'https://fixture.test/page'}),
-    observePage:async()=>({controls:[{id:'1',label:'Export',href:'https://fixture.test/file'}]}),
-    delay:async()=>{},send:async()=>{checks++;return {path:'/isolated/file'};},
+    observePage:async()=>({controls:[control]}),
+    delay:async ms=>new Promise(done=>setTimeout(done,ms)),send:async()=>{checks++;return {path:'/isolated/file'};},
     chrome:{tabs:{query:async()=>[{id:1,url:'https://fixture.test/page'}]},permissions:{contains:async()=>allowed},downloads:{search:async q=>q.id?items.filter(i=>i.id===q.id):items},storage:{session:{set:async()=>{}}}}});
-  vm.runInContext(source,context);return {api:context.faiDownloads,records,get checks(){return checks;}};
+  vm.runInContext(source,context);return {setControl:value=>{control=value;},api:context.faiDownloads,records,get checks(){return checks;}};
 }
 const command=()=>({args:{level:'full',action:{type:'click',target:'1'}},deadline:Date.now()+100});
 const item=(id,extra={})=>({id,startTime:new Date(Date.now()+1).toISOString(),url:'https://fixture.test/file',filename:'/isolated/file',fileSize:3,mime:'text/plain',state:'complete',...extra});
@@ -44,11 +45,11 @@ test('lower-level actions get no receipt for browser-owned downloads',async()=>{
  assert.equal(result.saved,undefined);assert.equal(result.downloads,undefined);assert.equal(f.checks,0);assert.equal(f.records.size,0);
 });
 
-test('automatic receipt permission asks once only with existing host access; refusal persists before the prompt',async()=>{
+test('automatic receipt permission asks once only with existing host access; refusal is stored only after the prompt',async()=>{
  const permissionSource=await readFile(new URL('../extension/download-permission.js',import.meta.url),'utf8');
  const asked=[],store={};let heldOrigins=['https://fixture.test/*'];
  const ctx=vm.createContext({Promise,chrome:{permissions:{getAll:async()=>({origins:heldOrigins,permissions:[]}),
-   request:request=>{assert.equal(store.downloadReceiptsDeclined,true);asked.push(request);return Promise.resolve(false);}},
+   request:request=>{assert.notEqual(store.downloadReceiptsDeclined,true);asked.push(request);return Promise.resolve(false);}},
    storage:{local:{get:async()=>store,set:async values=>Object.assign(store,values)}}}});
  vm.runInContext(permissionSource.replaceAll('export ',''),ctx);await new Promise(done=>setTimeout(done,0));
  vm.runInContext("maybeDownloadReceipts('full',['https://missing.test/*'])",ctx);assert.equal(asked.length,0);
@@ -85,3 +86,23 @@ test('referrers omit SPA fragments and another extension cannot supply an act re
  assert.equal(api.matches({...base,byExtensionId:'another-extension'},w),false);
  assert.equal(api.matches({...base,referrer:'https://other.test/page'},w),false);
 });
+
+ test('ordinary Save clicks and export-labelled fills do not imply downloads',async()=>{
+ for(const [type,label] of [['click','Save changes'],['fill','Export name']]){
+ const f=fixture([],false);
+ f.setControl({id:'1',label});const action=command();action.args.action.type=type;
+ const result=await f.api.run(action,async()=>({}));assert.equal(result.downloads,undefined);
+ }
+ });
+ test('an export waits for a delayed start, and observes one after the initial budget',async()=>{
+ const items=[];const f=fixture(items);const action=command();action.deadline=Date.now()+1400;
+ let timer;const result=await f.api.run(action,async()=>{timer=setTimeout(()=>items.push(item(11,{startTime:new Date().toISOString()})),100);return {};});clearTimeout(timer);
+ assert.equal(result.saved?.length,1);
+ const later=[];const g=fixture(later);const noTime=command();const waiting=await g.api.run(noTime,async()=>({}));
+ assert.equal(waiting.downloads[0].state,'waiting');later.push(item(12,{startTime:new Date().toISOString()}));await g.api.refresh();
+ assert.equal(g.api.take('r')[0].kind,'download');
+ });
+
+ test('transient approval windows never open receipt prompts',async()=>{
+ const arm=await readFile(new URL('../extension/arm.js',import.meta.url),'utf8');assert.doesNotMatch(arm,/maybeDownloadReceipts/);
+ });

@@ -2,6 +2,7 @@
 // newest browser download. No listener cancels, removes or changes an unrelated browser download.
 (() => {
   const pending = new Map();
+  const lateWindows=new Map();
   const finished = new Map();
   const completedStates=new Map();
   // Viewer navigation may pause a lease before its receipt is delivered. Only those page-boundary notices wait
@@ -23,10 +24,7 @@
   }
 
   function nameOf(item) {
-    let name = String(item.filename ?? 'download').split(/[\\/]/).pop().trim()
-      .replace(/[\p{Cc}<>:"|?*]/gu, '_').replace(/^\.+/,'').slice(0,116);
-    if (!name || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name='file';
-    if(item.mime?.split(';')[0] === 'application/pdf') name=name.replace(/\.[^.]*$/,'')+'.pdf';
+    const name=String(item.filename ?? 'download').split(/[\\/]/).pop();
     return name;
   }
   async function complete(item, window, ambiguous) {
@@ -48,6 +46,21 @@
   }
   async function refresh() {
     if(!chrome.downloads)return;
+    for(const [requestId,window] of lateWindows){
+      const items=(await chrome.downloads.search({startedAfter:new Date(window.start-1).toISOString()})).filter(item=>matches(item,window));
+      if(items.length){
+        lateWindows.delete(requestId);
+        const ambiguous=items.length>1 || !window.uniqueOrigin;
+        for(const item of items){
+          if(item.state==='in_progress')pending.set(item.id,{window,ambiguous});
+          else {
+            const receipt=await complete(item,window,ambiguous);
+            const store=receipt.state?completedStates:finished;
+            store.set(requestId,[...(store.get(requestId) ?? []),receipt].slice(-20));
+          }
+        }
+      } else if(Date.now()>window.end)lateWindows.delete(requestId);
+    }
     for (const [id, entry] of pending) {
       const [item] = await chrome.downloads.search({ id });
       if (item && item.state !== 'in_progress') {
@@ -70,6 +83,8 @@
       const tab = await assertTab();
       const before = await observePage(tab.id, 'observe', [{terms:session.terms ?? [],forbid:session.forbid ?? [],allow:commandCapabilities(command),sites:sessionSites(),expectText:session.expectText ?? []}]);
       const control = before.controls?.find(c => c.id === command.args.action.target);
+      const exportClick=command.args.action.type==='click' && (control?.download || /\b(download|export)\b/i.test(control?.label ?? '') || /\.(?:csv|pdf|zip|xlsx?|eml)(?:[?#]|$)/i.test(control?.href ?? ''));
+      lateWindows.delete(session.requestId);
       const origin=new URL(tab.url).origin;
       const tabs=await chrome.tabs?.query?.({}) ?? [];
       const same=tabs.filter(t=>{try{return new URL(t.url).origin===origin;}catch{return false;}});
@@ -86,13 +101,21 @@
       });
       window.end = Date.now();
       if (!allowed || !chrome.downloads) {
-        if (/download|export|save|pdf/i.test(control?.label ?? '') || control?.download || /download|export|attachment|\.(?:csv|pdf|zip|xlsx?|eml)(?:[?#]|$)/i.test(control?.href ?? '')) outcome.downloads = [{ state: 'unseen' }];
+        if (exportClick) outcome.downloads = [{ state: 'unseen' }];
         if(failure){Object.assign(failure,outcome);throw failure;}
         return outcome;
       }
       await refresh();
       let items = (await chrome.downloads.search({ startedAfter: new Date(window.start - 1).toISOString() }))
         .filter(item => matches(item, window));
+      if(exportClick && !failure && !items.length){
+        const until=Math.min(command.deadline-700,Date.now()+2500);
+        while(!items.length && Date.now()<until){
+          await delay(Math.min(100,until-Date.now()));window.end=Date.now();
+          items=(await chrome.downloads.search({startedAfter:new Date(window.start-1).toISOString()})).filter(item=>matches(item,window));
+        }
+        if(!items.length){window.end=Date.now()+10_000;lateWindows.set(window.requestId,window);outcome.downloads=[{kind:'download',state:'waiting'}];return outcome;}
+      }
       if (!items.length) {
         const activity=await chrome.downloads.search({startedAfter:new Date(window.start-1).toISOString()});
         if(activity.some(item=>Date.parse(item.startTime)<=window.end))outcome.downloads=[{kind:'download',state:'unmatched'}];

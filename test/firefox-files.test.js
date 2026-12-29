@@ -12,6 +12,9 @@ import { buildFirefox, GECKO_ID } from '../scripts/build-firefox.mjs';
 import { Marionette } from '../scripts/marionette.mjs';
 import { PrintSpool } from '../src/print-spool.js';
 import { finalizeDownload } from '../src/browser-files.js';
+import { BrowserRuntime } from '../src/runtime.js';
+import { FakeBridge } from './runtime-fixtures.js';
+import { leanObserve } from '../src/result.js';
 import { headlessEnv } from '../scripts/headless-env.mjs';
 
 const FIREFOX = process.env.FIREFOX_PATH || 'firefox';
@@ -81,13 +84,14 @@ async function setup(t, {silent=false} = {}) {
       const value = JSON.parse(body);
       results.set(value.id, value);
       res.end('ok');
+    } else if(req.url==='/frame'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><h1>Frame print fixture</h1>');
     } else if (req.url === '/document.pdf') {
       res.setHeader('Content-Type', 'application/pdf');
       res.end(fixturePDF());
     } else {
       res.setHeader('Content-Type', 'text/html');
       res.end('<!doctype html><title>Print fixture</title><h1>Print fixture</h1>'
-        + '<button onclick="window.print()">Print</button><a href="/document.pdf">PDF</a><a href="/attachment">Export</a><a href="/attachment" download>Get file</a><a href="/pdf-attachment">PDF export</a>'
+        + '<iframe src="/frame"></iframe><button onclick="setTimeout(()=>frames[0].print(),500)">Print frame</button><button onclick="window.print()">Print</button><a href="/document.pdf">PDF</a><a href="/attachment">Export</a><a href="/attachment" download>Get file</a><a href="/pdf-attachment">PDF export</a>'
         + '<button onclick="const a=document.createElement(\'a\');a.download=\'blob.txt\';a.href=window.URL.createObjectURL(new Blob([\'blob fixture\'],{type:\'text/plain\'}));a.click()">Blob export</button>'
         + (req.url==='/auto'?'<script>setTimeout(()=>window.print(),1000)</script>':''));
     }
@@ -146,12 +150,21 @@ async function setup(t, {silent=false} = {}) {
       try {
         const task = await (await fetch('${origin}/command')).json();
         if (!task) return;
-        const [tab] = await browser.tabs.query({active:true, currentWindow:true});
+        const tab = globalThis.pinnedPrintTab ? await browser.tabs.get(pinnedPrintTab) : (await browser.tabs.query({active:true, currentWindow:true}))[0];
         if (!session || session.tabId !== tab.id) session = {requestId:'files-test', leaseId:'files-lease', tabId:tab.id,
           homeTabId:tab.id, origin:'${origin}', origins:['${origin}'], level:'full', status:'active',
           tabs:[{id:'t1', tabId:tab.id}], reachable:[], tabMode:'single'};
         if (task.level) session.level = task.level;
-        if(task.method==='test_downloads'){await send('result',{id:task.id,result:await browser.downloads.search({})});} else if(task.method==='test_permission') {
+        if(task.method==='test_other_window'){
+          globalThis.pinnedPrintTab=tab.id;globalThis.otherPrintWindow=await browser.windows.create({url:'${origin}/other'});
+          globalThis.realWindowUpdate=chrome.windows.update;chrome.windows.update=async()=>({});
+          await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>window.addEventListener('beforeprint',()=>document.documentElement.dataset.printed='yes')});
+          await send('result',{id:task.id,result:{ok:true}});
+        } else if(task.method==='test_restore_window'){
+          const counts=await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>document.documentElement.dataset.printed});
+          chrome.windows.update=realWindowUpdate;await browser.windows.remove(otherPrintWindow.id);globalThis.pinnedPrintTab=null;
+          await send('result',{id:task.id,result:{printed:counts[0].result}});
+        } else if(task.method==='test_downloads'){await send('result',{id:task.id,result:await browser.downloads.search({})});} else if(task.method==='test_permission') {
           await browser.permissions.remove({permissions:['downloads']});
           await send('result',{id:task.id,result:{ok:true}});
         } else if (task.method === 'test_status') {
@@ -373,6 +386,25 @@ test('Firefox: silent FAI printing produces unique PDFs and page prints get no a
    await validate(result.result.saved[0]);paths.push(result.result.saved[0].path);
  }
  assert.equal(new Set(paths).size,3);
+ await t.test('silent PDF targets the leased tab with a different top window and refused focus',async()=>{
+   const observed=await ctx.command('observe');await ctx.command('test_other_window');
+   const result=await ctx.command('execute',{action:{type:'save_page_pdf'},expectedRevision:observed.result.revision},{budget:15000});
+   assert.equal(result.error,undefined,JSON.stringify(result));await validate(result.result.saved[0]);
+   const restored=await ctx.command('test_restore_window');assert.equal(restored.result.printed,'yes');
+ });
+ await t.test('a delayed same-origin frame print has an attributable receipt',async()=>{
+   const observed=await ctx.command('observe');const control=observed.result.controls.find(c=>c.label==='Print frame');
+   const result=await ctx.command('execute',{action:{type:'click',target:control.id},expectedRevision:observed.result.revision},{budget:15000});
+   assert.equal(result.error,undefined,JSON.stringify(result));assert.ok(result.result.saved?.length,JSON.stringify(result));await validate(result.result.saved[0]);
+ });
+ await t.test('late PDF completion crosses runtime observe and leanObserve',async()=>{
+   ctx.spool.stableMs=2000;const observed=await ctx.command('observe');
+   const pending=await ctx.command('execute',{action:{type:'save_page_pdf'},expectedRevision:observed.result.revision},{budget:1200});
+   assert.equal(pending.result.save.state,'pending');await sleep(2400);
+   const bridge=new FakeBridge();bridge.observe=async()=>{const result=await ctx.command('observe');assert.equal(result.error,undefined);return result.result;};
+   const runtime=new BrowserRuntime({bridge});const response=await runtime.observe({mode:'full',capture:'none'});
+   const lean=leanObserve({...response,page:response.observation});assert.ok(lean.saved?.length);await validate(lean.saved[0]);ctx.spool.stableMs=200;
+ });
  await ctx.marionette.navigate(ctx.origin+'/auto');await ctx.command('observe',{}, {level:'read-only'});
  await sleep(1800);await ctx.spool.tick();await ctx.spool.tick();
  const observed=await ctx.command('observe',{}, {level:'read-only'});

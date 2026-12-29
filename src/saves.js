@@ -15,7 +15,7 @@ export function saveEvidence(value) {
       .map(() => pdfDialogReceipt());
     if (saved.length) out.saved = saved;
   }
-  const downloads = (value?.downloads ?? []).filter(item => ['pending', 'failed', 'cancelled', 'unseen', 'ambiguous', 'unmatched'].includes(item?.state)).slice(0, 20)
+  const downloads = (value?.downloads ?? []).filter(item => ['waiting', 'pending', 'failed', 'cancelled', 'unseen', 'ambiguous', 'unmatched'].includes(item?.state)).slice(0, 20)
     .map(item => ({ kind: 'download', state: item.state, ...(typeof item.name === 'string' ? { name: item.name.slice(0, 120) } : {}) }));
   if (downloads.length) out.downloads = downloads;
   const files = (value?.saved ?? []).filter(item => ['download','pdf'].includes(item?.kind) && item.userChosen !== true && item.by !== 'page' && typeof item.name === 'string' && Number.isSafeInteger(item.bytes) && item.bytes >= 0)

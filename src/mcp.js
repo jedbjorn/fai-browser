@@ -930,7 +930,7 @@ export function directText(structured, previous = null) {
   const files = saveEvidence(result);
   for (const download of files.downloads ?? []) lines.push(download.state === 'unseen'
     ? 'download: A download may have started. FAI cannot see it until Download receipts: Allow is enabled in the toolbar popup Advanced section.'
-    : `download: ${download.state} ${download.name ?? ''}`);
+    : download.state === 'waiting' ? 'download: No download seen yet. Observe again for a late export.' : `download: ${download.state} ${download.name ?? ''}`);
   if (files.save) lines.push(`save: pdf ${files.save.state}`);
   if (files.saved?.length) lines.push(`saved: ${JSON.stringify(files.saved)}`);
   const saves = saveHistory(result.saves);

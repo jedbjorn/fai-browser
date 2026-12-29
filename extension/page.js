@@ -7,9 +7,22 @@
   if (globalThis.__faiPage) return;
 
   // Print blocks the click's script call until the user closes Firefox's dialog. Tell the worker before it blocks.
-  window.addEventListener('beforeprint', event => {
-    if (event.isTrusted) chrome.runtime.sendMessage({ kind: 'fai.beforeprint' }).catch(() => {});
-  });
+  const printDocuments=new WeakSet();
+  function watchPrintFrames(win) {
+    try {
+      const doc=win.document;
+      if(!printDocuments.has(doc)){
+        printDocuments.add(doc);
+        win.addEventListener('beforeprint',event=>{
+          if(event.isTrusted)chrome.runtime.sendMessage({kind:'fai.beforeprint'}).catch(()=>{});
+        });
+        doc.addEventListener('load',()=>watchPrintFrames(win),true);
+        new MutationObserver(()=>watchPrintFrames(win)).observe(doc,{childList:true,subtree:true});
+      }
+      for(const frame of doc.querySelectorAll('iframe,frame'))watchPrintFrames(frame.contentWindow);
+    } catch { /* Cross-origin frames have their own approved reader. */ }
+  }
+  watchPrintFrames(window);
 
   const MAX_CONTROLS = 100;
   const MAX_TEXT = 8000;

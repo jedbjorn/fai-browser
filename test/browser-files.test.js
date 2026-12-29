@@ -21,7 +21,7 @@ test('only a regular file in the expected folder is finalized, without overwriti
   await writeFile(path, 'PDF fixture');
   await writeFile(join(home,'Downloads','export.pdf'),'existing');
   const saved = await finalizeDownload({filename:path,bytes:11,mime:'application/pdf'},env);
-  assert.equal(saved.name,'1-export.pdf');
+  assert.equal(saved.name,'.export.txt');assert.equal(saved.path,path);
   assert.equal(await readFile(saved.path,'utf8'),'PDF fixture');
   assert.equal(await readFile(join(home,'Downloads','export.pdf'),'utf8'),'existing');
   const outside = join(home,'outside'); await writeFile(outside,'x');
@@ -49,7 +49,7 @@ test('spool accepts complete fresh files, serializes jobs, and saves unsolicited
  const spool=new PrintSpool({HOME:home,FAI_HOME:home},{stableMs:0});spool.close();
  const pdf='%PDF-1.4\nfixture\n%%EOF\n';
  for(let i=0;i<2;i++){
- const token=await spool.open('r',1);assert.ok(token);assert.equal(await spool.open('other',2),null);
+ const token=await spool.open('r',1);assert.ok(token);spool.mark(token);assert.equal(await spool.open('other',2),null);
  spool.mark(token);await writeFile(spool.path,pdf);await spool.tick();await spool.tick();
  assert.equal(await readFile(spool.completed.saved.path,'utf8'),pdf);
  }
@@ -57,7 +57,8 @@ test('spool accepts complete fresh files, serializes jobs, and saves unsolicited
  const previous=spool.completed;
  await writeFile(spool.path,pdf);await spool.tick();await spool.tick();
  assert.equal(spool.records[0].by,'page');assert.equal(spool.completed,previous);
- await writeFile(spool.path,pdf);await spool.tick();await spool.tick();assert.equal(spool.records.length,3);
+ spool.pageTab='known';await writeFile(spool.path,pdf);await spool.tick();await spool.tick();
+ spool.pageTab='known';await writeFile(spool.path,pdf);await spool.tick();await spool.tick();assert.equal(spool.records.length,4);
 });
 
 import { createDaemon } from '../src/daemon.js';
@@ -101,3 +102,50 @@ test('a changing or incomplete spool is never accepted as a completed PDF',async
  assert.equal(spool.records.length,0);
  spool.last.at=0;await spool.tick();assert.equal(spool.completed.token,token);assert.equal(spool.records.length,1);
 });
+
+ test('lost and expired print jobs cannot own the next user print',async t=>{
+ const home=await mkdtemp(join(tmpdir(),'fai-expired-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ await mkdir(join(home,'Downloads'));await mkdir(join(home,'print-spool'));
+ const spool=new PrintSpool({HOME:home,FAI_HOME:home},{stableMs:0});await spool.close();
+ const first=await spool.open('r',1);const second=await spool.open('r',1);assert.ok(second);assert.notEqual(first,second);
+ spool.mark(second);spool.job.expires=0;await spool.tick();assert.equal(spool.job,null);
+ await writeFile(spool.path,'%PDF-1.4\n%%EOF\n');await spool.tick();await spool.tick();
+ assert.equal(spool.completed,undefined);assert.equal(spool.records[0].by,'page');
+ await writeFile(spool.path,'%PDF-1.4\n');await spool.tick();spool.last.at=Date.now()-61000;await spool.tick();
+ assert.ok(await spool.open('r',1));
+ });
+
+ test('download root symlinks resolve without renaming long Unicode files',async t=>{
+ const {symlink}=await import('node:fs/promises');const {downloadsFolder}=await import('../src/browser-files.js');
+ const home=await mkdtemp(join(tmpdir(),'fai-linked-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ const root=join(home,'target');await mkdir(root);await symlink(root,join(home,'Downloads'),process.platform==='win32'?'junction':'dir');
+ const env={HOME:home,FAI_HOME:home,XDG_CONFIG_HOME:join(home,'config')};assert.equal(await downloadsFolder(env),root);
+ const name='日'.repeat(46)+'.xlsx',path=join(root,name);await writeFile(path,'x');
+ const receipt=await finalizeDownload({filename:path,bytes:1,mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},env);
+ assert.equal(receipt.name,name);assert.equal(receipt.path,path);assert.equal(await readFile(path,'utf8'),'x');
+ assert.ok(saveName(name).endsWith('.xlsx'));assert.ok(Buffer.byteLength(saveName(name))<=120);
+ });
+ test('unknown user prints are not rate limited or assigned to the last task',async t=>{
+ const home=await mkdtemp(join(tmpdir(),'fai-user-print-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ await mkdir(join(home,'Downloads'));await mkdir(join(home,'print-spool'));
+ const spool=new PrintSpool({HOME:home,FAI_HOME:home},{stableMs:0});await spool.close();spool.pageTab=1;spool.pageRequestId='r';
+ for(let i=0;i<3;i++){await writeFile(spool.path,'%PDF-1.4\n%%EOF\n');await spool.tick();await spool.tick();}
+ assert.equal(spool.records.length,3);assert.equal(spool.records[0].requestId,undefined);assert.equal(spool.pageTab,undefined);
+ });
+ test('opting out preserves a different printer and custom headers',async t=>{
+ const home=await mkdtemp(join(tmpdir(),'fai-user-prefs-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ await prepareProfile(home);const prefs='user_pref("print_printer", "User printer");\nuser_pref("print.print_headerleft", "User header");\n';
+ await writeFile(join(home,'prefs.js'),prefs);await prepareProfile(home);assert.equal(await readFile(join(home,'prefs.js'),'utf8'),prefs);
+ });
+
+ test('connected profile spool authorization is cached rather than rereading launcher settings',async t=>{
+ const home=await mkdtemp(join(tmpdir(),'fai-cached-print-'));const env={...process.env,HOME:home,FAI_HOME:home};
+ const hub=createFakeHub();const records=[];hub.publishSaves=(...args)=>records.push(args);
+ const daemon=createDaemon({home,env,hub,port:0});t.after(async()=>{await daemon.close();await rm(home,{recursive:true,force:true});});await daemon.listen();
+ const state=launcherPaths({env}).state;await mkdir(join(home,'browser'),{recursive:true});await mkdir(join(home,'Downloads'));await mkdir(join(home,'print-spool'));
+ await writeFile(state,JSON.stringify({browserId:'profile',silentPrint:true}));
+ assert.equal((await hub.emit({type:'file_print',browserId:'profile',op:'poll'})).silent,true);
+ await rm(state);await writeFile(join(home,'print-spool','spool.pdf'),'%PDF-1.4\n%%EOF\n');
+ const until=Date.now()+2500;while(!records.length && Date.now()<until)await new Promise(done=>setTimeout(done,50));
+ assert.equal(records.length,1);
+ });

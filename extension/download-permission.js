@@ -17,15 +17,13 @@ if (globalThis.chrome?.permissions) {
 }
 export async function requestDownloadReceipts() {
   declined = true;
-  chrome.storage.local.set({downloadReceiptsDeclined:true}).catch(()=>{});
   const result = chrome.permissions.request({ permissions: ['downloads'] });
   return Promise.resolve(result).then(async allowed => {
     await chrome.storage.local.set({ downloadReceiptsDeclined: !allowed });
     held = allowed; declined = !allowed;
     return allowed;
   }, async () => {
-    declined = true;
-    await chrome.storage.local.set({ downloadReceiptsDeclined: true });
+    declined = false;
     return false;
   });
 }

@@ -6464,3 +6464,14 @@ test('silent profile: page printing during observe reports user printing, not a 
  assert.equal(result.error.code,'page_print');assert.doesNotMatch(result.error.message,/dialog/);
  assert.equal(result.saved,undefined);
 });
+
+ test('silent PDF dispatch targets the leased document rather than the top window',()=>{
+ const branch=source.slice(source.indexOf("if (action.type === 'save_page_pdf' && silentJob)"),source.indexOf("if (action.type === 'save_page_pdf') return savePagePDF"));
+ assert.match(branch,/executeScript/);assert.match(branch,/tabId: tab.id/);assert.doesNotMatch(branch,/tabs\)\.print/);
+ });
+
+test('silent profile bookkeeping cannot block an ordinary Act',async()=>{
+ const h=await started({level:'full'});h.state.silentPDF=true;
+ const result=await executed(h,{type:'click',target:'1'},'doc:1');
+ assert.equal(result.error,undefined);assert.ok(result.result.observation);
+});
