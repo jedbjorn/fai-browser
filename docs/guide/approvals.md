@@ -78,7 +78,7 @@ Neither button has focus, so a stray keypress cannot approve it.
   message, a post, an application, a booking, a payment, agreeing to terms, deleting, publishing, transferring) it waits for
   your Approve once, and only that field's Enter can use it; with `false` (a search, a filter) it runs as before. The
   approval never lets an Enter run that your level refuses. An agent that says `false` for something that committed you is
-  told to tell you.
+  told to tell you. Enter also checks the form's default button: a purchase or credential button directs the agent to click it for its usual approval. Space on a focused credential control does the same. Search and ordinary forms behave as before.
 - **Uploads** always ask: the card names the file, its size and the site that receives it. On a **Test site**, accepting a
   JavaScript dialog whose text names a delete or purchase asks too, with the dialog's text on the card.
 

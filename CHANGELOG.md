@@ -5,6 +5,21 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
+## Unreleased
+
+### Fixed
+
+- Second review: share HTML submitter resolution and final activation validation across Enter, Space and click; preserve ordinary footer forms, reject stale ownership before creating requests, close fallback upgrade sockets, and keep descriptive prefixed identifiers readable.
+
+- Review follow-up: recheck Enter's actual submitter after input delays, classify buttonless checkout submissions with search/filter exemptions, contain socket errors throughout upgrades, accept valid alphabetic-only typed credentials, and restore session ownership before retrying an open after restart.
+
+- Malformed WebSocket upgrades close their connection without interrupting the local service.
+- Fill read-backs keep `kept`, `empty` and `corrected` through the worker and bridge, including secret fills; a nonempty field that reverted is reported as `fill_not_kept`.
+- Enter checks the form's default button for purchase and credential gates; Space checks a focused control's credential gate. Both direct the agent to click the button for its existing Approve once.
+- The MCP server drops failed connections, reconnects once for a refused status, open or observe request, and never replays an act or a call interrupted after sending. Recovery names status, observe and opening again when a restart forgot the request.
+- Firefox lint and signing use separately locked `web-ext@8.10.0`; signing installs nothing, and the release job installs dependencies with scripts disabled.
+- Distinctive Slack app, GitLab runner and other typed tokens, Vault, Databricks, Notion, Cloudflare, Azure storage, Telegram and Discord bot formats, and Twilio key identifiers are redacted without context, including on Relaxed origins. Unprefixed Twilio secrets and legacy Cloudflare keys still need context.
+
 ## 0.13.0 (2026-11-23)
 
 ### Added

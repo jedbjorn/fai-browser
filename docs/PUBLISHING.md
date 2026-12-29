@@ -14,6 +14,7 @@ The permanent Firefox add-on ID is `fai-browser@jedbjorn.github.io`. Installed c
    time so browser performance checks do not compete with other test browsers. On a shared machine, use the memory
    limits in the contributor guide and avoid concurrent browser or benchmark jobs.
 3. Run `npm run test:browserless`, `npm run lint:firefox`, `npm run package` and `npm run sign:firefox -- --dry-run`.
+   Lint installs the separately locked `scripts/firefox-tools` package (`web-ext@8.10.0`) with scripts disabled; normal root `npm ci` does not install it. Signing invokes that installed binary and never downloads a tool while holding AMO credentials. The release job also uses `npm ci --ignore-scripts` at the root: the build uses Node scripts and the root lockfile has no install hooks.
    Review the offline publication scan (`node scripts/secret-scan.mjs`): it reports locations and rule names, never
    matched values. Test placeholders, public hashes and contact addresses need review rather than blind removal.
 4. Commit the reviewed source and confirm the tree is clean. Never sign from a dirty tree or commit `dist/`.
@@ -41,3 +42,5 @@ After publishing, verify the release assets and checksums, then run `node src/cl
 URL. `npm run smoke:launcher -- --xpi dist/fai-browser-firefox-X.Y.Z.xpi` exercises the signed install in a disposable
 profile. The [Pages workflow](../.github/workflows/pages.yml) deploys `site/` from `main`; it requires GitHub Pages to
 use GitHub Actions as its build source.
+
+Follow-up: split validation and packaging from signing and publication into separate jobs with narrower permissions. This release workflow still uses one job with `contents: write`.

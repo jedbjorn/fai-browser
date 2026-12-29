@@ -1,0 +1,8 @@
+{
+  "name": "fai-browser-firefox-tools",
+  "private": true,
+  "description": "Locked Firefox lint and signing tool, installed only for lint and releases",
+  "dependencies": {
+    "web-ext": "8.10.0"
+  }
+}

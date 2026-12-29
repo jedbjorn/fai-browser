@@ -52,6 +52,27 @@ function runtimeOn(path, { approve } = {}) {
 
 const byType = (actions, type) => actions.find(action => action.type === type);
 
+test('a default purchase or credential button withholds Enter and directs the host to its click', async () => {
+  for (const enter of ['purchase', 'secret']) {
+    const bridge = new FakeBridge({ pages: { '/checkout': { title: 'Checkout', text: 'Saved card', controls: [
+      field('Name', enter, { filled: true }),
+      { id: '2', role: 'button', label: enter === 'purchase' ? 'Confirm' : 'Create API key', enabled: true,
+        risk: enter === 'purchase' ? 'purchase' : 'submit', gate: enter === 'purchase' ? 'purchase' : 'secret' },
+    ] } }, path: '/checkout' });
+    bridge.approve = async () => { throw new Error('Enter must point to the button'); };
+    const runtime = new BrowserRuntime({ bridge });
+    const { actions, observation } = await runtime.observe({ mode: 'full' });
+    assert.equal(actions.some(action => action.type === 'submit_field'), false, enter);
+    const click = actions.find(action => action.type === 'click');
+    assert.equal(click?.needsApproval, enter);
+    const fill = byType(actions, 'fill');
+    const result = await runtime.act({ key: 'Enter', actionId: fill.id, commits: false }, { revision: observation.revision });
+    assert.equal(result.code, 'refused_action');
+    assert.match(result.needs.message, /Click the form's submit button/);
+    assert.equal(bridge.executions.length, 0);
+  }
+});
+
 // The three ways an act presses Enter, on a page where the field is filled (key, submit_field) or gets filled (submit).
 async function enterPaths(mode) {
   const paths = [];

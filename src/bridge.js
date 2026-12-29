@@ -34,7 +34,7 @@
 // gets only the requests meant for it. `used {}` (the user opened the popup or clicked the toolbar icon) and `move
 // {requestId}` (the popup's "Open here") are forwarded to the daemon as events with the sender's browserId.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { acceptUpgrade, offeredProtocols, rejectUpgrade } from './ws.js';
+import { guardUpgradeSocket, acceptUpgrade, offeredProtocols, rejectUpgrade } from './ws.js';
 import { LEVELS, clampLevel, isLevel, levelRank } from './guardrails.js';
 import { automaticPopupScope } from './automatic-popups.js';
 
@@ -974,6 +974,13 @@ export function createHub({
       // The screenshot arrives separately (possibly before this result).
       armScreenshotTimeout(body.id);
       const forwarded = { observation: result.observation, settle: result.settle ?? { reason: 'none', ms: 0 } };
+      if (result.fill && typeof result.fill === 'object') {
+        const fill = {};
+        for (const key of ['kept', 'empty', 'corrected']) {
+          if (typeof result.fill[key] === 'boolean') fill[key] = result.fill[key];
+        }
+        if (Object.keys(fill).length) forwarded.fill = fill;
+      }
       if (typeof result.reveal?.revealed === 'boolean') {
         forwarded.reveal = { revealed: result.reveal.revealed,
           ...(typeof result.reveal.reason === 'string' && /^[a-z_]{1,40}$/.test(result.reveal.reason)
@@ -1334,6 +1341,17 @@ export function createHub({
   }
 
   function handleUpgrade(req, rawSocket, head) {
+    guardUpgradeSocket(rawSocket);
+    try {
+      return upgrade(req, rawSocket, head);
+    } catch {
+      // Upgrade requests are untrusted too; a bad target or failed handshake ends only this connection.
+      rawSocket.destroy();
+      return true;
+    }
+  }
+
+  function upgrade(req, rawSocket, head) {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname !== WS_PATH) return false;
     const reject = (status, message) => {

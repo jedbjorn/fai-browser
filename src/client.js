@@ -42,12 +42,13 @@ function readVersion() {
 }
 
 export class FaiClientError extends Error {
-  constructor(status, code, message, { retryable = false, requestId, next } = {}) {
+  constructor(status, code, message, { retryable = false, requestId, next, connectionRefused } = {}) {
     super(message);
     this.name = 'FaiClientError';
     this.status = status;
     this.code = code;
     this.retryable = retryable;
+    if (connectionRefused !== undefined) this.connectionRefused = connectionRefused;
     // The approval_open receipt (a combined approval is open, spec #87): the request it is on and next (end_turn).
     if (requestId !== undefined) this.requestId = requestId;
     if (next !== undefined) this.next = next;
@@ -382,7 +383,8 @@ export class FaiBrowserClient {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new FaiClientError(0, 'daemon_unreachable', `Daemon request failed: ${error.message}`, { retryable: true });
+      throw new FaiClientError(0, 'daemon_unreachable', `Daemon request failed: ${error.message}`,
+        { retryable: true, connectionRefused: error.code === 'ECONNREFUSED' });
     }
     if (response.status >= 400) {
       const detail = response.body?.error ?? {};

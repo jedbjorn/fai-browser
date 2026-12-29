@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { acceptKey, acceptUpgrade, encodeFrame, FrameParser, OPCODES } from '../src/ws.js';
+import { EventEmitter } from 'node:events';
+import { acceptKey, acceptUpgrade, rejectUpgrade, encodeFrame, FrameParser, OPCODES } from '../src/ws.js';
 import { createHub } from '../src/bridge.js';
 import { EXTENSION_ID, EXTENSION_ORIGIN, SECRET, connectRaw } from './helpers/fake-extension.js';
 
@@ -250,3 +251,28 @@ test('interop: Node\'s built-in WebSocket client connects, negotiates fai-browse
   assert.equal(hub.extension().transport, 'websocket');
   assert.equal(hub.extension().version, '0.3.0');
 });
+
+
+for (const stage of ['reject', 'partial', 'accepted']) {
+  test(`upgrade socket errors are contained at ${stage}`, async () => {
+    const socket = new EventEmitter();
+    socket.destroy = () => { socket.destroyed = true; };
+    socket.end = () => queueMicrotask(() => socket.emit('error', new Error('reset')));
+    socket.write = () => socket.emit('error', new Error('write reset'));
+    socket.setNoDelay = () => {};
+    socket.setTimeout = () => {};
+    const hub = createHub({ secret: SECRET, extensionId: EXTENSION_ID });
+    try {
+      if (stage === 'reject') rejectUpgrade(socket, 403);
+      else if (stage === 'partial') assert.equal(hub.handleUpgrade({ url: '/other' }, socket, Buffer.alloc(0)), false);
+      else {
+        const connection = acceptUpgrade({ method: 'GET', headers: { upgrade: 'websocket', connection: 'Upgrade',
+          'sec-websocket-version': '13', 'sec-websocket-key': Buffer.alloc(16).toString('base64') } }, socket, Buffer.alloc(0));
+        connection?.terminate();
+      }
+      if (stage === 'partial') queueMicrotask(() => socket.emit('error', new Error('partial reset')));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(socket.destroyed, true, stage);
+    } finally { hub.close(); }
+  });
+}

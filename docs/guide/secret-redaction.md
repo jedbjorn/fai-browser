@@ -21,7 +21,7 @@ Link:          https://example.com/cb?state=ok&token=[secret:7 param]    the val
 ## What is found
 
 - **Known formats**, always: Anthropic, OpenAI, GitHub, Slack, Discord, AWS, Google, GitLab, Stripe, npm, PyPI, Hugging Face, Groq,
-  xAI, Replicate, SendGrid, DigitalOcean, Shopify, Linear, Postman, Supabase, Atlassian tokens and more; JWTs; PEM private-key
+  xAI, Replicate, SendGrid, DigitalOcean, Shopify, Linear, Postman, Supabase, Atlassian, Vault, Databricks, Notion, Cloudflare and Telegram tokens; Slack app tokens, GitLab runner and other typed tokens, Discord bot tokens and Twilio key identifiers; Azure storage `AccountKey=` values; JWTs; PEM private-key
   blocks (even split over several elements); connection-string passwords; Luhn-valid card numbers; sensitive URL parameters
   (`token`, `key`, `secret`, `sig`, `code`, `auth`, `session`, `password`, `X-Amz-*` and the like).
 - **Context rules** (Standard mode): a long mixed letters-and-digits run with high entropy next to a word like key, token, secret,
@@ -75,6 +75,7 @@ sign-in forms, including in Test site mode; a sign-in task may require a user ha
 Be aware of these; they are also in [SECURITY.md](../../SECURITY.md).
 
 - Text drawn on a **canvas**, text inside **images**, **cross-origin frames the request does not approve** (never read; an approved frame is scanned by its own page script) and **closed shadow roots** are not scanned.
+- Unprefixed Twilio secrets and old Cloudflare keys need context or a secret page; Relaxed origins leave these generic shapes alone. Twilio `SK` identifiers are masked, but do not contain the secret.
 - A value with no known format, shorter than about 20 characters, with no context word nearby (a short password in plain prose) is not found.
 - A value split across elements, drawn on a canvas or shown only in an image is never vaulted for handles.
 - `copy_secret` puts the value on the OS clipboard (after you approve); local programs, including the agent's shell, can read the clipboard until something else is copied. The approval card says so.

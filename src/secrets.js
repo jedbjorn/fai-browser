@@ -33,14 +33,24 @@ const SECRET_FORMATS = [
   ['github', /(?<![\w-])(?<pre>gh[pousr]_)[A-Za-z0-9]{30,}/g],
   ['github', /(?<![\w-])(?<pre>github_pat_)\w{40,}/g],
   ['slack', /(?<![\w-])(?<pre>xox[abposr]-)[A-Za-z0-9-]{10,}/g],
+  ['slack', /(?<![\w.-])(?<pre>(?:xoxe\.)?xapp-)\d-[A-Z0-9]{8,14}-\d{10,14}-[A-Za-z0-9]{32,64}(?![\w-])/g],
   ['slack-webhook', /(?<pre>https:\/\/hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]{20,}/g],
   ['discord-webhook', /(?<pre>https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/)\d+\/[\w-]{30,}/g],
+  ['discord-bot', /(?<![\w.-])[MNO][\w-]{22,26}\.[\w-]{6}\.[\w-]{27,43}(?![\w.-])/g, value => secretDiscord(value)],
   ['aws', /(?<![A-Za-z0-9])(?<pre>AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g],
   ['aws-secret', /(?<=(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}[\s,;:|"'=]{1,6})[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g],
   ['google', /(?<![\w-])(?<pre>AIza)[\w-]{35}(?![\w-])/g],
   ['google-oauth', /(?<![\w-])(?<pre>ya29\.)[\w-]{20,}/g],
   ['google-oauth', /(?<![\w-])(?<pre>GOCSPX-)[\w-]{20,}/g],
-  ['gitlab', /(?<![\w-])(?<pre>gl(?:pat|ptt)-)[\w-]{20,}/g],
+  ['gitlab', /(?<![\w-])(?<pre>gl(?:pat|ptt|rt|rtr|dt|cbt|jsrt|oas|ft|imt|agent|wt|soat|ffct)-)[\w-]{20,}/g, value => secretPrefixed(value)],
+  ['vault', /(?<![\w.-])(?<pre>hv[sbr]\.)[\w-]{24,}(?:\.[\w-]+)?(?![\w.-])/g, value => secretPrefixed(value)],
+  ['databricks', /(?<![\w-])(?<pre>dapi)[a-f0-9]{32}(?![\w-])/g, () => true],
+  ['notion', /(?<![\w-])(?<pre>ntn_)[A-Za-z0-9]{40,}(?![\w-])/g, value => secretPrefixed(value)],
+  ['cloudflare', /(?<![\w-])(?<pre>cf(?:ut|at|k)_)[A-Za-z0-9]{40}[a-f0-9]{8}(?![\w-])/g, value => secretPrefixed(value)],
+  ['azure-storage', /(?<lead>(?<![\w])AccountKey=)[A-Za-z0-9+/]{86}==(?=$|[\s;,"'<>])/gi, () => true],
+  ['telegram-bot', /(?<![\w:-])\d{6,12}:AA[\w-]{33}(?![\w-])/g, () => true],
+  // SK identifies a Twilio API key. Its unprefixed secret is too generic for a format rule.
+  ['twilio', /(?<![\w-])(?<pre>SK)[a-fA-F0-9]{32}(?![\w-])/g, () => true],
   ['stripe', /(?<![\w-])(?<pre>(?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{16,}/g],
   ['stripe-webhook', /(?<![\w-])(?<pre>whsec_)[A-Za-z0-9+/=]{20,}/g],
   ['npm', /(?<![\w-])(?<pre>npm_)[A-Za-z0-9]{36,}/g],
@@ -89,8 +99,27 @@ const SECRET_PAGE_HEADING = /(?<![A-Za-z])(?:api[\s-]keys?|access[\s-]tokens?|pe
 // Kinds whose placeholder names only the kind; the generic kind names nothing.
 const SECRET_BARE = new Set(['password', 'private-key', 'totp', 'recovery-code', 'url-param']);
 // Every rule needs one of these (a digit in the value, a private-key header, a parameter, a URL password, a label's
-// colon, an UPPER_SNAKE name): text without any is skipped at once.
-const SECRET_HINT = /\d|PRIVATE KEY|[=:@_]/;
+// colon, an UPPER_SNAKE name, or a format that may contain only letters): text without any is skipped at once.
+const SECRET_HINT = /\d|PRIVATE KEY|[=:@_]|hv[sbr]\.|gl(?:pat|ptt|rt|rtr|dt|cbt|jsrt|oas|ft|imt|agent|wt|soat|ffct)-|dapi|SK|[MNO][A-Za-z_-]{22,26}\./;
+
+// A Discord bot token's first segment encodes a decimal user id, not an arbitrary base64 document or hash.
+function secretDiscord(value) {
+  const head = value.split('.')[0];
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let bits = 0;
+  let width = 0;
+  let digits = 0;
+  for (const char of head) {
+    bits = (bits << 6) | alphabet.indexOf(char);
+    width += 6;
+    if (width < 8) continue;
+    width -= 8;
+    const byte = (bits >>> width) & 255;
+    if (byte < 48 || byte > 57) return false;
+    digits++;
+  }
+  return digits >= 17 && digits <= 20 && (bits & ((1 << width) - 1)) === 0;
+}
 
 function secretLuhn(digits) {
   let sum = 0;
@@ -144,6 +173,15 @@ function secretKeyShaped(token) {
   const parts = bare.split(/[-_./+]+/).filter(Boolean);
   if (parts.length >= 2 && parts.every(part => /^[A-Za-z]+$/.test(part) || /^\d+$/.test(part))) return false;
   return secretEntropy(bare) >= 3.5;
+}
+
+// Keep recognizable prose and environment-style word sequences out of distinctive prefix rules.
+function secretPrefixed(value) {
+  const body = value.replace(/^(?:gl\w+-|hv[sbr]\.|ntn_|cf\w+_)/, '');
+  const words = body.split(/[-_.]+/);
+  if (words.length >= 3 && words.every(word => /^[a-z]{3,}$/i.test(word) || /^\d+$/.test(word))) return false;
+  if (/^(?:authentication|configuration|documentation|reference|example|production|runner|west|east)+$/i.test(body)) return false;
+  return true;
 }
 
 /** The default format check: the part after the public prefix mixes letters and digits and is not dashed words. */

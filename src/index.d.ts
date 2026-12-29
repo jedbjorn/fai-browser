@@ -13,6 +13,8 @@ export interface Control {
   linkTarget?: string;
   selectedValue?: string;
   filled?: boolean;
+  /** Filled field's implicit submit class, including the default button's purchase and credential gates. */
+  enter?: 'submit_safe' | 'submit' | 'sign_in' | 'purchase' | 'secret' | 'delete' | 'destructive';
   /** Present for checkbox and radio controls. */
   checked?: boolean;
   enabled?: boolean;
@@ -316,6 +318,8 @@ export interface ExecuteResult {
   /** The settled post-action page. */
   observation: Observation;
   settle: Settle;
+  /** Field read-back, booleans only; no supplied or secret value. */
+  fill?: { kept?: boolean; empty?: boolean; corrected?: boolean };
   reveal?: { revealed: boolean; reason?: string };
   /** Resolves null when capture was false, an error object on capture failure; never rejects. */
   screenshot: Promise<ScreenshotOutcome>;
@@ -706,9 +710,10 @@ export interface Step extends AutomaticPopupEvidence {
   /**
    * A fill_supplied_text step: whether the field kept the supplied value once the page settled (the page script reads
    * the field back; `empty` when it holds nothing), when that could be read. `kept: false` ends the run or act as
-   * fill_not_kept and makes `changed` false. The field's value is never recorded.
+   * fill_not_kept and makes `changed` false. `corrected` reports an input correction; a secret fill's `holds` names
+   * only its handle. The field's value is never recorded.
    */
-  fill?: { kept: boolean; empty: boolean };
+  fill?: { kept: boolean; empty: boolean; corrected?: boolean; holds?: string };
   /** Scroll-only preparation outcome; false leaves the target unavailable with a fresh offer. */
   reveal?: { revealed: boolean; reason?: string };
 }
@@ -1608,13 +1613,15 @@ export function runDaemon(options?: { home?: string; env?: Record<string, string
   | { status: 'ready'; port: number; pid: number; daemon: Daemon; stopped: Promise<void>; stop(): Promise<void> }>;
 
 export class FaiClientError extends Error {
-  constructor(status: number, code: string, message: string, options?: { retryable?: boolean; requestId?: string;
+  constructor(status: number, code: string, message: string, options?: { retryable?: boolean; connectionRefused?: boolean; requestId?: string;
     next?: { kind: 'end_turn'; text: string } });
   readonly name: 'FaiClientError';
   /** HTTP status; 0 for transport failures (daemon_unreachable, port_in_use). */
   status: number;
   code: string;
   retryable: boolean;
+  /** Transport failure before a connection was established; only this case proves the call never arrived. */
+  connectionRefused?: boolean;
   /** approval_open only (spec #87): the request whose approval is open, and next (end_turn: the answer wakes you). */
   requestId?: string;
   next?: { kind: 'end_turn'; text: string };

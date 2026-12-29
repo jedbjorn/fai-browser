@@ -159,14 +159,24 @@
     ['github', /(?<![\w-])(?<pre>gh[pousr]_)[A-Za-z0-9]{30,}/g],
     ['github', /(?<![\w-])(?<pre>github_pat_)\w{40,}/g],
     ['slack', /(?<![\w-])(?<pre>xox[abposr]-)[A-Za-z0-9-]{10,}/g],
+    ['slack', /(?<![\w.-])(?<pre>(?:xoxe\.)?xapp-)\d-[A-Z0-9]{8,14}-\d{10,14}-[A-Za-z0-9]{32,64}(?![\w-])/g],
     ['slack-webhook', /(?<pre>https:\/\/hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]{20,}/g],
     ['discord-webhook', /(?<pre>https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/)\d+\/[\w-]{30,}/g],
+    ['discord-bot', /(?<![\w.-])[MNO][\w-]{22,26}\.[\w-]{6}\.[\w-]{27,43}(?![\w.-])/g, value => secretDiscord(value)],
     ['aws', /(?<![A-Za-z0-9])(?<pre>AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g],
     ['aws-secret', /(?<=(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}[\s,;:|"'=]{1,6})[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g],
     ['google', /(?<![\w-])(?<pre>AIza)[\w-]{35}(?![\w-])/g],
     ['google-oauth', /(?<![\w-])(?<pre>ya29\.)[\w-]{20,}/g],
     ['google-oauth', /(?<![\w-])(?<pre>GOCSPX-)[\w-]{20,}/g],
-    ['gitlab', /(?<![\w-])(?<pre>gl(?:pat|ptt)-)[\w-]{20,}/g],
+    ['gitlab', /(?<![\w-])(?<pre>gl(?:pat|ptt|rt|rtr|dt|cbt|jsrt|oas|ft|imt|agent|wt|soat|ffct)-)[\w-]{20,}/g, value => secretPrefixed(value)],
+    ['vault', /(?<![\w.-])(?<pre>hv[sbr]\.)[\w-]{24,}(?:\.[\w-]+)?(?![\w.-])/g, value => secretPrefixed(value)],
+    ['databricks', /(?<![\w-])(?<pre>dapi)[a-f0-9]{32}(?![\w-])/g, () => true],
+    ['notion', /(?<![\w-])(?<pre>ntn_)[A-Za-z0-9]{40,}(?![\w-])/g, value => secretPrefixed(value)],
+    ['cloudflare', /(?<![\w-])(?<pre>cf(?:ut|at|k)_)[A-Za-z0-9]{40}[a-f0-9]{8}(?![\w-])/g, value => secretPrefixed(value)],
+    ['azure-storage', /(?<lead>(?<![\w])AccountKey=)[A-Za-z0-9+/]{86}==(?=$|[\s;,"'<>])/gi, () => true],
+    ['telegram-bot', /(?<![\w:-])\d{6,12}:AA[\w-]{33}(?![\w-])/g, () => true],
+    // SK identifies a Twilio API key. Its unprefixed secret is too generic for a format rule.
+    ['twilio', /(?<![\w-])(?<pre>SK)[a-fA-F0-9]{32}(?![\w-])/g, () => true],
     ['stripe', /(?<![\w-])(?<pre>(?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{16,}/g],
     ['stripe-webhook', /(?<![\w-])(?<pre>whsec_)[A-Za-z0-9+/=]{20,}/g],
     ['npm', /(?<![\w-])(?<pre>npm_)[A-Za-z0-9]{36,}/g],
@@ -215,8 +225,27 @@
   // Kinds whose placeholder names only the kind; the generic kind names nothing.
   const SECRET_BARE = new Set(['password', 'private-key', 'totp', 'recovery-code', 'url-param']);
   // Every rule needs one of these (a digit in the value, a private-key header, a parameter, a URL password, a label's
-  // colon, an UPPER_SNAKE name): text without any is skipped at once.
-  const SECRET_HINT = /\d|PRIVATE KEY|[=:@_]/;
+  // colon, an UPPER_SNAKE name, or a format that may contain only letters): text without any is skipped at once.
+  const SECRET_HINT = /\d|PRIVATE KEY|[=:@_]|hv[sbr]\.|gl(?:pat|ptt|rt|rtr|dt|cbt|jsrt|oas|ft|imt|agent|wt|soat|ffct)-|dapi|SK|[MNO][A-Za-z_-]{22,26}\./;
+
+  // A Discord bot token's first segment encodes a decimal user id, not an arbitrary base64 document or hash.
+  function secretDiscord(value) {
+    const head = value.split('.')[0];
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let bits = 0;
+    let width = 0;
+    let digits = 0;
+    for (const char of head) {
+      bits = (bits << 6) | alphabet.indexOf(char);
+      width += 6;
+      if (width < 8) continue;
+      width -= 8;
+      const byte = (bits >>> width) & 255;
+      if (byte < 48 || byte > 57) return false;
+      digits++;
+    }
+    return digits >= 17 && digits <= 20 && (bits & ((1 << width) - 1)) === 0;
+  }
 
   function secretLuhn(digits) {
     let sum = 0;
@@ -270,6 +299,15 @@
     const parts = bare.split(/[-_./+]+/).filter(Boolean);
     if (parts.length >= 2 && parts.every(part => /^[A-Za-z]+$/.test(part) || /^\d+$/.test(part))) return false;
     return secretEntropy(bare) >= 3.5;
+  }
+
+  // Keep recognizable prose and environment-style word sequences out of distinctive prefix rules.
+  function secretPrefixed(value) {
+    const body = value.replace(/^(?:gl\w+-|hv[sbr]\.|ntn_|cf\w+_)/, '');
+    const words = body.split(/[-_.]+/);
+    if (words.length >= 3 && words.every(word => /^[a-z]{3,}$/i.test(word) || /^\d+$/.test(word))) return false;
+    if (/^(?:authentication|configuration|documentation|reference|example|production|runner|west|east)+$/i.test(body)) return false;
+    return true;
   }
 
   /** The default format check: the part after the public prefix mixes letters and digits and is not dashed words. */
@@ -2017,23 +2055,107 @@
   // (formClass: sign_in or purchase with a password or payment field, submit_safe for a search field or a safe submit
   // button label, else submit), or outside any form submit_safe for a search field and submit otherwise. 'forbid' when
   // the request's additions forbid the field or its form's submit button; null for a field Enter does not submit.
-  function enterClass(el) {
+  // HTML implicit submission uses the first associated submit button in tree order, even when disabled.
+  // Image inputs are absent from form.elements; form-associated controls may live outside the form.
+  // null means no implicit submission; {submitter: null} means the form itself submits without a button.
+  function implicitSubmitter(form, focused) {
+    if (!form || focused?.form !== form) return null;
+    const button = Array.from(form.getRootNode().querySelectorAll('button,input'))
+      .find(node => node.form === form && ['submit', 'image'].includes(node.type));
+    if (button) return button.matches(':disabled') ? null : { submitter: button };
+    const blocking = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'date', 'month', 'week',
+      'time', 'datetime-local', 'number']);
+    const fields = Array.from(form.elements).filter(node => node.tagName === 'INPUT' && blocking.has(node.type));
+    return fields.length > 1 ? null : { submitter: null };
+  }
+
+  function ordinaryForm(form) {
+    if (!form) return false;
+    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''} ${form.getAttribute('action') ?? ''}`;
+    return /newsletter|contact|search|filter/i.test(names)
+      || /newsletter|contact us|send (?:a )?(?:message|feedback)/i.test(form.textContent ?? '');
+  }
+
+  function purchaseForm(form) {
+    if (!form) return false;
+    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''} ${form.getAttribute('action') ?? ''}`;
+    if (ordinaryForm(form)) return false;
+    return (form.hasAttribute('action') && purchasePage({ path: new URL(form.action, location.href).pathname }))
+      || /checkout|payment|billing|order/i.test(names)
+      || Array.from(form.elements ?? []).some(field => paymentField(field)
+        || /(?:^|[\s_.-])(?:order|cart)[_.-]?(?:id|number|total)(?:$|[\s_.-])/i.test(`${field.name ?? ''} ${field.id ?? ''}`))
+      || /order summary|place order|confirm purchase|payment details/i.test(form.textContent ?? '');
+  }
+
+  function activationRisk(el) {
+    const role = roleOf(el);
+    const label = labelOf(el);
+    let risk = gatedRisk(el, role, label, riskOf(el, role, label, lastConsent?.kinds.get(el)),
+      Boolean(lastConsent?.kinds.get(el)), (currentPurchase || purchaseForm(el.form)) && !ordinaryForm(el.form));
+    if (el.form && ['submit', 'image'].includes(el.type)) {
+      const url = new URL(el.hasAttribute('formaction') ? el.formAction : el.form.action, location.href);
+      if (!onApprovedSite(url)) return { cls: 'forbid' };
+      if ((el.hasAttribute('formaction') || el.form.hasAttribute('action'))
+        && purchasePage({ path: url.pathname }) && !navigationRegion(el)) risk = { ...risk, cls: 'purchase' };
+    }
+    return risk;
+  }
+
+  // All activation paths refresh contextual gates at their final boundary, after input has yielded.
+  function finalActivation(el, { submit = false, focused = false, approved = false, initialRisk = null, automatic = false } = {}) {
+    observe({ blocks: false });
+    if (!el?.isConnected || (focused && deepActiveElement() !== el)) throw new PageError('stale', 'The activation target changed');
+    if (submit) {
+      const resolved = implicitSubmitter(el.form, el);
+      if (el.form && !resolved) return null;
+      const cls = enterClass(el);
+      if (initialRisk && cls !== initialRisk.cls && severer(initialRisk.cls, cls) === cls) {
+        throw new PageError('blocked_risky', 'The form activation risk increased');
+      }
+      if (cls === 'secret' || cls === 'forbid' || !permits(cls)) {
+        throw new PageError('blocked_risky', 'Click the form’s submit button for approval, or ask the user to submit it');
+      }
+      return resolved;
+    }
+    const risk = activationRisk(el);
+    if (initialRisk && ((risk.secret && !initialRisk.secret && gateSettings.secret)
+      || (risk.cls !== initialRisk.cls && severer(initialRisk.cls, risk.cls) === risk.cls))) {
+      throw new PageError('blocked_risky', 'The control activation risk increased');
+    }
+    const sameApproval = approved && risk.cls === initialRisk?.cls && Boolean(risk.secret) === Boolean(initialRisk?.secret);
+    if ((risk.secret && gateSettings.secret && !sameApproval) || risk.cls === 'forbid'
+      || (!dispatchable(risk) && !sameApproval && !(automatic && risk.cls === 'reversible'))) {
+      throw new PageError('blocked_risky', 'Click the control for approval; its activation risk changed or is not cleared');
+    }
+    return el;
+  }
+
+  function enterClass(el, purchase = currentPurchase) {
     if (el.tagName !== 'INPUT' || NOT_TEXT_INPUT.includes(el.type)) return null;
-    if (el.type === 'password') return 'sign_in';
-    if (paymentField(el)) return 'purchase';
+    const form = el.form;
+    const resolved = form ? implicitSubmitter(form, el) : null;
+    if (form && !resolved) return null;
+    const fieldClass = el.type === 'password' ? 'sign_in' : paymentField(el) ? 'purchase' : null;
     const names = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder, el.labels?.[0]?.textContent]
       .filter(name => typeof name === 'string' && name).join(' ');
     const search = el.type === 'search' || el.getAttribute('role') === 'searchbox'
       || Boolean(el.closest('[role="search"],search')) || SEARCH_FIELD.test(` ${names.slice(0, 300)} `);
-    const form = el.form;
-    const submitter = form ? Array.from(form.elements ?? []).slice(0, 500)
-      .find(field => (field.type === 'submit' || field.type === 'image') && !field.disabled) : null;
+    const submitter = resolved?.submitter;
     const submitLabel = submitter ? labelOf(submitter) : '';
     if (forbidden(names) || (submitLabel && forbidden(submitLabel))) return 'forbid';
-    if (!form) return search && !pageSensitive() ? 'submit_safe' : 'submit';
+    if (!form) return fieldClass ?? (search && !pageSensitive() ? 'submit_safe' : 'submit');
+    // Implicit submission clicks this button too, so its purchase and credential gates apply to Enter.
+    if (submitter) {
+      const risk = activationRisk(submitter);
+      if (risk?.cls === 'forbid') return 'forbid';
+      if (risk?.secret && gateSettings.secret) return 'secret';
+      if (risk?.cls === 'purchase') return 'purchase';
+    }
+    if (fieldClass) return fieldClass;
     // The submit button's own label classes count as they do for a click on it (a "Delete" button stays delete).
     const fromLabel = submitLabel ? labelClass(submitLabel) : null;
     const cls = formClass(form, search && !fromLabel ? 'Search' : submitLabel);
+    if (!submitter && purchaseForm(form) && !search && !navigationRegion(el)) return severer(cls, 'purchase');
     return fromLabel ? severer(fromLabel, cls) : cls;
   }
 
@@ -2619,6 +2741,7 @@
   // `secret`. The worker's settings (useGates) say which classes ask the user; a gated control runs only with an
   // approval the worker minted when the user clicked Approve once (approvalHolds), rechecked here at dispatch.
   let gateSettings = { purchase: true, secret: true, level: true };
+  let currentPurchase = false;
   // An eye toggle's whole name: show, hide, reveal, toggle or unmask (the password), visibility, or an eye icon.
   const EYE_TOGGLE = /^(?:(?:show|hide|reveal|toggle|unmask|view)(?:\s+(?:password|passcode|pin|key|token|secret|it))?|(?:toggle\s+)?(?:password\s+)?visibility|[👁️\s]+|eye)$/iu;
 
@@ -2672,7 +2795,7 @@
   // most) is named checkout, payment or billing (class, id or aria-label words).
   function checkoutRegion(el) {
     const form = el.form ?? el.closest('form');
-    if (form && Array.from(form.querySelectorAll('input,select,textarea')).slice(0, 200).some(field => paymentField(field))) return true;
+    if (form && purchaseForm(form)) return true;
     for (let node = el.parentElement, depth = 0; node && depth < 8; node = node.parentElement, depth++) {
       const words = attributeTokens(`${node.getAttribute('class') ?? ''} ${node.id ?? ''} ${node.getAttribute('aria-label') ?? ''}`);
       if (words.some(word => word === 'checkout' || word === 'payment' || word === 'payments' || word === 'billing')) return true;
@@ -2691,7 +2814,7 @@
   // The risk of one control under the page rules (see above); `risk` unchanged when no rule applies. `region` (an
   // object) receives the control's region on a purchase page: 'checkout' or 'navigation'.
   function gatedRisk(el, role, label, risk, consent, purchase, region = null) {
-    if (!risk || ['forbid', 'sign_in', 'consent_accept'].includes(risk.cls) || consent) return risk;
+    if (!risk || ['forbid', 'consent_accept'].includes(risk.cls) || consent) return risk;
     const realLink = el.tagName === 'A' && el.hasAttribute('href') && !/^\s*(?:#|javascript:)/i.test(el.getAttribute('href') ?? '#');
     const button = role === 'button' || role === 'tab' || (role === 'link' && !realLink)
       || ((el.type === 'submit' || el.type === 'image') && Boolean(el.form));
@@ -2699,13 +2822,13 @@
     const names = gateNames(el, label);
     const exempt = names.some(name => purchaseExempt(name));
     let next = risk;
-    if (purchase && !exempt && next.cls !== 'purchase') {
+    if (risk.cls !== 'sign_in' && purchase && !exempt && next.cls !== 'purchase') {
       const navigation = navigationRegion(el);
       const checkout = !navigation && checkoutRegion(el);
       if (region) region.value = navigation ? 'navigation' : checkout ? 'checkout' : null;
       if (names.some(name => purchaseControl(name, { checkout, navigation }))) next = { cls: 'purchase', gate: 'purchase' };
     }
-    if (!exempt && (role === 'button' || role === 'tab') && inDialog(el)) {
+    if (risk.cls !== 'sign_in' && !exempt && (role === 'button' || role === 'tab') && inDialog(el)) {
       const dialog = el.closest(DIALOG);
       if (dialog && COMMIT_DIALOG.test(cleanText(dialog.textContent ?? '').slice(0, 2000)) && severer(next.cls, 'delete') === 'delete') {
         next = { cls: 'delete', gate: 'delete' };
@@ -2720,12 +2843,18 @@
   function applyGates(controls, text) {
     // A purchase page in another document of the tab (an approved frame, or the top seen from one) counts here too.
     const purchase = purchasePage({ path: location.pathname, text, payment: pagePayment() }) || pageContext.purchase;
+    currentPurchase = purchase;
     for (const control of controls) {
       const el = targets.get(control.id);
       const risk = targetRisks.get(control.id);
       if (!el || !risk) continue;
+      if (control.filled === true) {
+        const enter = enterClass(el, purchase);
+        if (enter) control.enter = enter === 'forbid' ? 'destructive' : enter;
+      }
       const region = {};
-      const next = gatedRisk(el, control.role, control.label, risk, control.consent === true, purchase, region);
+      const next = gatedRisk(el, control.role, control.label, risk, control.consent === true, (purchase || purchaseForm(el.form)) && !ordinaryForm(el.form), region);
+      if (ordinaryForm(el.form)) region.value = 'navigation';
       if (region.value) control.region = region.value;
       if (next === risk) continue;
       targetRisks.set(control.id, next);
@@ -6374,9 +6503,7 @@
       control.checked = el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true';
     } else if (['INPUT', 'TEXTAREA'].includes(el.tagName)) {
       control.filled = Boolean(el.value);
-      // A filled single-line field: what pressing Enter in it would submit (enterClass), for the host's submit_field.
-      const enter = control.filled ? enterClass(el) : null;
-      if (enter) control.enter = enter === 'forbid' ? 'destructive' : enter;
+      // Enter is classified in applyGates, once the page's purchase facts are known.
     }
     // A field that holds a secret is never offered (the runtime drops sensitive controls); a password field shown as
     // text by a show-password toggle stays a password field (a fill target only at testing).
@@ -6921,7 +7048,7 @@
             if (['left', 'top', 'right', 'bottom'].some(side => Math.abs(now[side] - was[side]) > 1)) {
               throw new PageError('target_unavailable', 'The control is moving; observe again after it settles');
             }
-            if (!approved && !automaticNuisance && !dispatchable(riskOf(el, roleOf(el), labelOf(el), lastConsent?.kinds.get(el)))) throw new PageError('blocked_risky', 'The control changed before the click');
+
             if (pageContext.frame || typeof chrome !== 'undefined' && chrome.runtime?.id) {
               if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) throw new PageError('target_unavailable', 'Frame presentation verification is unavailable');
               const reply = await chrome.runtime.sendMessage({ kind: 'fai.framePoint', point });
@@ -6929,10 +7056,12 @@
               if (nuisanceProof && !nuisanceProofHolds(nuisanceProof, el)) throw new PageError('target_unavailable', 'The automatic popup candidate changed during frame verification');
               if (targetIdentity(el) !== identity || assessActionability(press, localPoint).state !== 'ready') throw new PageError('stale', 'The control changed during frame verification');
             }
+            finalActivation(el, { approved, initialRisk: risk, automatic: automaticNuisance });
             return true;
           };
           if (realInput()) {
             const { stale, unavailable } = await realInput().click(press, { point, fragment: initial.fragment, stillValid,
+              beforeActivation: () => finalActivation(el, { approved, initialRisk: risk, automatic: automaticNuisance }),
               explicitClick: automaticNuisance || el.tagName === 'A' || control.role === 'link' });
             if (stale) throw new PageError('stale', 'The control changed before the click');
             if (unavailable) throw new PageError('target_unavailable', 'Target is unavailable before the click');
@@ -7025,12 +7154,17 @@
       case 'submit_field': {
         // Enter in a filled text field: allowed only as what its form submit amounts to (enterClass), at the level
         // that holds that class (submit_safe at interactive, submit at full), never into a password or payment form.
-        const cls = el ? enterClass(el) : null;
-        if (!cls) throw new PageError('unsupported', 'Enter does not submit this control');
-        if (cls === 'forbid') throw new PageError('blocked_risky', 'Submission forbidden by the request guardrails');
-        if (!permits(cls)) throw new PageError('blocked_risky', blockedMessage(cls));
         const navigation = globalThis.navigation;
         const form = el.form ?? null;
+        if (form && !implicitSubmitter(form, el)) throw new PageError('unsupported', 'This form does not submit implicitly');
+        const checkedSubmit = { cls: enterClass(el) };
+        finalActivation(el, { submit: true, initialRisk: checkedSubmit });
+        const submit = () => {
+          if (!form || submitEvent) return;
+          if (el.form !== form) throw new PageError('stale', 'The form changed before submission');
+          const resolved = finalActivation(el, { submit: true, focused: true, initialRisk: checkedSubmit });
+          if (resolved) form.requestSubmit(resolved.submitter ?? undefined);
+        };
         let navigateEvent = null;
         let submitEvent = null;
         const onNavigate = event => { navigateEvent = event; };
@@ -7039,25 +7173,24 @@
         form?.addEventListener('submit', onSubmit);
         try {
           if (realInput()) {
-            // A synthetic Enter never submits by itself: implicit submission is run here, unless the page handled the
-            // key (a search box that routes in script) or already submitted. As the browser does it: a click on the
-            // form's default button (its own handlers run), else the form's submit.
-            await realInput().enter(el, () => {
-              if (!form || submitEvent) return;
-              const button = Array.from(form.elements ?? []).slice(0, 500)
-                .find(field => (field.type === 'submit' || field.type === 'image') && !field.disabled);
-              if (button) realInput().keyboardClick(button);
-              else form.requestSubmit();
-            }, activationGuard(el));
+            // Implicit submission is guarded here, unless the page handled the key or already submitted. Binding
+            // requestSubmit to the checked default keeps its formaction and the activation check together.
+            const validateField = activationGuard(el);
+            await realInput().enter(el, submit, async () => {
+              await validateField();
+              observe({ blocks: false });
+              finalActivation(el, { submit: true, initialRisk: checkedSubmit });
+              return true;
+            });
           } else {
             el.focus({ preventScroll: true });
             const init = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
-            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init));
-            el.dispatchEvent(new KeyboardEvent('keypress', init));
+            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init))
+              && el.dispatchEvent(new KeyboardEvent('keypress', init));
             el.dispatchEvent(new KeyboardEvent('keyup', init));
             // A synthetic keydown never submits by itself: the browser's implicit submission is run explicitly, unless
             // the page handled the key (a search box that routes in script).
-            if (proceed && form && !submitEvent) form.requestSubmit();
+            if (proceed && form && !submitEvent) submit();
           }
         } finally {
           navigation?.removeEventListener?.('navigate', onNavigate);
@@ -7105,15 +7238,8 @@
         } else {
           at = deepActiveElement() ?? document.body;
         }
-        // Space activates a focused button, checkbox or link: only one this page offered and the level allows.
-        if (key.name === 'Space' && !key.modifier && at !== document.body && at !== document.documentElement && !textEntry(at)) {
-          const id = [...targets.entries()].find(([, node]) => node === at)?.[0];
-          const risk = id === undefined ? null : targetRisks.get(id);
-          if (!risk || !dispatchable(risk) || forbidden(labelOf(at))) {
-            throw new PageError('blocked_risky', 'Space would activate a control that is not cleared at this level');
-          }
-        }
         const activation = key.name === 'Space' && !key.modifier && at !== document.body && at !== document.documentElement && !textEntry(at);
+        const keyboardRisk = targetRisks.get([...targets].find(([, node]) => node === at)?.[0]);
         const identity = activation ? targetIdentity(at) : null;
         const validateActivation = async () => {
           if (!activation) return true;
@@ -7125,16 +7251,20 @@
             const reply = await chrome.runtime.sendMessage({ kind: 'fai.framePoint', point: current.point });
             if (!reply?.ok || !reply.valid || assessActionability(at).state !== 'ready' || targetIdentity(at) !== identity) throw new PageError('target_unavailable', 'The keyboard target is unavailable');
           }
+          finalActivation(at, { focused: true, initialRisk: keyboardRisk });
           return true;
         };
         const mods = { shift: key.shift, ctrl: key.ctrl, meta: key.meta };
         await validateActivation();
-        if (realInput()) await realInput().press(at, key.name, mods, validateActivation);
+        if (realInput()) await realInput().press(at, key.name, mods, validateActivation, () => {
+          if (activation) finalActivation(at, { focused: true, initialRisk: keyboardRisk });
+        });
         else {
           const init = { key: key.name === 'Space' ? ' ' : key.name, bubbles: true, cancelable: true, composed: true,
             shiftKey: key.shift, ctrlKey: key.ctrl, metaKey: key.meta };
-          at.dispatchEvent(new KeyboardEvent('keydown', init));
+          const proceeded = at.dispatchEvent(new KeyboardEvent('keydown', init));
           at.dispatchEvent(new KeyboardEvent('keyup', init));
+          if (activation && proceeded) { await validateActivation(); at.click(); }
         }
         break;
       }

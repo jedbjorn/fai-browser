@@ -25,7 +25,7 @@ import { buildFirefox, GECKO_ID } from './build-firefox.mjs';
 import { releaseVersion, ROOT } from './package.mjs';
 import { inspectXpi } from '../src/launcher/addon.js';
 
-export const WEB_EXT = 'web-ext@8';
+export const WEB_EXT = join(ROOT, 'scripts', 'firefox-tools', 'node_modules', 'web-ext', 'bin', 'web-ext.js');
 export const CREDENTIAL_NAMES = ['WEB_EXT_API_KEY', 'WEB_EXT_API_SECRET'];
 export const KEY_HELP = `Missing AMO API credentials. Sign in at https://addons.mozilla.org/developers/addon/api/key/ with
 the Firefox account that owns FAI Browser and generate them; then either export WEB_EXT_API_KEY (the JWT issuer) and
@@ -65,7 +65,7 @@ export async function credentialEnv(env = process.env, { platform = process.plat
 
 /** The web-ext command line (no credentials: web-ext reads WEB_EXT_API_KEY and WEB_EXT_API_SECRET itself). */
 export function signCommand({ sourceDir, artifactsDir }) {
-  return ['npx', '--yes', WEB_EXT, 'sign', '--channel', 'unlisted', '--source-dir', sourceDir,
+  return [process.execPath, WEB_EXT, 'sign', '--channel', 'unlisted', '--source-dir', sourceDir,
     '--artifacts-dir', artifactsDir, '--no-input'];
 }
 
@@ -114,7 +114,7 @@ export async function signFirefox({ root = ROOT, env = process.env, dryRun = fal
 
 function runCommand([program, ...args], { env }) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn(program, args, { env, stdio: 'inherit', shell: process.platform === 'win32' });
+    const child = spawn(program, args, { env, stdio: 'inherit' });
     child.on('error', reject);
     child.on('exit', code => (code === 0 ? resolveRun() : reject(new Error(`web-ext sign exited with ${code}`))));
   });

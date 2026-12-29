@@ -3761,7 +3761,7 @@ test('fill_secret: asked every time (credential asks off too), the card shows ha
   assert.equal((await h.waitFor(m => m.type === 'result' && m.id === raw)).error.code, 'unsupported');
   assert.equal(h.pageArgs.filter(c => c.method === 'execute').length, 0);
   h.pageExecute = () => ({ fromUrl: `${ORIGIN}/`, target: { id: '1', role: 'textbox', label: 'API key' }, settle: { reason: 'quiet', ms: 1 },
-    fill: { kept: true, empty: false }, observation: { revision: 'doc:9', documentId: 'doc', url: `${ORIGIN}/`,
+    fill: { kept: true, empty: false, corrected: true }, observation: { revision: 'doc:9', documentId: 'doc', url: `${ORIGIN}/`,
       title: 'Fixture', text: 'Saved', controls: [], blocks: [], viewport: { width: 100, height: 100, dpr: 1 } } });
   const run = h.command('execute', { action: { type: 'fill_secret', target: '1', handle: '1', approvalId },
     expectedRevision: observation.revision, level: 'reversible' });
@@ -3770,7 +3770,7 @@ test('fill_secret: asked every time (credential asks off too), the card shows ha
   const call = h.pageArgs.filter(c => c.method === 'execute').at(-1);
   assert.deepEqual(call.args[0], { type: 'fill_secret', target: '1', text: FAKE_KEY }, 'page.js gets the value, no handle, no id');
   assert.deepEqual(call.approval, { target: '1', cls: 'secret', labelHash: 'h-api', kind: 'fill_secret' });
-  assert.deepEqual(ran.result.fill, { kept: true, empty: false, holds: '[secret:1]' });
+  assert.deepEqual(ran.result.fill, { kept: true, empty: false, corrected: true, holds: '[secret:1]' });
   assert.equal(JSON.stringify(h.sent).includes(FAKE_KEY), false, 'the daemon never sees the value');
 });
 

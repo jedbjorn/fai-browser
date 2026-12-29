@@ -234,6 +234,32 @@ export class AgentSession {
   }
 
   async register() {
+    if (!this.registration) {
+      this.registration = this.registerSession().finally(() => { this.registration = null; });
+    }
+    return this.registration;
+  }
+
+  // A retried create must have an owner before it reaches the daemon, not after its approval arrives.
+  async reconnectForRequest(client, signal) {
+    if (this.disabled || this.stopped) return;
+    await this.registration?.catch(() => {});
+    await this.verifyDaemon(client);
+    this.client = client;
+    const id = this.sessionId;
+    if (id) {
+      try {
+        await client.request('POST', `/v1/sessions/${encodeURIComponent(id)}/update`, {}, { timeoutMs: 5_000, signal });
+        return;
+      } catch (error) {
+        if (error?.code !== 'unknown_session') throw error;
+        if (this.sessionId === id) this.forget({ keepPrevious: true });
+      }
+    }
+    await this.register();
+  }
+
+  async registerSession() {
     const client = await this.ensureClient();
     const response = await client.request('POST', '/v1/sessions', withoutUndefined({
       host: this.host,
@@ -281,13 +307,15 @@ export class AgentSession {
         await this.rest(null);
         continue;
       }
+      let pollingSession = null;
       try {
         await this.ensureClient();
         if (!this.sessionId) await this.register();
         const body = { maxMs: this.pollMs, wake: this.capability, wakeReason: this.wakeReason };
         if (this.lastToolCallAt && this.lastToolCallAt !== this.sentToolCallAt) body.lastToolCallAt = this.lastToolCallAt;
         if (this.hostSessionId) body.hostSessionId = this.hostSessionId;
-        const response = await this.client.request('POST', `/v1/sessions/${encodeURIComponent(this.sessionId)}/poll`, body,
+        pollingSession = this.sessionId;
+        const response = await this.client.request('POST', `/v1/sessions/${encodeURIComponent(pollingSession)}/poll`, body,
           { timeoutMs: this.pollMs + 10_000, signal: this.abort.signal });
         this.sentToolCallAt = body.lastToolCallAt ?? this.sentToolCallAt;
         backoff = this.backoffMinMs;
@@ -320,6 +348,7 @@ export class AgentSession {
           break;
         }
         if (error?.status === 404 && error.code === 'unknown_session') {
+          if (pollingSession && pollingSession !== this.sessionId) continue;
           // Dropped (no poll for a while) or a restarted daemon: register again at once, as itself if it can.
           this.forget({ keepPrevious: true });
           continue;

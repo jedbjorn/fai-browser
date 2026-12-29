@@ -69,7 +69,7 @@
     "smoke:firefox": "node scripts/firefox-smoke.mjs",
     "detect:firefox": "node scripts/manual-firefox-detection.mjs",
     "smoke:launcher": "node scripts/launcher-smoke.mjs",
-    "lint:firefox": "node scripts/build-firefox.mjs && npx --yes web-ext@8 lint --self-hosted --source-dir dist/firefox",
+    "lint:firefox": "node scripts/build-firefox.mjs && npm ci --prefix scripts/firefox-tools --ignore-scripts && node scripts/firefox-tools/node_modules/web-ext/bin/web-ext.js lint --self-hosted --source-dir dist/firefox",
     "package": "node scripts/package.mjs",
     "sign:firefox": "node scripts/sign-firefox.mjs",
     "bench": "node scripts/bench.mjs --fake",
