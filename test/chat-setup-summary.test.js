@@ -26,7 +26,7 @@ test('setup summary: every provider ready', async t => {
 });
 
 test('setup summary: the ones that cannot each get their fixed fix line', async t => {
-  const text = await summary(t, { claude: { signedIn: false }, opencode: { version: '2.3.0' } });
+  const text = await summary(t, { claude: { signedIn: false }, opencode: { version: '1.19.5' } });
   assert.deepEqual(text.split('\n'), [
     'FAI chats: ChatGPT (Codex) can start a chat now (the Chat button in the browser).',
     `  ${CHAT_CODES.chat_signed_out('claude')}`,

@@ -7,7 +7,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OPENCODE_CONFIG_ARGS, createOutputParser, findProgram, modelsCommand, opencodeEnv, opencodeServers, parseModels, parseVersion,
+import { createOutputParser, findProgram, modelsCommand, opencodeEnv, parseModels, parseVersion,
   signedIn, turnCommand, versionSupported } from '../src/chat-providers.js';
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'chat-output');
@@ -30,9 +30,8 @@ test('parsers: each fixture gives its conversation id, the completed agent messa
     ['codex', 'linux-codex-resume.jsonl', ['<string len=7>'], true],
     ['codex', 'macos-codex-turn.jsonl', ['<string len=90>', '<string len=436>'], true],
     ['codex', 'windows-codex-turn.jsonl', ['<string len=114>', '<string len=341>'], true],
-    ['opencode', 'linux-opencode-turn.jsonl', ['<string len=282>'], null],
-    ['opencode', 'macos-opencode-turn.jsonl', ['<string len=480>'], null],
-    ['opencode', 'windows-opencode-turn.jsonl', ['<string len=565>'], null],
+    ['opencode', 'opencode-2.6.3/run-real.stdout', ['Bonjour café.'], null],
+    ['opencode', 'opencode-2.6.3/resume-real.stdout', ['Bonjour café.'], null],
   ];
   for (const [provider, file, expected, end] of cases) {
     const events = parse(provider, file);
@@ -58,11 +57,7 @@ test('parsers: a failed turn gives the program\'s own error and no message made 
   assert.deepEqual(ofType(refused, 'error').map(event => event.message), ['<string len=73>', '<string len=73>']);
   assert.deepEqual(ofType(refused, 'end'), [{ type: 'end', ok: false }]);
 
-  const providerError = parse('opencode', 'linux-opencode-provider-error.jsonl');
-  assert.equal(ofType(providerError, 'error').length, 1);
-  const binary = parse('opencode', 'windows-opencode-binary-refused.jsonl');
-  assert.deepEqual(ofType(binary, 'error'), [{ type: 'error', message: '<string len=74>' }]);
-  assert.deepEqual(messages(binary), ['<string len=181>'], 'the agent still answers after OpenCode\'s error');
+
 });
 
 test('parsers: tool calls, thinking, tool results and unknown output give nothing', () => {
@@ -83,7 +78,7 @@ test('parsers: tool calls, thinking, tool results and unknown output give nothin
     { type: 'tool_use' }, { type: 'text', text: 'b' }] } })).map(event => event.text), ['a', 'b']);
 });
 
-test('versions: parsed from each program\'s --version; discovery\'s versions or newer; OpenCode below 2', () => {
+test('versions: parsed from each program\'s --version; discovery\'s versions or newer; OpenCode 2 or later', () => {
   assert.deepEqual(parseVersion('2.1.325 (Claude Code)'), [2, 1, 325]);
   assert.deepEqual(parseVersion('codex-cli 0.169.0'), [0, 169, 0]);
   assert.equal(parseVersion('no version'), null);
@@ -92,10 +87,12 @@ test('versions: parsed from each program\'s --version; discovery\'s versions or 
   assert.equal(versionSupported('claude', [3, 0, 0]), true);
   assert.equal(versionSupported('codex', [0, 169, 0]), true);
   assert.equal(versionSupported('codex', [0, 168, 99]), false);
-  assert.equal(versionSupported('opencode', [1, 19, 5]), true);
-  assert.equal(versionSupported('opencode', [1, 20, 0]), true);
+  assert.equal(versionSupported('opencode', [1, 19, 5]), false);
+  assert.equal(versionSupported('opencode', [1, 20, 0]), false);
   assert.equal(versionSupported('opencode', [1, 19, 4]), false);
-  assert.equal(versionSupported('opencode', [2, 3, 0]), false, 'OpenCode 2.x is feature #9');
+  assert.equal(versionSupported('opencode', [2, 3, 0]), true);
+  assert.equal(versionSupported('opencode', [2, 0, 0]), true);
+  assert.equal(versionSupported('opencode', [3, 0, 0]), true);
   assert.equal(versionSupported('claude', null), false);
 });
 
@@ -226,39 +223,27 @@ test('a header value that would read as an option or carries control characters 
 });
 
 test('OpenCode: the exact argument list, its isolation settings (decision #43), and --session by id', () => {
-  const linux = turnCommand('opencode', { ...BASE, platform: 'linux', model: 'ollama-cloud/deepseek-v4.1-flash:1017',
-    opencodeServers: ['dev_browser', 'fai-browser', '__proto__'] });
-  assert.deepEqual(linux.args, ['run', '--pure', '--format', 'json', '--agent', 'fai-browser-chat',
+  const linux = turnCommand('opencode', { ...BASE, platform: 'linux', model: 'ollama-cloud/deepseek-v4.1-flash:1017' });
+  assert.deepEqual(linux.args, ['run', '--standalone', '--format', 'json', '--agent', 'fai-browser-chat',
     '-m', 'ollama-cloud/deepseek-v4.1-flash:1017', '--', '[FAI Browser] hi']);
   assert.equal(linux.env.XDG_CONFIG_HOME, undefined, 'the user\'s own config folder stays: their providers are kept');
   assert.equal(linux.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1');
-  const only = { tools: { '*': false, 'fai_*': true }, permission: { '*': 'deny', 'fai_*': 'allow' } };
   const config = JSON.parse(linux.env.OPENCODE_CONFIG_CONTENT);
-  assert.deepEqual(config, {
-    $schema: 'https://opencode.ai/config.json',
-    // Every MCP server of the user's is switched off by name; FAI's own is the one left on.
-    mcp: { dev_browser: { enabled: false }, 'fai-browser': { enabled: false }, ['__proto__']: { enabled: false },
-      fai: { type: 'local', command: ['/usr/bin/node', '/fai/src/mcp-main.js'], enabled: true } },
-    ...only, instructions: ['/home/u/FAI-Local-Chats/AGENTS.md'],
-    agent: { 'fai-browser-chat': { mode: 'primary', description: 'FAI Browser chat', ...only } } });
-  assert.ok(Object.hasOwn(config.mcp, '__proto__'), 'a server named __proto__ is switched off too');
+  assert.equal(linux.env.OPENCODE_DISABLE_CLAUDE_CODE, '1');
+  assert.deepEqual(config.mcp.servers.fai, { type: 'local', command: ['/usr/bin/node', '/fai/src/mcp-main.js'],
+    codemode: false, pool: false });
+  assert.deepEqual(config.instructions, ['/home/u/FAI-Local-Chats/AGENTS.md']);
+  assert.deepEqual(config.agents['fai-browser-chat'].permissions, [
+    { action: '*', resource: '*', effect: 'deny' }, { action: 'fai_*', resource: '*', effect: 'allow' }]);
   const windows = turnCommand('opencode', { ...BASE, platform: 'win32', model: 'p/m', conversationId: 'ses_1' });
-  assert.deepEqual(windows.args, ['run', '--pure', '--format', 'json', '--agent', 'fai-browser-chat', '-m', 'p/m',
+  assert.deepEqual(windows.args, ['run', '--standalone', '--format', 'json', '--agent', 'fai-browser-chat', '-m', 'p/m',
     '--session', 'ses_1', '--', '[FAI Browser] hi']);
-  assert.deepEqual(Object.keys(JSON.parse(windows.env.OPENCODE_CONFIG_CONTENT).mcp), ['fai']);
+  assert.deepEqual(Object.keys(JSON.parse(windows.env.OPENCODE_CONFIG_CONTENT).mcp.servers), ['fai']);
   assert.deepEqual(JSON.parse(turnCommand('opencode', { ...BASE, root: 'C:\\Users\\u\\FAI-Local-Chats', platform: 'win32',
     model: 'p/m' }).env.OPENCODE_CONFIG_CONTENT).instructions, ['C:\\Users\\u\\FAI-Local-Chats\\AGENTS.md'],
   'FAI-Local-Chats/AGENTS.md by its absolute path: OpenCode does not look above the working folder for it');
   // A model list or config read carries no instructions.
   assert.equal(JSON.parse(opencodeEnv({ server: SERVER }).OPENCODE_CONFIG_CONTENT).instructions, undefined);
-});
-
-test('OpenCode: the user\'s MCP server names come from its resolved config, FAI\'s own excepted; only names are kept', () => {
-  assert.deepEqual(opencodeServers(JSON.stringify({ provider: { x: { options: { apiKey: 'k' } } },
-    mcp: { dev_browser: { type: 'local' }, fai: { type: 'local' }, remote: { type: 'remote' } } })), ['dev_browser', 'remote']);
-  assert.deepEqual(opencodeServers('{"$schema":"x"}'), []);
-  assert.deepEqual(OPENCODE_CONFIG_ARGS, ['debug', 'config', '--pure']);
-  for (const bad of ['', 'not json', '[]', '{"mcp":[]}', 'null']) assert.throws(() => opencodeServers(bad));
 });
 
 test('attached files reach the program by its own route (D10): Codex -i, OpenCode -f, Claude reads the named path', () => {
@@ -280,8 +265,8 @@ test('model lists (decision #30): Codex\'s visible catalogue in its order, Claud
   assert.deepEqual(modelsCommand('codex', { server: SERVER }), { args: ['debug', 'models'], env: {} });
   assert.deepEqual(modelsCommand('claude', { server: SERVER }), { args: ['--help'], env: {} });
   const opencode = modelsCommand('opencode', { server: SERVER });
-  assert.deepEqual(opencode.args, ['models', '--pure', '--verbose'], 'listed under the settings a turn uses');
-  assert.equal(JSON.parse(opencode.env.OPENCODE_CONFIG_CONTENT).agent['fai-browser-chat'].permission['*'], 'deny');
+  assert.deepEqual(opencode.args, ['serve', '--stdio', '--port', '0'], 'listed under the settings a turn uses');
+  assert.equal(JSON.parse(opencode.env.OPENCODE_CONFIG_CONTENT).policies.find(rule => rule.action === 'mcp.use').effect, 'deny');
 
   assert.deepEqual(parseModels('codex', JSON.stringify({ models: [
     { slug: 'gpt-6-astra', visibility: 'list', priority: 2 }, { slug: 'gpt-reserve', visibility: 'hide', priority: 5 },
@@ -294,8 +279,9 @@ test('model lists (decision #30): Codex\'s visible catalogue in its order, Claud
     '                                        model\'s full name.',
     '  --permission-mode <mode>              Permission mode (\'default\')'].join('\n');
   assert.deepEqual(parseModels('claude', help), ['fable', 'opus', 'sonnet'], 'Claude 2.1.325\'s help, read live');
-  assert.deepEqual(parseModels('opencode', 'opencode/big-pickle\nollama-cloud/deepseek-v4.1-flash:1017\nnot a model\n\nopencode/big-pickle\n'),
-    ['opencode/big-pickle', 'ollama-cloud/deepseek-v4.1-flash:1017']);
+  assert.deepEqual(parseModels('opencode', JSON.stringify({ data: [
+    { providerID: 'p', id: 'm', type: 'chat', variants: [] }, { providerID: 'p', id: 'm', type: 'chat' },
+    { providerID: 'p', id: 'hidden', type: 'chat', enabled: false }, { providerID: 'p', id: 'image', type: 'image' }] })), ['p/m']);
   for (const [provider, output] of [['codex', 'not json'], ['codex', '{"models":[]}'], ['claude', 'Usage: claude'],
     ['opencode', '']]) {
     assert.throws(() => parseModels(provider, output), undefined, `${provider}: nothing listed, so the picker takes a typed name`);

@@ -181,7 +181,7 @@ test('the time limit stops a turn that runs too long and leaves no process', asy
 
 test('availability: missing, too old, signed out; OpenCode by found and version only; no model for OpenCode', async t => {
   const ctx = await setup(t, { control: { claude: { signedIn: false }, codex: { version: '0.168.0' },
-    opencode: { version: '2.3.0' } } });
+    opencode: { version: '1.19.5' } } });
   const missing = { file: join(ctx.dir, 'no-such-program'), prefix: [] };
   const byProvider = Object.fromEntries((await ctx.runner.providers()).map(item => [item.provider, item]));
   assert.deepEqual(Object.keys(byProvider), ['codex', 'claude', 'opencode'], 'the default order');
@@ -189,7 +189,11 @@ test('availability: missing, too old, signed out; OpenCode by found and version 
   assert.equal(byProvider.claude.line, CHAT_CODES.chat_signed_out('claude'));
   assert.equal(byProvider.codex.code, 'chat_unsupported_version');
   assert.equal(byProvider.codex.version, '0.168.0');
-  assert.equal(byProvider.opencode.code, 'chat_unsupported_version', 'OpenCode 2.x is not supported');
+  assert.equal(byProvider.opencode.code, 'chat_unsupported_version', 'OpenCode 1.x is unavailable for chats');
+  assert.equal(byProvider.opencode.line, 'OpenCode 2 or later is needed for FAI chats.');
+  await assert.rejects(ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'hi' }), { code: 'chat_unsupported_version' });
+  await assert.rejects(ctx.runner.models('opencode'), { code: 'chat_unsupported_version' });
+  assert.deepEqual(await ctx.listings(), [], 'OpenCode 1.x never starts chat discovery or a turn');
   await assert.rejects(ctx.runner.send({ provider: 'claude', text: 'hi' }), { code: 'chat_signed_out' });
   await assert.rejects(ctx.runner.send({ provider: 'opencode', text: 'hi' }), { code: 'chat_no_model',
     message: CHAT_CODES.chat_no_model() });
@@ -203,9 +207,9 @@ test('availability: missing, too old, signed out; OpenCode by found and version 
   await gone.setControl({});
 
   // OpenCode's status command cannot tell signed in from out: found and supported is available.
-  const fine = await setup(t, { control: { opencode: { version: '1.19.5' } } });
+  const fine = await setup(t, { control: { opencode: { version: '2.6.3' } } });
   assert.deepEqual(await fine.runner.availability('opencode'),
-    { provider: 'opencode', name: 'OpenCode', available: true, code: null, version: '1.19.5' });
+    { provider: 'opencode', name: 'OpenCode', available: true, code: null, version: '2.6.3' });
   assert.ok(!(await fine.calls()).length, 'no turn ran for the checks');
 });
 
@@ -301,26 +305,21 @@ test('the transcript header\'s rename is retried while Windows refuses it (the p
 
 const b64 = text => Buffer.from(text).toString('base64');
 
-test('OpenCode: the user\'s MCP servers, read from its own resolved config just before each turn, are switched off', async t => {
-  const ctx = await setup(t, { control: { opencode: { userServers: ['dev_browser', 'fai-browser'] } } });
-  const { chatId, done } = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'hi' });
+test('OpenCode: canonical policies exclude other MCP servers and plugins without discovery on send', async t => {
+  const ctx = await setup(t);
+  const { done } = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'hi' });
   assert.equal((await done).code, null);
-  const [read] = await ctx.listings();
-  assert.deepEqual(read.listing, ['debug', 'config', '--pure']);
-  assert.equal(await realpath(read.cwd), await realpath(ctx.store.filesDir(chatId)), 'under the turn\'s own folder');
-  assert.equal(read.noProjectConfig, '1');
+  assert.deepEqual(await ctx.listings(), []);
   const [turn] = await ctx.calls();
   const config = JSON.parse(turn.configContent);
-  assert.deepEqual(config.mcp.dev_browser, { enabled: false });
-  assert.deepEqual(config.mcp['fai-browser'], { enabled: false });
-  assert.equal(config.mcp.fai.enabled, true);
-  assert.deepEqual(turn.args.slice(0, 5), ['run', '--pure', '--format', 'json', '--agent']);
-
-  // When OpenCode cannot name its servers, FAI cannot switch them off: no turn starts.
-  await ctx.setControl({ opencode: { configFail: true } });
-  const failed = await ctx.runner.send({ chatId, text: 'again' });
-  assert.equal((await failed.done).code, 'chat_start_failed');
-  assert.equal((await ctx.calls()).length, 1, 'the turn\'s program never ran');
+  for (const action of ['mcp.use', 'plugin.use', 'skill.use', 'websearch.use', 'tool.use']) {
+    assert.ok(config.policies.some(rule => rule.action === action && rule.resource === '*' && rule.effect === 'deny'));
+  }
+  assert.deepEqual(config.policies.filter(rule => rule.effect === 'allow'), [
+    { action: 'mcp.use', resource: 'fai', effect: 'allow' }, { action: 'tool.use', resource: 'fai_*:*', effect: 'allow' }]);
+  assert.equal(config.mcp.servers.fai.codemode, false);
+  assert.deepEqual(turn.args.slice(0, 2), ['run', '--server']);
+  assert.match(turn.args[2], /^http:\/\/127\.0\.0\.1:/);
 });
 
 test('attachments: waiting files move into the chat\'s files folder under clean names; the turn text names their paths', async t => {
@@ -386,7 +385,7 @@ test('model lists: what each program reports, read live; a list that fails asks 
   assert.deepEqual(await ctx.runner.models('claude'), { models: ['fable', 'opus'], efforts: {} });
   assert.deepEqual(await ctx.runner.models('opencode'), { models: ['ollama-cloud/deepseek-v4.1-flash:1017'], efforts: {} });
   const opencodeList = (await ctx.listings()).find(entry => entry.provider === 'opencode');
-  assert.equal(JSON.parse(opencodeList.configContent).agent['fai-browser-chat'].tools['*'], false,
+  assert.equal(JSON.parse(opencodeList.configContent).policies.find(rule => rule.action === 'mcp.use').effect, 'deny',
     'OpenCode lists under the settings a turn uses');
   await ctx.setControl({ codex: { listFail: true } });
   await assert.rejects(ctx.runner.models('codex'), { code: 'models_unavailable' });
@@ -417,14 +416,16 @@ function effortCatalogue(provider, entries) {
     supported_reasoning_levels: levels?.map(effort => ({ effort, description: `Program says ${effort}` })) })) });
   if (provider === 'claude') return JSON.stringify({ type: 'control_response', response: { subtype: 'success', response: {
     models: entries.map(({ name, levels }) => ({ value: name, supportsEffort: Boolean(levels), supportedEffortLevels: levels })) } } });
-  return entries.map(({ name, levels }) => `${name}\n${JSON.stringify({ variants: Object.fromEntries((levels ?? []).map(level => [level, {}])) }, null, 2)}\n`).join('');
+  return JSON.stringify({ data: entries.map(({ name, levels }) => ({ providerID: name.split('/')[0],
+    id: name.slice(name.indexOf('/') + 1), type: 'chat', variants: (levels ?? []).map(id => ({ id })) })) });
 }
 
 const effortEntries = [{ name: 'p/model', levels: ['ponder', 'reflect'], default: 'reflect' }, { name: 'p/plain' }];
 
 function effortArgument(provider, args) {
   if (provider === 'codex') return args.find(arg => arg.startsWith('model_reasoning_effort=')) ?? null;
-  const index = args.indexOf(provider === 'claude' ? '--effort' : '--variant');
+  if (provider === 'opencode') return args[args.indexOf('-m') + 1]?.split('#')[1] ?? null;
+  const index = args.indexOf('--effort');
   return index < 0 ? null : args[index + 1];
 }
 
@@ -452,7 +453,7 @@ test('effort: current catalogue only, explicit choices survive resume, unknown/n
     assert.equal((await ctx.store.header(first.chatId)).effort, null);
     await assert.rejects(ctx.runner.setModel(first.chatId, 'p/model', '--help'), { code: 'bad_request' });
     await assert.rejects(ctx.runner.send({ provider, model: 'p/model', effort: '-x', text: 'unsafe' }), { code: 'bad_request' });
-    assert.equal((await ctx.listings()).filter(call => call.listing[0] === 'models' || call.listing[1] === 'models'
+    assert.equal((await ctx.listings()).filter(call => call.listing[0] === 'serve' || call.listing[0] === 'models' || call.listing[1] === 'models'
       || call.listing.includes('--input-format')).length, 1, 'no discovery on send or model/effort change');
   }
 });
@@ -618,4 +619,108 @@ test('review: Windows normal initialization cleans the tree while the parent is 
   const entry = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).find(line => line.discoveryChild);
   try { await until(() => deadProcess(entry.discoveryChild), 500); }
   finally { try { process.kill(entry.discoveryChild, 'SIGKILL'); } catch {} }
+});
+
+const opencodeCapture = name => join(import.meta.dirname, 'fixtures', 'chat-output', 'opencode-2.6.3', name);
+
+test('OpenCode 2 captured stdout streams into the transcript before exit, across one-byte UTF-8 chunks, and resumes', async t => {
+  const ctx = await setup(t, { control: { opencode: { outputFixture: opencodeCapture('run-real.stdout'),
+    chunkSize: 1, outputHold: true } } });
+  const first = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'one' });
+  await until(async () => (await ctx.store.read(first.chatId)).records.some(record => record.text === 'Bonjour café.'));
+  assert.equal(ctx.runner.running(first.chatId), true, 'the completed block arrives while the provider still runs');
+  const header = await ctx.store.header(first.chatId);
+  assert.match(header.conversationId, /^ses_/);
+  await ctx.runner.stop(first.chatId);
+  assert.equal((await first.done).code, 'chat_stopped');
+  await ctx.setControl({ opencode: { outputFixture: opencodeCapture('resume-real.stdout'), chunkSize: 7 } });
+  const second = await ctx.runner.send({ chatId: first.chatId, text: 'two' });
+  assert.equal((await second.done).code, null);
+  const args = (await ctx.calls())[1].args;
+  assert.equal(args[args.indexOf('--session') + 1], header.conversationId);
+  assert.equal((await ctx.store.read(first.chatId)).records.filter(record => record.text === 'Bonjour café.').length, 2);
+});
+
+test('OpenCode 2 captured error is a plain failure even if its process exits zero', async t => {
+  const ctx = await setup(t, { control: { opencode: { outputFixture: opencodeCapture('run-error.stdout') } } });
+  const turn = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'one' });
+  assert.equal((await turn.done).code, 'chat_turn_failed');
+  const notice = (await ctx.store.read(turn.chatId)).records.at(-1);
+  assert.equal(notice.providerText, 'Model unavailable: missing/missing');
+  assert.match(notice.text, /^OpenCode ended the turn/);
+});
+
+for (const ending of ['stop', 'timeout', 'shutdown', 'exit']) {
+  test(`OpenCode 2 ${ending} ends the whole turn process tree`,
+    { skip: ending === 'exit' && process.platform === 'win32' ? 'parent-exit reaping uses POSIX process groups' : false }, async t => {
+    const ctx = await setup(t, { turnLimitMs: ending === 'timeout' ? 350 : 30_000,
+      control: { opencode: { mode: ending === 'exit' ? 'orphan' : 'hang' } } });
+    const turn = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'one' });
+    await until(async () => (await ctx.grandchildren()).length > 0);
+    if (ending === 'stop') await ctx.runner.stop(turn.chatId);
+    if (ending === 'shutdown') await ctx.runner.close();
+    const result = await turn.done;
+    assert.equal(result.code, ending === 'exit' ? null : ending === 'timeout' ? 'chat_timed_out' : 'chat_stopped');
+    for (const pid of await ctx.grandchildren()) await until(() => deadProcess(pid));
+  });
+}
+
+for (const ending of ['timeout', 'shutdown', 'success']) {
+  test(`OpenCode 2 discovery ${ending} reaps its private server and descendants`, async t => {
+    const ctx = await setup(t, { discoveryTimeoutMs: ending === 'timeout' ? 350 : 5000,
+      control: { opencode: { initHang: ending !== 'success', initDescendants: true } } });
+    const pending = ctx.runner.models('opencode');
+    // Attach the rejection handler before waiting for a process on a loaded host.
+    const settled = pending.then(value => ({ value }), error => ({ error }));
+    let entry;
+    await until(async () => {
+      entry = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+        .map(JSON.parse).find(line => line.discoveryChild);
+      return Boolean(entry);
+    });
+    if (ending === 'shutdown') await ctx.runner.close();
+    const result = await settled;
+    if (ending === 'success') assert.deepEqual(result.value.models, ['p/m', 'q/n']);
+    else assert.equal(result.error.code, 'models_unavailable');
+    for (const pid of [entry.discoveryPid, entry.discoveryChild]) await until(() => deadProcess(pid));
+  });
+}
+
+test('OpenCode 2 discovery handles initial empty snapshots and split UTF-8 metadata', async t => {
+  const entries = [{ name: 'p/modèle', levels: ['réfléchir'] }];
+  const ctx = await setup(t, { control: { opencode: { emptyPlugins: 2, splitUnicode: true,
+    catalogue: effortCatalogue('opencode', entries) } } });
+  const result = await ctx.runner.models('opencode');
+  assert.deepEqual(result.models, ['p/modèle']);
+  assert.equal(result.efforts['p/modèle'].levels[0].value, 'réfléchir');
+});
+
+for (const ending of ['stop', 'timeout', 'shutdown']) {
+  test(`OpenCode ${ending} awaits its unresponsive detached server`, { skip: process.platform === 'win32' }, async t => {
+    const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    t.after(() => { try { process.kill(-unrelated.pid, 'SIGKILL'); } catch {} });
+    const ctx = await setup(t, { turnLimitMs: ending === 'timeout' ? 1000 : 30_000,
+      control: { opencode: { mode: 'hang', detachedServer: true } } });
+    const turn = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'one' });
+    await until(async () => (await ctx.grandchildren()).length > 0);
+    const pids = await ctx.grandchildren();
+    t.after(() => { for (const pid of pids) { try { process.kill(-pid, 'SIGKILL'); } catch {} } });
+    for (const pid of pids) process.kill(pid, 'SIGSTOP');
+    if (ending === 'stop') await ctx.runner.stop(turn.chatId);
+    if (ending === 'shutdown') await ctx.runner.close();
+    await turn.done;
+    for (const pid of pids) assert.ok(await deadProcess(pid), 'awaited cancellation must leave no detached server alive');
+    assert.ok(alive(unrelated.pid), 'a process outside the owned groups is untouched');
+  });
+}
+
+test('OpenCode normal completion awaits its directly owned server', async t => {
+  const ctx = await setup(t);
+  const turn = await ctx.runner.send({ provider: 'opencode', model: 'p/m', text: 'one' });
+  assert.equal((await turn.done).code, null);
+  const log = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).split('\n').filter(Boolean).map(JSON.parse);
+  const server = log.find(entry => entry.turnServer);
+  assert.ok(server);
+  assert.ok(await deadProcess(server.turnServer));
+  assert.ok(await deadProcess((await ctx.calls())[0].pid));
 });
