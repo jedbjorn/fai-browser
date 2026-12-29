@@ -141,9 +141,12 @@ test('a newer connection of the same browser supersedes the old one once with 40
   await setup.hello(firefox, FIREFOX);
   const chromium = await setup.connect(CHROMIUM);
   await setup.hello(chromium, CHROMIUM);
+  const originalConnection = setup.hub.extension().browsers.find(browser => browser.id === FIREFOX.id).connectionId;
+  assert.ok(originalConnection);
   // Firefox's worker restarted: its new socket replaces its old one only.
   const restarted = await setup.connect(FIREFOX);
   await setup.hello(restarted, FIREFOX);
+  assert.notEqual(setup.hub.extension().browsers.find(browser => browser.id === FIREFOX.id).connectionId, originalConnection);
   const close = await firefox.client.next(event => event.type === 'close');
   assert.equal(close.code, CLOSE_SUPERSEDED);
   await sleep(150);
@@ -840,4 +843,16 @@ test('MCP: fai_browser_open with an unknown browser names the connected ones; wi
   const status = await mcp.callTool('fai_browser_status', {});
   assert.match(status.content[0].text, /^browser: Firefox \(firefox, id b-firefox00000000001\), websocket/m);
   assert.match(status.content[0].text, /^request: req_\S+ active read-only, origins https:\/\/example\.com, in Firefox$/m);
+});
+
+test('review: long-poll reconnect changes connectionId inside disconnect grace', async t => {
+  const setup = await hubServer(t);
+  const hello = () => setup.post(FIREFOX, '/hello', { v: 3, ext: { version: '0.13.0' }, session: null,
+    browser: { product: 'firefox', name: 'Firefox' } });
+  await hello();
+  const first = setup.hub.extension().browsers[0];
+  await hello();
+  const next = setup.hub.extension().browsers[0];
+  assert.equal(first.connectedAt, next.connectedAt);
+  assert.notEqual(first.connectionId, next.connectionId);
 });

@@ -9,6 +9,9 @@ node src/cli.js daemon logs --lines 50   # JSON lines; never contains keys, secr
 
 Or ask your agent to call `fai_browser_status`. Reference: [REFERENCE.md: The daemon](../REFERENCE.md#the-daemon).
 
+Recovery commands printed by MCP and the guide use `fai-browser` when it is on `PATH`, or `node` with the absolute
+checkout path to `src/cli.js` otherwise, so they work from your project directory too.
+
 ## Setup and pairing
 
 | Symptom | Cause and fix |
@@ -23,7 +26,7 @@ Or ask your agent to call `fai_browser_status`. Reference: [REFERENCE.md: The da
 | The popup says "The FAI service refused this browser's id", or status shows `extension_identity_refused` | The service remembers which extension each browser id came from (`browsers.json` in its state directory), and this one claimed an id another extension install had. The extension already picked a new id once by itself. Open the popup to try again; if it keeps happening, stop the service, delete `browsers.json` (it only holds ids and times) and reinstall the extension. A connection you do not recognise is not that browser |
 | A request shows as **In another browser** | Several browsers are paired and the request waits in the one you used FAI in last (or the one the agent named). Click **Open here** to move it to this browser |
 | Windows: the add-on does not pair, or FAI Browser does not open from the Start menu | Run the install command again (README, Windows): it repairs and updates in place, also while FAI Browser is open. The service's startup output is in `%LOCALAPPDATA%\fai-browser\logs\daemon-start.log`, its log in `daemon.log` next to it. Chrome, Edge and the other Chromium-family browsers are not supported on Windows |
-| Agent does not see the tools | Restart the agent after setup. `node src/cli.js install --host claude|codex|opencode|pi` registers it; `--dry-run` shows what it would write. In Claude Code run `/mcp` |
+| Agent does not see the tools | Restart the agent after setup. `node src/cli.js install --host claude|codex|opencode|pi --scope user` from the FAI checkout registers it for every project, including running Claude Code registration. User scope is the default in that folder; elsewhere the default is project scope (`--scope project` makes it explicit). The command prints where the tools will be visible; `--dry-run` shows the plan without registering. In Claude Code run `/mcp` |
 | Claude Code refuses an FAI action before FAI sees it (in Auto permission mode, the Code tab's default) | Claude Code's own Auto-mode check blocked the tool call; FAI's approvals never ran. Allow FAI's tools in a Claude Code settings file: `{"permissions":{"allow":["mcp__fai-browser"]}}` in `~/.claude/settings.json` (every project) or the project's `.claude/settings.json` or `.claude/settings.local.json`. FAI's own gates still apply: purchases and actions above your approved level still ask you |
 | pi has no tools or cannot be woken | Install with `install --host pi`, then restart pi or `/reload`. Pi 1.2.0+ is needed (tested with 1.4.0); project extensions need a trusted project. `/mcp` should show `fai-browser` connected with exposure `direct`. Remove an `mcp.json` `fai-browser` entry overriding the extension; keep only one user/project loader. `pi_no_extension` means missing wake variables, `pi_channel_unbound` means pi did not start FAI directly. Windows reports `pi_windows` and uses the copy line |
 
@@ -56,6 +59,19 @@ Or ask your agent to call `fai_browser_status`. Reference: [REFERENCE.md: The da
 See [REFERENCE.md: Invites and wakes](../REFERENCE.md#invites-and-wakes) for the per-app table. The popup shows a
 fixed sentence; `fai-browser status` / `fai_browser_status` also exposes its `wakeReason` code. `ok` means ready,
 not confirmation that the app took a new turn.
+
+The invite list says **Looking for agents…** until it has loaded, then stays live while the popup is open. The last
+invited agent sorts first, but every grant still uses the row and **Use** or **Act** you click; no level is remembered.
+If Firefox covers its site-access prompt with the popup, close the popup and choose **Allow** within 45 seconds.
+The invite remains held after popup closure: Allow within the original 45 seconds completes the click without
+reopening. Another FAI request for overlapping access cancels it first; a matching manual grant in Firefox settings
+can complete it. A denial reported by an open popup cancels immediately. After closure a denial cannot be observed,
+so the intent expires at its original deadline. Timeout, closing the tab or leaving its origin ends the attempt;
+invite again from the tab you mean. A late Allow after the deadline cannot revive it.
+
+Until the agent joins, the popup and icon title say **Waiting for …**, and the tab badge is `…`. After about
+10 seconds the card says no agent has joined and highlights the copy line. Paste it into the intended agent; FAI
+does not resend automatically. **Joined** (badge `ON`) means the agent joined the tab, not that it finished the task.
 
 | Wake reason | What to do |
 |---|---|
@@ -92,7 +108,7 @@ OpenCode Desktop no longer supports free models", so it never takes a turn and F
 | The agent says `invite_for_another_session`, `invite_not_joined` or `not_owner` | The invite was made for another agent session, or this one is trying to use an invited tab it did not join. Invite this agent from the popup (its own row), or use the copy line |
 | A Codex or OpenCode session shows "not ready: ask it to run any FAI command" | Codex names its thread, and FAI's OpenCode plugin its session, only on a tool call. Ask it to run `fai_browser_status` once; the row is then one tap |
 | "Could not wake …" and a **Tell your agent: join FAI invite inv-…** line | The wake failed: copy the line into the agent. The reason is in brackets: `no_socket` (a `--bare` Claude Code session, or one older than 2.1.224; the token needs 2.1.228), `refused` (see the next row), `unknown_thread` (Codex does not know the thread: it was started with another `CODEX_HOME`, or ended), `no_codex` (no `codex` on the MCP server's `PATH`: set `FAI_CODEX_BIN`), `not_polling` (the agent session froze or ended) |
-| "Sent to …" but Claude Code does nothing | Its `crossSessionInbound` setting holds or refuses messages from other processes (a repository or managed setting can impose it), or the session bypasses permission prompts. FAI cannot tell: Claude Code's socket answers nothing either way, so "Sent" means written, not received. Claude Code shows a held message for you to accept; set `crossSessionInbound` to `accept` in your Claude Code settings, or tell the agent `join FAI invite inv-…` (the id is in the popup's invite card and in `fai_browser_status`). A session busy with a turn takes the invite when that turn ends |
+| "Waiting for …" with a sent wake, but Claude Code does nothing | Its `crossSessionInbound` setting holds or refuses messages from other processes (a repository or managed setting can impose it), or the session bypasses permission prompts. FAI cannot tell: Claude Code's socket answers nothing either way, so "Sent" means written, not received. Claude Code shows a held message for you to accept; set `crossSessionInbound` to `accept` in your Claude Code settings, or tell the agent `join FAI invite inv-…` (the id is in the popup's invite card and in `fai_browser_status`). A session busy with a turn takes the invite when that turn ends |
 | The agent says the invite expired, was used or was revoked | An invite lives 10 minutes, is used once, and ends when the tab closes or leaves its site before an agent joined. Invite again from the popup |
 | After Resume the agent did not continue | Only the session that made the request is woken, and only Claude Code (with its messaging socket or Windows named pipe), Codex (with the standalone queue-capable CLI and after its first FAI call), OpenCode 1.19+ (including 2.x, with FAI's plugin, after its first FAI call), and pi 1.2.0+ on Linux/macOS (FAI extension). Tell the agent to continue; it calls `fai_browser_observe` with the requestId |
 

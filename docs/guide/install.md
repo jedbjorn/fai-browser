@@ -19,6 +19,12 @@ No git or Node yet on macOS: `scripts/install.sh` checks for both, installs what
 the latest release and runs setup
 ([getting started](getting-started.md#1-install), [REFERENCE](../REFERENCE.md#bootstrap-installers)).
 
+The macOS/Linux bootstrap installer runs setup without a terminal when passed `--yes` (including through a pipe
+or `tee`), forwarding `--yes` and arguments after `--`. The answer also reaches the Firefox launcher, including
+the applications-menu decision, so terminal installs ask nothing. Without `--yes`, a missing terminal when setup is due
+prints **SETUP NOT RUN** and exits 2. `--no-setup` explicitly requests files only and exits 0. Windows shell users
+should use the README's [PowerShell command](../../README.md#windows).
+
 ## 1. Download FAI Browser
 
 "FAI Browser" is **not a separate browser and not a fork**. It is Mozilla's own, unmodified Firefox, started with a
@@ -64,7 +70,14 @@ helper does not point into the npx cache).
 5. **Installs the signed add-on** into the profile (below).
 6. **Opens FAI Browser**: `firefox --profile <data>/profile --no-remote <welcome page>`, with a short local welcome page
    that shows the checks and explains approvals, levels and secret redaction. In a terminal it waits until the add-on
-   reports **Connected to the FAI service**.
+   reports **Connected to the FAI service** (up to 30 seconds). It confirms only the saved FAI profile ID reconnecting, or learns a single previously unknown Firefox ID
+   after excluding the service's persisted known IDs and observing two seconds of continuous presence as the only
+   candidate. A disconnect resets that settle window; a second candidate before confirmation keeps the outcome
+   ambiguous and saves nothing. Saved-ID reconnects confirm immediately. The ID is
+   saved in `launcher.json` and cleared if the profile is recreated. Reconnects inside disconnect grace are detected
+   by a per-connection token. If only your everyday Firefox is
+   connected it says **Another browser is connected, but the FAI profile is not yet**; use **Pair with the FAI service**
+   in the FAI profile's toolbar popup.
 7. **On Linux, offers a menu entry** "FAI Browser" (`~/.local/share/applications/fai-browser.desktop`, with the add-on's
    icon). It declares no URL or file types, so it never becomes your default browser.
 
@@ -193,7 +206,8 @@ From a checkout instead (`git clone`, then `node scripts/setup.mjs`), setup on W
 ## 2. Add to your Firefox
 
 1. `npm run setup` (pairing secret, the pairing helper for Firefox, the service, your agents). Answer **n** to the profile
-   question.
+   question. Setup then prints both permanent choices: `node src/cli.js launch --download` for the FAI profile,
+   or the signed `.xpi` for your own Firefox.
 2. Download `fai-browser-firefox-<version>.xpi` from the
    [GitHub Releases](https://github.com/jedbjorn/fai-browser/releases) page and open it in Firefox (drag it into a window,
    or `about:addons`, gear menu, **Install Add-on From File**). It is signed by Mozilla and updates itself. Firefox
@@ -210,7 +224,8 @@ deliberately and use the lowest level. A separate profile (path 1) is safer.
 these steps load it for development only, and nothing in it is maintained for users. Chrome, Chromium, Brave, Edge
 and Vivaldi 116+ load it unpacked; there is no store listing.
 
-1. `npm run setup` installs the pairing helper for every Chromium-family browser it finds.
+1. `node src/cli.js install-native --browser <name>` installs the development pairing helper for the named browser
+   (`chrome`, `chromium`, `brave`, `edge` or `vivaldi`). Normal setup installs Firefox pairing only.
 2. Open `chrome://extensions` (`brave://extensions`, `edge://extensions`), turn on **Developer mode**, click
    **Load unpacked** and pick the `extension/` folder. The manifest pins the extension ID the pairing helper trusts.
 3. Pin the FAI Browser icon (puzzle-piece menu, then the pin).

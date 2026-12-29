@@ -1,0 +1,52 @@
+name: Firefox
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Revision under test (the release tag when called by Release)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  firefox:
+    name: Firefox (162.0.1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FAI_REQUIRE_FIREFOX: '1'
+      MOZ_HEADLESS: '1'
+      FIREFOX_VERSION: '162.0.1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Isolate test state
+        run: |
+          echo "FIREFOX_PATH=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
+          echo "FAI_HOME=$RUNNER_TEMP/fai-firefox" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/firefox-tests" >> "$GITHUB_ENV"
+      # Use Mozilla's full build: Ubuntu's Snap cannot reach the throwaway native host. The version and checksum
+      # stay fixed until deliberately updated together, so CI and the release gate test the same browser.
+      - name: Install Firefox 162.0.1 (Mozilla archive, SHA-512)
+        run: |
+          set -eu
+          mkdir -p "$TMPDIR" "$FAI_HOME"
+          archive="$RUNNER_TEMP/firefox.tar.xz"
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 3 \
+            "https://archive.mozilla.org/pub/firefox/releases/$FIREFOX_VERSION/linux-x86_64/en-US/firefox-$FIREFOX_VERSION.tar.xz" -o "$archive"
+          echo "9886154c6c3cda41814f36f32f4009447101fb8440e4ce528b142aee4f72797d958cf24025a6e13fb3c1cee2196ec2680057aeab2e2dcbc3406a7ed8336e987c  $archive" | sha512sum --check
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          test "$("$FIREFOX_PATH" --version)" = "Mozilla Firefox $FIREFOX_VERSION"
+      # Each harness creates its own HOME, FAI_HOME and profile and closes its browser before the next starts.
+      - run: npm run smoke:firefox
+      - run: node --test --test-concurrency=1 --test-timeout=300000 test/firefox-approve.test.js test/firefox-panel.test.js

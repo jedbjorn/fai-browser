@@ -13,7 +13,7 @@ Flights/hotels: read `tasks/<name>/SKILL.md` beside this file first (`tasks/flig
 - **Invite** (`inv-…`, user or `[FAI Browser]` message): `fai_browser_open` with only `inviteId`.
 - Put a deep URL first in `allowedUrls`; approval opens it.
 - Firefox user asks for their open page: `currentTab: true`, reason, task, mode; excludes origins, allowedUrls, inviteId, requestId. Denied: await a new user request.
-- `browser`: `firefox` or `chrome`.
+- `browser`: `firefox` (Firefox only).
 - `suppliedText` by name supplies fills; never echo values.
 - `policy` (`{"forbid": ["Upgrade"]}`) refuses controls. Terms persist through level/origin changes.
 

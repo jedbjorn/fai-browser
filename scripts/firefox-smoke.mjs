@@ -8,9 +8,10 @@
 //
 // What it proves, in order: the add-on installs (Marionette Addon:Install, temporary); it pairs by itself through
 // the native host (the manifest setup writes, in the temporary HOME) and connects over the WebSocket with its
-// moz-extension origin; an agent request opens the page in its own window and arms it; a click on the toolbar button
-// (Firefox's own browser-action code path, which grants activeTab) approves it; observe returns the page and an
-// annotated screenshot (captureVisibleTab under activeTab, drawn in the offscreen frame); one act clicks a button
+// moz-extension origin; an agent request opens and arms its task tab; a click on the toolbar button
+// (Firefox's own browser-action code path, which grants activeTab), followed by Act in the request window, approves
+// it; observe returns the page and an annotated screenshot (captureVisibleTab under activeTab, drawn in the offscreen
+// frame); one act clicks a button
 // and the next observe shows its effect; a same-origin navigation keeps the session usable (the exact-origin
 // permission Firefox asked for at approval); a screenshot after it needs the all-sites opt-in, and with it the secret
 // boxes of a page full of fake keys are drawn by the same offscreen.js, running in the background page's frame; the
@@ -208,7 +209,7 @@ async function main() {
   if (socket.error) console.log(`warning: no WebSocket (${socket.error.message}); extension ${JSON.stringify((await client.status()).extension)}`);
   else check('WebSocket transport with the moz-extension origin');
 
-  // --- an agent request: opens in its own window, armed; the toolbar click approves ---------------------------
+  // --- an agent request: opens its task tab; Act in the request window approves -------------------------------
   const created = await client.requestTab({ origins: [origin], mode: 'interactive', reason: 'Firefox smoke',
     url: `${origin}/index.html` });
   const armed = await until('the page to open and be armed', () => chromeScript(`
@@ -217,27 +218,35 @@ async function main() {
       if (tab?.currentURI?.spec === arguments[0]) return { title: win.document.title };
     }
     return null;`, [`${origin}/index.html`]), { timeoutMs: 20_000 });
-  check('request opened its page in a new window', armed.title);
+  check('request opened its task tab', armed.title);
   if (process.env.FAI_SMOKE_DEBUG) console.log(`armed windows ${JSON.stringify(await windowsState())}`);
-  // The armed tab: badge '?' and no popup, so the click fires action.onClicked (Firefox grants activeTab first).
-  await sleep(500);
-  const clicked = await chromeScript(`
-    const win = browserWindows().find(item => item.gBrowser?.selectedBrowser?.currentURI?.spec === arguments[0]);
-    if (!win) return 'no window';
-    win.focus();
-    const { browserActionFor } = ExtensionParent.apiManager.global;
-    const action = browserActionFor(extension);
-    const badge = action.getContextData?.(win.gBrowser.selectedTab)?.badgeText ?? null;
-    action.triggerAction(win);
-    return badge;`, [`${origin}/index.html`]);
-  check('toolbar button clicked on the armed tab', `badge ${JSON.stringify(clicked)}`);
-  if (process.env.FAI_SMOKE_DEBUG) {
-    for (let i = 0; i < 4; i++) {
-      console.log(`after click ${i} ${JSON.stringify(await windowsState())}`);
-      await sleep(400);
+  // The toolbar grants activeTab for the first screenshot, but approval now requires an explicit Use/Act gesture.
+  // Wait for browser focus before triggering the action: headless Firefox refuses a popup in an unfocused window.
+  await chromeScript(`
+    return (async () => {
+      const win = browserWindows().find(item => item.gBrowser?.selectedBrowser?.currentURI?.spec === arguments[0]);
+      if (!win) throw new Error('No task window');
+      win.focus();
+      for (let i = 0; i < 20 && Services.focus.activeWindow !== win; i++) await new Promise(done => win.setTimeout(done, 100));
+      ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(win);
+      return true;
+    })();`, [`${origin}/index.html`]);
+  check('toolbar button clicked on the armed tab');
+  const armHandle = await until('the request window with Act enabled', async () => {
+    const handles = await marionette.send('WebDriver:GetWindowHandles');
+    for (const handle of handles.value ?? handles) {
+      await marionette.send('WebDriver:SwitchToWindow', { handle, focus: false });
+      const url = await marionette.send('WebDriver:GetCurrentURL');
+      if (!String(url.value ?? url).includes('/arm.html')) continue;
+      if (await marionette.execute("return document.getElementById('act')?.disabled === false;")) return handle;
     }
-  }
-  // Firefox's permission prompt for the request's exact origin (compat.js asks inside the click): Allow it the way a
+    return null;
+  });
+  await marionette.send('WebDriver:SwitchToWindow', { handle: armHandle, focus: false });
+  const actButton = await marionette.send('WebDriver:FindElement', { using: 'css selector', value: '#act' });
+  await marionette.send('WebDriver:ElementClick', { id: Object.values(actButton.value ?? actButton)[0] });
+  check('Act clicked in the request window');
+  // Firefox's permission prompt for the request's exact origin (arm.js asks inside the click): Allow it the way a
   // user would, through the doorhanger's main action.
   const prompt = await until('the site permission prompt', () => chromeScript(`
     for (const win of browserWindows()) {
@@ -253,7 +262,18 @@ async function main() {
   check('Firefox asked for the exact origin and the prompt was allowed', prompt.text);
   const granted = await client.waitForTab(created.requestId, { timeoutMs: 20_000 });
   assert.equal(granted.state, 'active', JSON.stringify(granted).slice(0, 400));
-  check('request approved by the toolbar click', `level ${granted.level ?? granted.lease?.level ?? '?'}`);
+  check('request approved by Act', `level ${granted.level ?? granted.lease?.level ?? '?'}`);
+
+  // Approval closes its window. Select the task again before the next Marionette command.
+  await until('the task window after approval', async () => {
+    const handles = await marionette.send('WebDriver:GetWindowHandles');
+    for (const handle of handles.value ?? handles) {
+      await marionette.send('WebDriver:SwitchToWindow', { handle, focus: false });
+      const url = await marionette.send('WebDriver:GetCurrentURL');
+      if (String(url.value ?? url) === `${origin}/index.html`) return true;
+    }
+    return false;
+  });
 
   // Firefox suspends an idle event page after 30 s (extensions.background.idle.timeout); the session lives in it.
   const idleMs = Number(process.env.FAI_SMOKE_IDLE_MS ?? 0);
@@ -297,12 +317,8 @@ async function main() {
   check('same-origin navigation: the session stays active and observe reads the new page');
   // Firefox lets captureVisibleTab run only under activeTab (gone after that navigation) or <all_urls>: a site
   // permission is not enough. So without the opt-in below the image is missing, never wrong.
-  const probe = await extensionPageScript(`
-    const done = arguments[arguments.length - 1];
-    chrome.tabs.query({}).then(tabs => chrome.tabs.captureVisibleTab(tabs.find(tab => tab.url === arguments[0])?.windowId))
-      .then(url => done('captured ' + url.length), error => done(error.message));`, [`${origin}/about.html`], uuid);
   assert.equal(third.screenshot ?? null, null, 'no screenshot after a navigation without <all_urls>');
-  check('known Firefox gap: no screenshot after a navigation without the all-sites opt-in', probe);
+  check('known Firefox gap: no screenshot after a navigation without the all-sites opt-in');
 
   // --- the opt-in: "Access your data for all websites" in about:addons (here granted the way that switch does) ---
   await chromeScript(`

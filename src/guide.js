@@ -7,6 +7,7 @@ import { LEVELS } from './guardrails.js';
 import { LEVEL_NAMES } from './oversight.js';
 import { LEASE_MESSAGES, NEXT_KINDS, OUTCOME_CODES, STATUSES, outcomeOf } from './result.js';
 import { DEFAULT_BUDGET } from './settings.js';
+import { cliCommand } from './cli-command.js';
 
 /** The topics, in index order. `index` is what the tool returns without a topic. */
 export const GUIDE_TOPICS = Object.freeze(['index', 'loop', 'finding', 'tabs', 'origins', 'levels', 'states', 'tools',
@@ -130,7 +131,8 @@ const OTHER_CODES = {
   rate_limited: 'A denied, expired or cancelled current-tab request starts a one-minute cooldown. Do not ask again unless the user asks you to.',
   update_running: 'An FAI Browser update is installing and restarts the service: retry in a minute.',
   shutting_down: 'The FAI service is shutting down: retry once it is back (fai_browser_status).',
-  unauthorized: 'The FAI service refused the client token: the user reruns npm run setup. Never read the token.',
+  unauthorized: `The FAI service refused the client token: the user checks ${cliCommand()} daemon status, then reruns `
+    + 'npm run setup in the FAI checkout. Never read the token.',
   session_required: 'Joining an invite or asking for the current tab needs this agent session registered with the FAI service; retry shortly.',
   unknown_invite: 'No such invite, or it expired: ask the user to invite you again from the FAI popup.',
   invite_revoked: 'The invited tab is no longer held: ask the user to invite you again.',
@@ -315,8 +317,8 @@ const TOPICS = {
       + 'extension versions differ; fai_browser_status shows them. Behaviour may then differ from this guide: tell the '
       + 'user; they update (Update in the FAI popup), reload the extension and start a new agent session. Never update '
       + 'it yourself.',
-    '- daemon_unreachable: the user runs fai-browser daemon status, or npm run setup.',
-    '- Daemon log: fai-browser daemon logs --lines 200 (in a checkout: node src/cli.js daemon logs --lines 200). JSON '
+    `- daemon_unreachable: the user runs ${cliCommand()} daemon status, or npm run setup in the FAI checkout.`,
+    `- Daemon log: ${cliCommand()} daemon logs --lines 200. JSON `
       + 'lines with request ids, states and events; never page text or secrets. Read it through that command, not the '
       + 'file: never open FAI\'s settings or state directory (they hold the client token).',
     'A bug report needs: the requestId and runIds; each result\'s status, code, next, needs and granted lines; '

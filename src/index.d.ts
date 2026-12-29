@@ -109,6 +109,7 @@ export interface AutomaticPopupEvidence {
   nuisancePending?: Array<{ operation: 'cookies_necessary' | 'newsletter_dismiss'; reason: string }>;
 }
 export interface Observation extends AutomaticPopupEvidence {
+  /** Fresh after automatic popup attempts; the returned choices can be used without another observe. */
   revision: string;
   documentId?: string;
   tabId?: number;
@@ -1227,6 +1228,8 @@ export interface BrowserInfo {
   transport: 'websocket' | 'longpoll' | 'none';
   connected: boolean;
   connectedAt: string | null;
+  /** Changes on each transport connection, including reconnects inside the disconnect grace period. */
+  connectionId?: string | null;
   lastSeen: string | null;
   /** The user's last approval, popup open or toolbar click in this browser; new requests go to the latest. */
   lastUsedAt: string | null;
@@ -1383,8 +1386,8 @@ export interface TabRequestBody {
   /** 60000-3600000; default 600000. */
   ttlMs?: number;
   /**
-   * Which paired browser the request opens in: a product the extension reports (firefox, chrome, chromium, edge,
-   * brave, ...), its name or a browser id from status. It must be connected (409 browser_not_connected names the
+   * Which paired browser the request opens in: Firefox (`firefox`), its name or a browser id from status.
+   * Firefox is the only supported browser. It must be connected (409 browser_not_connected names the
    * connected ones). Default: the browser the user used FAI in last.
    */
   browser?: string;
@@ -1554,7 +1557,7 @@ export interface AgentSessionView {
   lastToolCallAt: string | null;
   lastActiveAt: string | null;
   wake: WakeCapability;
-  /** Fixed setup reason; null for an older MCP server that sends none. */
+  /** Fixed setup reason, also shown by the extension; unknown codes are dropped from its UI view. Null for older servers. */
   wakeReason: WakeReason | null;
   /** False for a Codex session whose thread id is not known yet (before its first FAI tool call). */
   ready: boolean;
@@ -1564,6 +1567,7 @@ export interface InviteView {
   /** `inv-` and 8 characters: single use, 10 minutes. */
   inviteId: string;
   requestId: string;
+  /** Open means waiting for a join, even after a wake was sent; joined does not mean the task is done. */
   state: 'open' | 'joined' | 'expired' | 'revoked' | 'cancelled';
   endReason: string | null;
   level: AccessMode | null;
@@ -1575,6 +1579,7 @@ export interface InviteView {
   expiresAt: string;
   hasText: boolean;
   session: { sessionId: string; host: string; repo: string } | null;
+  /** Sending a wake is distinct from joining; the popup offers the copy line after about 10 seconds without a join. */
   wake: { state: 'none' | 'queued' | 'sent' | 'delivered' | 'failed' | 'skipped'; error: { code: string; message: string } | null };
   joinedBy: { host: string; repo: string } | null;
 }

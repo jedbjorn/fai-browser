@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One-time local setup. Saves the pairing secret to .env.local in the settings directory (src/paths.js: FAI_HOME,
 // else ~/.config/fai-browser, ~/Library/Application Support/fai-browser on macOS), installs the native messaging host
-// for every detected browser so the extension pairs by itself, starts the FAI service, and offers to register FAI
+// for Firefox so the extension pairs by itself, starts the FAI service, and offers to register FAI
 // Browser with each coding agent found on PATH or as a Windows desktop app. Older checkout-local settings move first.
 // Last, when an official Firefox is installed, it offers to set up the FAI Browser profile for it (src/launcher/
 // launch.js: a separate profile with the signed add-on, paired); otherwise it prints the launcher command. It also creates
@@ -13,15 +13,15 @@
 //   npm run setup -- --no-register                  skip coding-agent registration
 //   npm run setup -- --no-firefox                   skip the offer to set up the FAI Browser profile for Firefox
 //   npm run setup -- --download-firefox             with no usable Firefox, download Mozilla's without asking
-// On Windows only Firefox is set up (pairing, profile and add-on); the Chromium family is not supported there.
+// Only Firefox is supported (pairing, profile and add-on).
 //   npm run setup -- --extension-id <32 a-p chars> override the pinned ID (only for a re-keyed manifest)
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { PINNED_EXTENSION_ID } from '../src/bridge.js';
 import { FaiBrowserClient } from '../src/client.js';
-import { PACKAGE_ROOT, installedByInstaller, localChatsDir } from '../src/paths.js';
+import { localChatsDir } from '../src/paths.js';
+import { cliCommand } from '../src/cli-command.js';
 import { writeLocalChats } from '../src/local-chats.js';
 import { chatSummary, createChatRunner } from '../src/chat-runner.js';
 import { homePaths, loadConfig } from '../src/home.js';
@@ -29,7 +29,7 @@ import { readEnvFile, saveSettings } from '../src/settings.js';
 import { migrateLegacyHome } from '../src/migrate.js';
 import { applyNativeInstall, planNativeInstall } from '../src/native.js';
 import { InstallError, detectHosts, registerHost, registrationSummary } from '../src/install.js';
-import { offerFirefoxProfile } from '../src/launcher/offer.js';
+import { offerFirefoxProfile, setupNextSteps } from '../src/launcher/offer.js';
 
 async function ask(question, { yes = false } = {}) {
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -61,6 +61,7 @@ async function refreshService(paths) {
 
 function nativeHost() {
   const plan = planNativeInstall(process.platform === 'win32' ? { only: ['firefox'] } : {});
+  plan.browsers = plan.browsers.filter(browser => browser.id === 'firefox');
   if (!plan.browsers.length) return { plan, written: null };
   return applyNativeInstall(plan).then(written => ({ plan, written }));
 }
@@ -93,8 +94,7 @@ async function main() {
     throw new Error('Run setup in an interactive terminal, or pass --yes');
   }
   const windows = process.platform === 'win32';
-  // The Windows installer (scripts/install.ps1) puts a fai-browser command on PATH and marks its copy.
-  const cli = installedByInstaller() ? 'fai-browser' : 'node src/cli.js';
+  const cli = cliCommand();
 
   const paths = homePaths();
   const migrated = await migrateLegacyHome(paths);
@@ -131,8 +131,8 @@ async function main() {
   } else {
     console.log(native.error
       ? `Could not install browser pairing (${native.error.message}).`
-      : `No supported browser found for automatic pairing (${windows ? 'Firefox' : 'Chrome, Chromium, Brave, Edge, Vivaldi, Firefox'}).`);
-    console.log(`  Install it for one by name: ${cli} install-native --browser ${windows ? 'firefox' : 'chrome'}`);
+      : 'No supported browser found for automatic pairing (Firefox).');
+    console.log(`  Install it by name: ${cli} install-native --browser firefox`);
     console.log(`  Or pair by hand: ${cli} pair prints the secret for the extension's Advanced section.`);
   }
   console.log((await refreshService(paths)).text);
@@ -149,7 +149,7 @@ async function main() {
       try {
         await registerHost(found.host, { claudePath: found.path });
         agents.push(found.name);
-        console.log(`  Registered with ${found.name}.`);
+        console.log(`  Registered with ${found.name} for every project.`);
       } catch (error) {
         if (found.host === 'opencode' && error instanceof InstallError && error.path?.endsWith('opencode.jsonc')) {
           opencodeManual = true;
@@ -164,18 +164,9 @@ async function main() {
   if (!flags['no-firefox']) {
     console.log('');
     launched = await offerFirefoxProfile({ ask: question => (flags.yes ? true : ask(question, { yes: true })),
-      download: flags['download-firefox'] }) === 'launched';
+      yes: flags.yes, download: flags['download-firefox'] }) === 'launched';
   }
-  const firefox = !launched && native.written?.browsers?.some(browser => browser.id === 'firefox');
-  const steps = [
-    ...(launched ? [`FAI Browser (Firefox with the FAI profile) is open; start it again any time with ${cli} launch or from your ${windows ? 'Start menu' : 'applications menu'}.`] : []),
-    ...(windows && !launched ? [`Set up FAI Browser (Firefox with the FAI profile): ${cli} launch --download`] : []),
-    ...(windows ? [] : [`${launched ? 'Chromium-family browsers (optional): ' : ''}Load the extension: open chrome://extensions (or brave://, edge://), turn on Developer mode, click Load unpacked and pick ${join(PACKAGE_ROOT, 'extension')}`]),
-    ...(firefox && !windows ? [`Firefox instead: run npm run build:firefox, open about:debugging#/runtime/this-firefox, click Load Temporary Add-on and pick ${join(PACKAGE_ROOT, 'dist', 'firefox', 'manifest.json')} (gone at the next Firefox restart; README "Browsers" has the permanent options)`] : []),
-    'Pin FAI Browser: puzzle-piece menu, then the pin. You approve every agent request by clicking it.',
-    agents.length ? `Restart ${agents.join(', ')} so it loads FAI Browser.`
-      : `Connect your coding agent: ${cli} install --host claude --scope user (or codex, opencode, pi), then restart it.`,
-  ];
+  const steps = setupNextSteps({ cli, windows, launched, agents });
   console.log('\nNext:');
   steps.forEach((step, index) => console.log(`  ${index + 1}. ${step}`));
   if (native.written) console.log('The extension pairs by itself: nothing to copy or paste.');

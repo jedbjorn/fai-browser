@@ -75,8 +75,12 @@ The extension should now say it is paired. If not, click **Pair with the FAI ser
 Restart Claude Code, Codex, OpenCode or pi (or run `/reload` in pi) so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
 
 ```sh
-node src/cli.js install --host claude     # or codex, opencode, pi; add --scope user for all projects
+node src/cli.js install --host claude     # or codex, opencode, pi; from the FAI checkout: all projects
 ```
+
+From the FAI package folder all four hosts, including pi, default to user scope; Claude Code registration runs automatically.
+Elsewhere the default is project scope. Use `--scope user` for all projects or `--scope project` for a local
+registration. The command prints where the tools will be visible. Restart your agent after registering.
 
 Pi needs `@earendil-works/pi-coding-agent` 1.2.0+ (verified with 1.4.0). `install --host pi --scope user` loads
 FAI everywhere from `$PI_CODING_AGENT_DIR/extensions/` (default `~/.pi/agent/extensions/`); project scope needs a trusted

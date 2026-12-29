@@ -164,10 +164,10 @@ test('dev:firefox rebuild errors are reported and later changes still rebuild', 
 });
 
 test('detection receipts accept acted or completed only with the intended action', () => {
-  const scroll = { description: 'scroll down' };
+  const scroll = { type: 'scroll', description: 'scroll down' };
   for (const result of [
-    { status: 'checkpoint', code: 'step_complete', did: ['scroll down'] },
-    { status: 'completed', code: 'expectation_passed', did: ['scroll down'] },
+    { status: 'checkpoint', code: 'step_complete', did: ['scroll'] },
+    { status: 'completed', code: 'expectation_passed', did: ['scroll'] },
   ]) {
     assert.doesNotThrow(() => assertDetectionReceipt({ state: 'done', result }, scroll));
   }
@@ -177,14 +177,28 @@ test('detection receipts accept acted or completed only with the intended action
 });
 
 test('detection receipts reject stale and failed scroll results', () => {
-  const scroll = { description: 'scroll down' };
+  const scroll = { type: 'scroll', description: 'scroll down' };
   assert.throws(() => assertDetectionReceipt({ state: 'done', result: {
-    status: 'needs_host', code: 'stale', did: ['scroll down'],
+    status: 'needs_host', code: 'stale', did: ['scroll'],
   } }, scroll), /needs_host/);
   assert.throws(() => assertDetectionReceipt({ state: 'done', result: {
-    status: 'needs_host', code: 'failed', did: ['scroll down'],
+    status: 'needs_host', code: 'failed', did: ['scroll'],
   } }, scroll), /needs_host/);
   assert.throws(() => assertDetectionReceipt({ state: 'done', result: {
     status: 'checkpoint', code: 'step_complete', did: [],
   } }, scroll), /missing or extra action receipts/);
+});
+
+test('detection receipts compare the brief action receipt rather than the offer description', () => {
+  const action = { type: 'navigate_allowed_url', url: 'https://example.test/detector.html',
+    description: 'Navigate to explicitly supplied URL https://example.test/detector.html' };
+  assert.doesNotThrow(() => assertDetectionReceipt({ status: 'acted',
+    did: ['open https://example.test/detector.html'] }, action));
+  assert.throws(() => assertDetectionReceipt({ status: 'acted',
+    did: ['open https://example.test/other.html'] }, action), /receipt did another action/);
+  const field = { type: 'fill', label: 'Search', description: 'Fill Search' };
+  assert.doesNotThrow(() => assertDetectionReceipt({ status: 'acted',
+    did: ['fill "Search" (5 chars)', 'press Enter in "Search"'] }, field, { text: 'query', submit: true }));
+  assert.throws(() => assertDetectionReceipt({ status: 'acted',
+    did: ['fill "Search" (4 chars)', 'press Enter in "Search"'] }, field, { text: 'query', submit: true }), /receipt did another action/);
 });

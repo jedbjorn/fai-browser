@@ -98,6 +98,14 @@
 
   const cache = { requests: [], armedTabs: [], loaded: false };
   const expected = new Map();
+  const heldOrigins = new Set();
+
+  // An invite has no request until its site prompt is answered and the worker binds it. Each click owns its hold.
+  function holdOrigin(origin) {
+    const hold = { pattern: originPattern(origin) };
+    heldOrigins.add(hold);
+    return () => { heldOrigins.delete(hold); ignoreError(reconcile()); };
+  }
 
   function expect(patterns) {
     const now = Date.now();
@@ -136,7 +144,12 @@
       const local = await api.storage.local.get([GRANTED_KEY]);
       const granted = Array.isArray(local[GRANTED_KEY]) ? local[GRANTED_KEY] : [];
       if (!granted.length) return;
-      const live = new Set(cache.requests.filter(item => LIVE_STATES.has(item?.state)).flatMap(requestPatterns));
+      const saved = await api.storage.session.get(['pendingInvites']);
+      const pending = Object.values(saved.pendingInvites ?? {}).filter(record => record
+        && ['awaiting', 'granted'].includes(record.state) && record.deadline > Date.now())
+        .map(record => originPattern(record.message?.origin)).filter(Boolean);
+      const live = new Set([...cache.requests.filter(item => LIVE_STATES.has(item?.state)).flatMap(requestPatterns),
+        ...[...heldOrigins].map(hold => hold.pattern).filter(Boolean), ...pending]);
       const drop = granted.filter(pattern => !live.has(pattern));
       if (!drop.length) return;
       await api.permissions.remove({ origins: drop }).catch(() => false);
@@ -149,6 +162,7 @@
     api.permissions?.onAdded?.addListener?.(added => { track(added?.origins ?? []).catch(() => {}); });
     api.storage.onChanged.addListener((changes, area) => {
       if (area !== 'session') return;
+      if (changes.pendingInvites) ignoreError(reconcile());
       if (changes.armedTabs) cache.armedTabs = Array.isArray(changes.armedTabs.newValue) ? changes.armedTabs.newValue : [];
       if (changes.requests) {
         cache.requests = Array.isArray(changes.requests.newValue) ? changes.requests.newValue : [];
@@ -170,6 +184,7 @@
   globalThis.faiCompat = {
     originPattern,
     requestPatterns,
+    holdOrigin,
     reconcile,
     EXPECTED_KEY,
     GRANTED_KEY,

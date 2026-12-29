@@ -419,7 +419,9 @@ function fakeDeps(home, { extra = {}, answers = [], interactive = true } = {}) {
         return { pid: 1234 };
       },
       ensureService: async () => ({ port: 4999 }),
-      waitPaired: async () => true,
+      knownBrowserIds: async () => [],
+      connectedBrowsers: async () => [],
+      waitPaired: async () => ({ browserId: 'fai-profile', anotherConnected: false }),
       fetch: async () => new Response('', { status: 404 }),
     },
   };
@@ -590,7 +592,7 @@ test('planLaunch refuses an explicit Firefox that cannot pair', async t => {
 });
 
 test('setup\'s Firefox offer: asks when Firefox is there, else prints the launcher command', async () => {
-  const { OFFER_QUESTION, offerFirefoxProfile } = await import('../src/launcher/offer.js');
+  const { LAUNCH_COMMAND, OFFER_QUESTION, offerFirefoxProfile } = await import('../src/launcher/offer.js');
   const run = async ({ found, answer = true, start = async () => {} }) => {
     const lines = [];
     const asked = [];
@@ -605,7 +607,7 @@ test('setup\'s Firefox offer: asks when Firefox is there, else prints the launch
   assert.equal(OFFER_QUESTION, 'Set up the FAI Browser profile for Firefox? [Y/n]: ');
   const no = await run({ found: firefox, answer: false });
   assert.equal(no.result, 'declined');
-  assert.match(no.lines.join('\n'), /node src\/cli\.js launch/);
+  assert.ok(no.lines.join('\n').includes(LAUNCH_COMMAND));
   const failed = await run({ found: firefox, start: async () => { throw Object.assign(new Error('no signed add-on'), { hint: 'pass --xpi' }); } });
   assert.equal(failed.result, 'failed');
   assert.deepEqual(failed.lines, ['Could not set up the FAI Browser profile: no signed add-on', '  pass --xpi']);
@@ -613,14 +615,14 @@ test('setup\'s Firefox offer: asks when Firefox is there, else prints the launch
   assert.equal(none.result, 'no-firefox');
   assert.deepEqual(none.asked, []);
   assert.match(none.lines[0], /Snap build/);
-  assert.match(none.lines[1], /node src\/cli\.js launch$/);
+  assert.ok(none.lines[1].endsWith(LAUNCH_COMMAND));
   const setup = await readFile(join(ROOT, 'scripts', 'setup.mjs'), 'utf8');
   assert.match(setup, /offerFirefoxProfile\(/);
   assert.match(setup, /'no-firefox'/);
 });
 
 test('setup\'s Firefox offer with download: no Firefox asks, then launches with download agreed', async () => {
-  const { OFFER_QUESTION, offerFirefoxProfile } = await import('../src/launcher/offer.js');
+  const { LAUNCH_COMMAND, OFFER_QUESTION, offerFirefoxProfile } = await import('../src/launcher/offer.js');
   const calls = [];
   const asked = [];
   const lines = [];
@@ -638,4 +640,123 @@ test('setup\'s Firefox offer with download: no Firefox asks, then launches with 
   const setup = await readFile(join(ROOT, 'scripts', 'setup.mjs'), 'utf8');
   assert.match(setup, /'download-firefox'/);
   assert.match(setup, /process\.platform === 'win32' \? \{ only: \['firefox'\] \}/);
+  assert.match(setup, /plan\.browsers = plan\.browsers\.filter\(browser => browser\.id === 'firefox'\)/);
+});
+
+
+test('launch attributes pairing to a new Firefox id and remembers it across launches', async t => {
+  const home = await scratch(t);
+  const xpi = join(home, 'signed.xpi');
+  await writeFile(xpi, signedXpi());
+  const first = fakeDeps(home, { extra: SYSTEM_FIREFOX });
+  let spawned = false;
+  const spawn = first.deps.spawnBrowser;
+  first.deps.spawnBrowser = (...args) => { spawned = true; return spawn(...args); };
+  first.deps.connectedBrowsers = async () => {
+    assert.equal(spawned, false, 'snapshot before Firefox starts');
+    return [{ id: 'everyday', product: 'firefox', connectedAt: 'old' }];
+  };
+  first.deps.waitPaired = async (env, timeout, context) => {
+    assert.equal(spawned, true);
+    assert.deepEqual(context.before.map(browser => browser.id), ['everyday']);
+    return { browserId: 'fai-profile', anotherConnected: true };
+  };
+  assert.equal((await launch({ xpi, desktop: false }, first.deps)).paired, true);
+  const paths = launcherPaths({ env: first.deps.env, platform: 'linux' });
+  assert.equal(JSON.parse(await readFile(paths.state, 'utf8')).browserId, 'fai-profile');
+  const again = fakeDeps(home, { extra: SYSTEM_FIREFOX });
+  again.deps.connectedBrowsers = async () => [{ id: 'everyday', product: 'firefox' }];
+  again.deps.waitPaired = async (env, timeout, context) => {
+    assert.equal(context.browserId, 'fai-profile');
+    return { browserId: null, anotherConnected: true };
+  };
+  assert.equal((await launch({ desktop: false }, again.deps)).paired, false);
+  assert.match(again.lines.join('\n'), /Another browser is connected, but the FAI profile is not yet/);
+  assert.doesNotMatch(again.lines.join('\n'), /^Paired:/m);
+  assert.equal(JSON.parse(await readFile(paths.state, 'utf8')).browserId, 'fai-profile');
+});
+
+test('pairing wait ignores existing browsers, accepts new Firefox and a known profile reconnect', async () => {
+  const { waitForProfile } = await import('../src/launcher/launch.js');
+  const everyday = { id: 'everyday', product: 'firefox', connectedAt: 'old' };
+  const profile = { id: 'profile', product: 'firefox', connectedAt: 'old' };
+  const wait = async (before, frames, browserId) => {
+    let now = 0;
+    let last = [];
+    return waitForProfile({ status: async () => ({ extension: { connected: true, browsers: frames.length ? (last = frames.shift()) : last } }) },
+      { before, browserId, timeoutMs: 3, settleMs: 1, now: () => now, pause: async () => { now++; } });
+  };
+  assert.deepEqual(await wait([everyday], [[everyday], [everyday], [everyday]]),
+    { browserId: null, anotherConnected: true });
+  assert.equal((await wait([everyday], [[everyday, profile]])).browserId, 'profile');
+  assert.equal((await wait([profile], [[profile], [], [{ ...profile, connectedAt: 'new' }]], 'profile')).browserId, 'profile');
+  assert.equal((await wait([profile], [[profile], [profile], [profile]], 'profile')).browserId, null);
+  assert.equal((await wait([], [[{ id: 'chrome', product: 'chrome' }]])).browserId, null);
+  assert.equal((await wait(null, [[everyday]])).browserId, null, 'failed baseline cannot attribute a new id');
+});
+
+
+test('review: yes installs the menu without asking; recreating a profile clears its saved id', async t => {
+  const home = await scratch(t);
+  const xpi = join(home, 'signed.xpi');
+  await writeFile(xpi, signedXpi());
+  const run = fakeDeps(home, { extra: SYSTEM_FIREFOX });
+  await launch({ xpi, yes: true, wait: false }, run.deps);
+  assert.deepEqual(run.asked, []);
+  const paths = launcherPaths({ env: run.deps.env, platform: 'linux' });
+  const saved = JSON.parse(await readFile(paths.state, 'utf8'));
+  saved.browserId = 'old-profile';
+  await writeFile(paths.state, JSON.stringify(saved));
+  await rm(join(paths.profile, 'user.js'));
+  run.deps.waitPaired = async (env, timeout, context) => {
+    assert.equal(context.browserId, null);
+    return { browserId: null, anotherConnected: true, ambiguous: true };
+  };
+  assert.equal((await launch({ xpi, desktop: false }, run.deps)).paired, false);
+  assert.equal(JSON.parse(await readFile(paths.state, 'utf8')).browserId, null);
+  assert.match(run.lines.join('\n'), /connections are ambiguous/);
+});
+
+async function pairingTimeline(browsersAt, { settleMs = 2000, timeoutMs = 30_000 } = {}) {
+  const { waitForProfile } = await import('../src/launcher/launch.js');
+  let elapsed = 0;
+  const result = await waitForProfile({ status: async () => ({ extension: { browsers: browsersAt(elapsed) } }) }, {
+    before: [], knownIds: [], timeoutMs, settleMs, now: () => elapsed,
+    pause: async () => { elapsed += 100; },
+  });
+  return { result, elapsed };
+}
+
+test('first pairing returns after the injectable settle window, well before the timeout', async () => {
+  const profile = { id: 'fai-new', product: 'firefox' };
+  const single = await pairingTimeline(() => [profile]);
+  assert.equal(single.result.browserId, profile.id);
+  assert.equal(single.elapsed, 2000);
+  assert.ok(single.elapsed < 30_000);
+  const injected = await pairingTimeline(() => [profile], { settleMs: 300 });
+  assert.equal(injected.elapsed, 300);
+  const { PAIR_SETTLE_MS } = await import('../src/launcher/launch.js');
+  assert.equal(PAIR_SETTLE_MS, 2000);
+});
+
+test('a second new Firefox during settling keeps pairing ambiguous even if it leaves', async () => {
+  const profile = { id: 'fai-new', product: 'firefox' };
+  const other = { id: 'other-new', product: 'firefox' };
+  for (const arrival of [1000, 2000]) {
+    const { result } = await pairingTimeline(time => time < arrival ? [profile]
+      : time < arrival + 100 ? [profile, other] : [profile]);
+    assert.equal(result.browserId, null);
+    assert.equal(result.ambiguous, true);
+  }
+});
+
+test('a candidate disconnected during settling is not returned or accepted at the timeout', async () => {
+  const profile = { id: 'fai-new', product: 'firefox' };
+  const gone = await pairingTimeline(time => time < 1000 ? [profile] : []);
+  assert.equal(gone.result.browserId, null);
+  const lateReconnect = await pairingTimeline(time => time < 1000 || time >= 29_900 ? [profile] : []);
+  assert.equal(lateReconnect.result.browserId, null);
+  const reconnect = await pairingTimeline(time => time < 1000 || time >= 1500 ? [profile] : []);
+  assert.equal(reconnect.result.browserId, profile.id);
+  assert.equal(reconnect.elapsed, 3500, 'a reconnect starts a fresh continuous settle window');
 });

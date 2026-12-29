@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, join, relative, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PACKAGE_ROOT } from './paths.js';
 import { piAgentDir, safeConfigValue } from './pi-wake.js';
@@ -399,8 +399,10 @@ export function opencodePluginPath({ scope = 'project', cwd, home = homedir() })
 }
 
 /** Plan every write for a host without touching the filesystem. */
-export function planInstall({ host, scope = 'project', link = false, force = false, commandName = false, cwd,
+export function planInstall({ host, scope, link = false, force = false, commandName = false, cwd = process.cwd(),
   alwaysLoad = false, env = process.env, home = homedir(), execPath = process.execPath, platform = process.platform }) {
+  // From FAI's own folder, a project registration would hide the tools from the user's work.
+  scope ??= samePath(cwd, PACKAGE_ROOT) ? 'user' : 'project';
   if (!HOSTS.includes(host)) {
     throw new InstallError(`--host must be one of ${HOSTS.join(', ')}`);
   }
@@ -426,7 +428,6 @@ export function planInstall({ host, scope = 'project', link = false, force = fal
       // Windows terminals (PowerShell 5.1 drops the quotes inside a JSON argument): plain `claude mcp add` lines.
       plan.command = platform === 'win32' && !alwaysLoad ? claudeAddCommandWindows(server).trimEnd()
         : claudeAddCommand(server, loading);
-      plan.notes.push(`Register the MCP server for every project with${platform === 'win32' && !alwaysLoad ? ' (in PowerShell)' : ''}: ${plan.command}`);
       skillTarget = join(home, '.claude', 'skills', 'fai-browser');
     }
   } else if (host === 'codex') {
@@ -477,6 +478,9 @@ export function planInstall({ host, scope = 'project', link = false, force = fal
   } else {
     plan.writes.push(...planSkill(skillTarget, { link, force }));
   }
+  plan.notes.push(scope === 'user' ? 'Tools and skill will be visible in every project.'
+    : host === 'codex' ? `Tools will be visible in every project; the skill is installed only in ${cwd}.`
+      : `Tools and skill will be visible only in ${cwd}.`);
   return plan;
 }
 
@@ -539,13 +543,15 @@ export async function applyPlan(plan) {
  * stderr; resolves the exit code (0 done, 2 refused with a printed snippet, 1 error).
  */
 export async function runInstall(flags, { cwd = process.cwd(), env = process.env, home = homedir(),
-  stdout = process.stdout, stderr = process.stderr, execPath = process.execPath } = {}) {
+  stdout = process.stdout, stderr = process.stderr, execPath = process.execPath, platform = process.platform,
+  claudePath = findOnPath('claude', { env, platform }) ?? (platform === 'win32' ? windowsClaudeCli(env, home) : null),
+  run = commandRunner({ env, platform }) } = {}) {
   const emit = value => stdout.write(`${JSON.stringify(value, null, flags.pretty ? 2 : undefined)}\n`);
   let plan;
   try {
     plan = planInstall({
       host: flags.host,
-      scope: flags.scope ?? 'project',
+      scope: flags.scope,
       link: Boolean(flags.link),
       force: Boolean(flags.force),
       commandName: Boolean(flags['command-name']),
@@ -554,7 +560,9 @@ export async function runInstall(flags, { cwd = process.cwd(), env = process.env
       env,
       home,
       execPath,
+      platform,
     });
+    if (!flags['dry-run']) checkClaudeBatch(plan, { claudePath, platform, alwaysLoad: Boolean(flags['always-load']) });
   } catch (error) {
     if (!(error instanceof InstallError)) {
       throw error;
@@ -580,6 +588,16 @@ export async function runInstall(flags, { cwd = process.cwd(), env = process.env
     return 0;
   }
   const writes = await applyPlan(plan);
+  if (plan.host === 'claude' && plan.scope === 'user') {
+    try {
+      registerClaude(plan, { claudePath, run, platform, alwaysLoad: Boolean(flags['always-load']) });
+    } catch (error) {
+      if (!(error instanceof InstallError)) throw error;
+      stderr.write(`fai-browser: ${error.message}\n${error.snippet ?? ''}`);
+      emit({ error: { code: 'registration_failed', message: error.message }, snippet: error.snippet });
+      return error.exitCode;
+    }
+  }
   for (const note of plan.notes) {
     stderr.write(`fai-browser: ${note}\n`);
   }
@@ -683,29 +701,43 @@ export async function registerHost(host, { env = process.env, home = homedir(), 
   run = commandRunner({ env, platform }) } = {}) {
   const plan = planInstall({ host, scope: 'user', cwd, env, home, platform });
   const writes = await applyPlan(plan);
-  if (host === 'claude') {
-    if (!claudePath) {
-      throw new InstallError('Claude Code command not found; ask your agent to install the Claude Code CLI, then run:', {
-        snippet: `${plan.command}\n` });
-    }
-    // A Windows batch shim (npm's claude.cmd) runs through cmd.exe, which cannot pass the JSON of add-json intact:
-    // the same entry goes through `claude mcp add` with plain arguments instead.
-    const batch = isBatchFile(claudePath, platform);
-    const entry = hostEntry('claude', plan.server);
-    try {
-      run(claudePath, ['mcp', 'remove', '--scope', 'user', SERVER_NAME]);
-    } catch {
-      // Not registered yet.
-    }
-    try {
-      run(claudePath, batch ? claudeAddArgs(plan.server)
-        : ['mcp', 'add-json', '--scope', 'user', SERVER_NAME, JSON.stringify(entry)]);
-    } catch {
-      throw new InstallError(`claude mcp ${batch ? 'add' : 'add-json'} failed; run it by hand`, {
-        snippet: `${plan.command}\n` });
-    }
-  }
+  if (host === 'claude') registerClaude(plan, { claudePath, run, platform });
   return { host, writes };
+}
+
+// A batch shim cannot carry add-json's quotes. Refuse before any write or removal of a working entry.
+function checkClaudeBatch(plan, { claudePath, platform, alwaysLoad }) {
+  if (plan.host === 'claude' && plan.scope === 'user' && alwaysLoad && isBatchFile(claudePath, platform)) {
+    throw new InstallError('A Claude batch shim cannot register --always-load; retry without --always-load. Nothing changed.', {
+      snippet: claudeAddCommandWindows(plan.server) });
+  }
+}
+
+// Both setup and install must actually register Claude's user entry; a printed command alone leaves no tools.
+function registerClaude(plan, { claudePath, run, platform, alwaysLoad = false }) {
+  if (!claudePath) {
+    throw new InstallError('Claude Code command not found; ask your agent to install the Claude Code CLI, then run:', {
+      snippet: `${plan.command}\n` });
+  }
+  // A Windows batch shim (npm's claude.cmd) runs through cmd.exe, which cannot pass the JSON of add-json intact:
+  // the same entry goes through `claude mcp add` with plain arguments instead.
+  const batch = isBatchFile(claudePath, platform);
+  checkClaudeBatch(plan, { claudePath, platform, alwaysLoad });
+  const entry = hostEntry('claude', plan.server, { alwaysLoad });
+  let removed = false;
+  try {
+    run(claudePath, ['mcp', 'remove', '--scope', 'user', SERVER_NAME]);
+    removed = true;
+  } catch {
+    // Not registered yet.
+  }
+  try {
+    run(claudePath, batch && !alwaysLoad ? claudeAddArgs(plan.server)
+      : ['mcp', 'add-json', '--scope', 'user', SERVER_NAME, JSON.stringify(entry)]);
+  } catch {
+    throw new InstallError(`claude mcp ${batch && !alwaysLoad ? 'add' : 'add-json'} failed; ${removed ? 'the earlier entry was removed; ' : ''}run it by hand`, {
+      snippet: `${plan.command}\n` });
+  }
 }
 
 /** True for a Windows batch file (`.cmd`, `.bat`), which Node starts only through cmd.exe. */
@@ -748,7 +780,11 @@ export function batchCommandLine(file, args) {
 export function commandRunner({ env = process.env, platform = process.platform, exec = execFileSync } = {}) {
   return (file, args) => {
     if (isBatchFile(file, platform)) {
-      return exec(batchCommandLine(file, args), [], { stdio: 'ignore', env, shell: true, windowsHide: true });
+      // A host can supply a restricted PATH without cmd.exe or ComSpec (the installer tests do).
+      const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.systemroot;
+      const shell = env.ComSpec || env.COMSPEC || env.comspec
+        || (systemRoot ? win32.join(systemRoot, 'System32', 'cmd.exe') : true);
+      return exec(batchCommandLine(file, args), [], { stdio: 'ignore', env, shell, windowsHide: true });
     }
     return exec(file, args, { stdio: 'ignore', env, windowsHide: true });
   };

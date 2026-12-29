@@ -8,7 +8,8 @@
 //   through navigation and remove only permissions FAI itself acquired when the task ends.
 //
 // The site-access wait is shortened for the test (storage.local siteAccessWaitMs). Skipped without a Firefox binary
-// (FIREFOX_PATH, else `firefox` on PATH). Marionette drives only this throwaway browser. Run it in a memory cap:
+// (FIREFOX_PATH, else `firefox` on PATH), unless FAI_REQUIRE_FIREFOX=1 makes absence fail. Marionette drives only
+// this throwaway browser. Run it in a memory cap:
 // systemd-run --user --scope -p MemoryMax=2500M ... node --test test/firefox-approve.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,6 +31,7 @@ import { homePaths } from '../src/home.js';
 const ROOT = resolve(import.meta.dirname, '..');
 const FIREFOX = process.env.FIREFOX_PATH || 'firefox';
 const hasFirefox = spawnSync(FIREFOX, ['--version'], { stdio: 'ignore', env: headlessEnv() }).status === 0;
+assert.ok(hasFirefox || process.env.FAI_REQUIRE_FIREFOX !== '1', 'Firefox is required (set FIREFOX_PATH)');
 const skip = hasFirefox ? false : 'no Firefox binary (set FIREFOX_PATH)';
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const WAIT_MS = 6000;

@@ -47,6 +47,9 @@
   "scripts/demo/export.mjs": {
     "medium": 1
   },
+  "scripts/firefox-invite-prompt.mjs": {
+    "none": 1
+  },
   "scripts/manual-browser-smoke.mjs": {
     "none": 1
   },

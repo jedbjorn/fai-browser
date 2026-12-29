@@ -3392,16 +3392,42 @@
   }
   async function clearNuisances(options = {}) {
     const { terms, forbid, allow, sites, expectText } = options;
-    const observeOptions = { terms, forbid, allow, sites, expectText };
-    let observation = observe(observeOptions);
+    const reportObservation = options.reportObservation !== false;
+    const operations = ['cookies_necessary', 'newsletter_dismiss'].filter(operation => !Array.isArray(options.operations) || options.operations.includes(operation));
+    if (!reportObservation && operations.length > 1) {
+      // Batch the worker's existing one-attempt passes inside the page. Keep their order, stopping rules and
+      // pending reasons: a newsletter that reveals cookies must not restart the cookie pass in this call.
+      const deadline = Math.min(Date.now() + 2000, Number(options.deadline) || 0);
+      const remaining = Math.max(0, Math.min(2, Number.isInteger(options.remaining) ? options.remaining : 2));
+      const batch = { automatic: [], nuisancePending: [], attempted: 0, stopped: false };
+      for (const operation of operations) {
+        while (options.enabled === true && batch.attempted < remaining && Date.now() < deadline) {
+          const result = await clearNuisances({ ...options, operations: [operation], remaining: 1, deadline });
+          batch.attempted += result.attempted;
+          batch.automatic.push(...result.automatic);
+          for (const pending of result.nuisancePending) {
+            if (!batch.nuisancePending.some(item => item.operation === pending.operation && item.reason === pending.reason)) {
+              batch.nuisancePending.push(pending);
+            }
+          }
+          batch.stopped ||= result.stopped === true || result.automatic.some(item => item.outcome !== 'dismissed');
+          if (batch.stopped || !result.attempted) break;
+        }
+        if (batch.stopped) break;
+      }
+      return { ...batch, nuisancePending: batch.nuisancePending.slice(0, 2) };
+    }
+    // The worker needs receipts only. Keep the semantic check and live targets, without extracting blocks,
+    // records and views again; dispatch still checks the revision and the private proof before every press.
+    const observeOptions = { terms, forbid, allow, sites, expectText, blocks: reportObservation };
+    let observation = observeWithNuisance(observeOptions);
     const automatic = [];
     const nuisancePending = [];
     let attempted = 0;
     let stopped = false;
-    if (options.enabled !== true) return { observation, automatic, nuisancePending, attempted };
+    if (options.enabled !== true) return { ...(reportObservation ? { observation } : {}), automatic, nuisancePending, attempted };
     const deadline = Math.min(Date.now() + 2000, Number(options.deadline) || 0);
     const remaining = Math.max(0, Math.min(2, Number.isInteger(options.remaining) ? options.remaining : 2));
-    const operations = ['cookies_necessary', 'newsletter_dismiss'].filter(operation => !Array.isArray(options.operations) || options.operations.includes(operation));
     for (let pass = 0; pass < 2; pass++) {
       let candidate = null;
       for (const operation of operations) {
@@ -3441,7 +3467,7 @@
       try {
         await dispatch({ type: 'click', target }, observation.revision, null, proof);
         await settle({ quietMs: 40, capMs: Math.max(1, Math.min(150, deadline - Date.now())) });
-        observation = observe(observeOptions);
+        observation = observeWithNuisance(observeOptions);
         const still = nuisanceChoice(operation, proof.terms);
         // A replacement with the same fingerprint is unchanged, even if the old node detached.
         const currentRoot = operation === 'cookies_necessary' ? lastConsent?.container : lastOverlay?.kind === 'newsletter' ? lastOverlay.root : null;
@@ -3450,17 +3476,17 @@
         reason = same ? 'popup_unchanged' : 'popup_gone_or_changed';
       } catch (error) {
         reason = ['stale', 'target_unavailable', 'blocked_risky', 'cross_origin'].includes(error?.code) ? error.code : 'input_unavailable';
-        observation = observe(observeOptions);
+        observation = observeWithNuisance(observeOptions);
       } finally {
         nuisanceProofs.delete(proof);
       }
       automatic.push({ operation, outcome, reason, ms: Math.round(performance.now() - started), label });
       // Reissue a fresh decision even for a no-op or prepress refusal.
       signature = '';
-      observation = observe(observeOptions);
+      observation = observeWithNuisance(observeOptions);
       if (outcome !== 'dismissed') { stopped = true; break; }
     }
-    return { observation, automatic, nuisancePending: nuisancePending.slice(0, 2), attempted, stopped };
+    return { ...(reportObservation ? { observation } : {}), automatic, nuisancePending: nuisancePending.slice(0, 2), attempted, stopped };
   }
 
   // Controls and blocks inside an overlay that is not a task dialog are marked `overlay: true`: the main content is
@@ -6412,6 +6438,16 @@
     return { control, risk };
   }
 
+  // Keep the main reader unchanged: the hint uses its detected consent and overlay, not another inspection.
+  // Only same-origin child newsletters need the separate check that the top overlay reader cannot model.
+  function observeWithNuisance(options) {
+    const observation = observe(options);
+    if (options?.blocks !== false) observation.nuisancePresent = Boolean(lastConsent
+      || lastOverlay?.kind === 'newsletter' && lastOverlay.modal
+      || frameByDoc.size && nuisanceChoice('newsletter_dismiss', currentTerms));
+    return observation;
+  }
+
   // `blocks: false` skips block extraction; the pre-dispatch check only needs the revision and the targets.
   // `terms` (lower-case instruction words) reorders controls under the cap and is remembered for this document.
   // `expectText` (the run's textIncludes) is looked for past the viewport too (findTexts): `textFound` lists the ones
@@ -7206,7 +7242,7 @@
     // A fill's verdict is read once the page has settled, so a framework's re-render after the input event counts.
     if (fillCheck) dispatched.fill = fillCheck();
     if (action.type === 'reveal') signature = '';
-    return { ...dispatched, settle: settled, observation: observe({ expectText }) };
+    return { ...dispatched, settle: settled, observation: observeWithNuisance({ expectText }) };
   }
 
   // The ways a field may show an ISO date it was given (YYYY-MM-DD): numeric orders with and without zero padding,
@@ -7334,13 +7370,13 @@
     if (normalized) currentTerms = normalized;
     usePolicy({ forbid, allow, sites });
     const settled = await settle(settleOptions);
-    return { settle: settled, observation: observe({ expectText }) };
+    return { settle: settled, observation: observeWithNuisance({ expectText }) };
   }
 
   // Everything a method returns is scrubbed of secrets on the way out (secretReported); calls inside this script use
   // the raw methods.
   globalThis.__faiPage = {
-    observe: secretReported(observe),
+    observe: secretReported(observeWithNuisance),
     execute: secretReported(execute),
     clearNuisances: secretReported(clearNuisances),
     settleAndObserve: secretReported(settleAndObserve),

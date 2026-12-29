@@ -146,7 +146,7 @@ ARCH="$(uname -m)"
 case "$OS" in
   Darwin) PLATFORM=macos ;;
   Linux) PLATFORM=linux ;;
-  *) die "this installer is for macOS and Linux (found $OS; Windows is unsupported)" ;;
+  *) die "this installer is for macOS and Linux (found $OS). On Windows, use the PowerShell command in https://github.com/jedbjorn/fai-browser#windows" ;;
 esac
 
 # Ask a yes/no question; --yes answers yes, --check never gets here. Default yes on Enter. The answer to the plan
@@ -476,12 +476,12 @@ if [ "$SETUP" = 0 ]; then
   exit 0
 fi
 
-if [ ! -t 0 ] || [ ! -t 1 ]; then
-  # Exit 0 (the checkout is done), but the last line says plainly that setup did not run.
+if [ "$YES" != 1 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+  # A checkout without setup is incomplete; --no-setup is the explicit files-only success path.
   say ''
   say 'The checkout is ready. Setup must run in a terminal (it asks before it registers your coding agents).'
   say "SETUP NOT RUN (no terminal). Run it yourself in a terminal: cd $(shq "$DIR") && npm run setup"
-  exit 0
+  exit 2
 fi
 
 say ''
@@ -495,6 +495,6 @@ node scripts/setup.mjs ${1+"$@"} || die "setup failed (see above). Fix the cause
 
 say ''
 say "FAI Browser is installed in $DIR."
-say '  Load the extension, pin its icon and restart your coding agent as listed above.'
+say '  Use the FAI Firefox profile or the signed .xpi from Releases, pin its icon and restart your coding agent as listed above.'
 say "  Update later: cd $(shq "$DIR") && node src/cli.js update (or the Update button in the extension popup)."
 say '  Install again or repair: run this installer again; it reuses the checkout.'

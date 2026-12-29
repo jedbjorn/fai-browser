@@ -9,7 +9,7 @@ By contributing you agree that your work is released under the [MIT license](LIC
 ## Dev setup
 
 Requirements: Node 22 or newer, a Chromium-family browser for the browser-backed tests, Linux or macOS. Firefox 140+ is
-only needed for `npm run smoke:firefox`. Development happens on Linux or macOS; Windows users install with
+needed for `npm run smoke:firefox` and the real-Firefox approval and panel tests. Development happens on Linux or macOS; Windows users install with
 `scripts/install.ps1` (Firefox only). CI also runs the browserless suite (`npm run test:browserless`) on
 `windows-latest` and `macos-latest`, and the installers on both, the browser-backed tests on Linux only.
 
@@ -21,7 +21,7 @@ node --test test/secrets.test.js test/guardrails-policy.test.js   # a fast, brow
 ```
 
 To use your checkout as your agent's browser: `npm run setup` (pairing secret, native messaging host, daemon,
-agent registration), load `extension/` unpacked at `chrome://extensions` (Developer mode), pin the icon, restart the agent.
+agent registration), accept the Firefox profile offer or install the signed `.xpi` from Releases, pin the icon and restart the agent.
 State lives outside the checkout, in two directories on Linux: `~/.config/fai-browser` (`.env.local`, `config.json`, the native
 host launcher) and `~/.local/state/fai-browser` (`client-token`, `daemon.json`, `daemon.lock`, `logs/`, `artifacts/`). On macOS it
 is the single directory `~/Library/Application Support/fai-browser`. Never commit or paste anything from them, and never
@@ -57,9 +57,29 @@ npm test                                   # node --test --test-concurrency=1 te
 node --test test/guardrails-drift.test.js  # one file
 node scripts/secret-sweep.mjs [--strict]   # observe every fixture page, list every redaction placeholder
 npm run browser-smoke                      # headless Chromium end to end
-npm run smoke:firefox                      # headless Firefox 159 through Marionette
+npm run smoke:firefox                      # headless Firefox through Marionette (FIREFOX_PATH selects the binary)
 npm run lint:firefox                       # web-ext lint of dist/firefox
+npm run test:prepush                       # before every push: browserless suite, then the publication secret scan
 ```
+
+Run `npm run test:prepush` before every push, as well as the affected test files. It gives each browserless test
+300 seconds, then runs `node scripts/secret-scan.mjs --baseline` over the whole checkout (including `bench/`).
+It fails when any file-and-rule pair has more findings than its reviewed count in `scripts/secret-scan-baseline.json`.
+The baseline stores paths, rule names and counts only; diagnostics print no matched values. Counts below the baseline
+pass too. Counts cannot detect replacing a reviewed value with another candidate, so still review the diff.
+
+Only after reviewing the new findings, run `node scripts/secret-scan.mjs --update-baseline` and review the baseline
+diff before including it with your change. The output reports how many pairs changed. Do not refresh it merely to
+make a failing check green. For the publishing guide's full review, keep using `node scripts/secret-scan.mjs` without
+flags: it reports every finding and retains its existing exit status. Neither command installs hooks.
+
+CI and Release share `.github/workflows/firefox.yml`: Mozilla Firefox **162.0.1**, downloaded from its archive and
+checked against a pinned SHA-512. This avoids Ubuntu's Snap native-messaging restriction and image version drift.
+The job runs the smoke and `test/firefox-approve.test.js` and `test/firefox-panel.test.js` serially, headlessly with
+temporary homes and profiles. `FAI_REQUIRE_FIREFOX=1` makes a missing binary fail those tests instead of skipping.
+The Firefox job always runs in CI and must succeed before the release job can sign. Public checks stay on free
+GitHub-hosted runners; no persistent local runner handles PR code. [CI maintenance](docs/guide/ci.md) covers retries
+and verification after merge.
 
 Browser-backed tests find Chromium through `CHROMIUM_PATH`. To get one, as CI does (`.github/workflows/ci.yml`):
 
@@ -126,7 +146,7 @@ server instructions are re-sent to the host model on every request, so every byt
 
 1. Open an issue first for anything larger than a fix, especially a change to a guardrail, the Approve gate or the secret rules.
 2. Branch from `main`, keep the change focused, add or update tests, run the affected test files (capped), and run
-   `node scripts/secret-scan.mjs` before committing anything under `bench/`.
+   `npm run test:prepush` before every push (including the publication audit expected for changes under `bench/`).
 3. Update `docs/REFERENCE.md` (and `docs/guide/` if user-facing), `CHANGELOG.md` and the types in `src/index.d.ts` when the public surface changes.
 4. Commit messages: a short imperative summary, then a paragraph on why. No generated logs, traces or screenshots from real sites.
 5. CI must be green (Node 22 and 24).

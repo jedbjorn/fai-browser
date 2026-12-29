@@ -73,3 +73,8 @@ unsigned build must be refused), pairing through the native host and the welcome
 and approval, observe, an annotated screenshot, an act, navigation, the screenshot gap and the all-sites opt-in, and redaction
 boxes on a page of fake keys. `npm run lint:firefox` runs `web-ext lint` (0 errors). On a small machine run them
 [memory-capped](../../CONTRIBUTING.md#running-the-tests).
+
+CI and Release share a required job in [firefox.yml](../../.github/workflows/firefox.yml): Mozilla Firefox 162.0.1
+from a pinned archive with a pinned SHA-512, the smoke, then the real-Firefox approval and panel tests. All run
+headlessly on temporary homes and profiles. `FAI_REQUIRE_FIREFOX=1` makes a missing binary fail those tests; locally,
+`FIREFOX_PATH` selects your installed full Firefox binary. Release signing waits for this job to succeed.

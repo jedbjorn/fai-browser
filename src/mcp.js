@@ -33,6 +33,7 @@ import { LEVELS, levelRank, normalizeAdditions } from './guardrails.js';
 import { browserMatches } from './bridge.js';
 import { DEFAULT_BUDGET, loadOversightConfig } from './settings.js';
 import { GUIDE_CODES, GUIDE_TOPICS, guideCode, guideText } from './guide.js';
+import { cliCommand } from './cli-command.js';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 export const LATEST_PROTOCOL_VERSION = '2025-11-25';
@@ -142,7 +143,7 @@ const ORIGINS = {
 const REASON = { type: 'string', minLength: 1, maxLength: 200, description: 'One line shown to the user.' };
 // Several paired browsers (issue #9): which one a new tab request opens in. Matched on the product the extension
 // reports (or a browser id from status); default: the browser the user used FAI in last.
-const BROWSER = { type: 'string', minLength: 1, maxLength: 64, description: 'firefox, chrome, chromium, edge, brave; default: the one used last.' };
+const BROWSER = { type: 'string', minLength: 1, maxLength: 64, description: 'Firefox only: firefox, its name or id from status; default: the one used last.' };
 const MODE = {
   type: 'string',
   enum: [...LEVELS],
@@ -1153,10 +1154,10 @@ function errorFromException(error) {
     ? error.code
     : 'daemon_unreachable';
   if (code === 'daemon_unreachable' || code === 'port_in_use' || code === 'unauthorized') {
-    return errorResult(code, `${message}. Check \`fai-browser daemon status\` and \`fai-browser daemon logs\`; `
+    return errorResult(code, `${message}. Check \`${cliCommand()} daemon status\` and \`${cliCommand()} daemon logs\`; `
       + 'the user may need to run npm run setup.', {
       retryable: code === 'daemon_unreachable',
-      next: nextStep('stop', 'FAI Browser is not reachable. Tell the user to check `fai-browser daemon status` (or run '
+      next: nextStep('stop', `FAI Browser is not reachable. Tell the user to check \`${cliCommand()} daemon status\` (or run `
         + 'npm run setup) and do not call FAI Browser again until they say it is fixed.'),
     });
   }
@@ -1705,7 +1706,7 @@ class McpServer {
         next: nextStep('relay', approveHint(call.origin, call.requestId, call.approval, this.resumeOptions(call.requestId), call.browser)),
       });
     }
-    return errorResult('timeout', `FAI Browser did not answer within ${this.maxCallMs} ms. Check \`fai-browser `
+    return errorResult('timeout', `FAI Browser did not answer within ${this.maxCallMs} ms. Check \`${cliCommand()} `
       + 'daemon status\`, then retry.', { retryable: true });
   }
 

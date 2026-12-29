@@ -80,6 +80,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
   const openedTabs = new Map();
   const permissionAdded = events('onAdded');
   const session = clone(sessionStore);
+  const titles = [];
   const badges = []; // global badge text
   const tabBadges = new Map(); // per-tab badge text (null: cleared to the global text)
   const tabPopups = new Map(); // per-tab popup set by chrome.action.setPopup (armed tabs)
@@ -218,11 +219,13 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
     if (message.type === 'validate') return { ok: true, data: { valid: true } };
     if (message.type === 'invite') {
       return { ok: true, data: { leaseId: LEASE_ID, requestId: 'req_inv', grant: leaseGrant ?? { level: message.level, tabMode: message.tabMode ?? 'single' },
-        origins: [message.origin], invite: { inviteId: 'inv-abcd2345', state: 'open', wake: { state: 'queued' } } } };
+        origins: [message.origin], invite: { inviteId: 'inv-abcd2345', state: 'open', session: message.sessionId
+          ? { sessionId: message.sessionId, host: 'claude', repo: 'fai-browser' } : null, wake: { state: 'queued' } } } };
     }
     if (message.type === 'agents') {
       return { ok: true, data: { sessions: [{ sessionId: 'ses_1', host: 'claude', repo: 'fai-browser', lastActiveAt: new Date().toISOString(),
-        wake: 'claude-socket', ready: true, key: 'NEVER-SHOWN', pid: 4242 }, { sessionId: 'ses_2', host: 'evil<host>', repo: 'r\u0007x' },
+        wake: 'claude-socket', wakeReason: 'codex_no_thread', ready: false, key: 'NEVER-SHOWN', pid: 4242 },
+        { sessionId: 'ses_2', host: 'evil<host>', repo: 'r\u0007x', wakeReason: 'NEVER-SHOWN' },
         { sessionId: 'ses_3', host: 'pi', repo: 'app', wake: 'pi-socket' }, { sessionId: 'ses_4', host: 'pi', repo: 'b', wake: 'pi-evil' }] } };
     }
     if (message.type === 'invite_cancel') return { ok: true, data: { invite: { inviteId: message.inviteId, state: 'cancelled' } } };
@@ -282,6 +285,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
   const context = {};
   const chrome = {
     runtime: {
+      onConnect: events('onConnect'),
       id: 'ext',
       onMessage: events('onMessage'),
       onStartup: events('onStartup'),
@@ -329,7 +333,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
         else tabBadges.set(tabId, text);
       },
       async setBadgeBackgroundColor() {},
-      async setTitle() {},
+      async setTitle(value) { titles.push(clone(value)); },
       async setPopup({ tabId, popup }) { tabPopups.set(tabId, popup); },
       ...(actionOpenPopup ? {
         async openPopup() {
@@ -429,7 +433,8 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
       async get(id) {
         const groupId = groupOf.get(id) ?? -1;
         if (openedTabs.has(id)) return { id, windowId: 2, groupId, active: id === activeTabId, ...openedTabs.get(id) };
-        return { id, url: tab.url, status: tab.status, windowId: 1, groupId, active: id === activeTabId };
+        return { id, url: tab.url, ...(tab.pendingUrl ? { pendingUrl: tab.pendingUrl } : {}),
+          status: tab.status, windowId: 1, groupId, active: id === activeTabId };
       },
       async remove(id) {
         openedTabs.delete(id);
@@ -561,7 +566,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
     local,
     session,
     nativeCalls,
-    badges,
+    badges, titles,
     alarms,
     alarmsCreated,
     get socket() {
@@ -874,11 +879,12 @@ test('native pairing: a missing host or a bad reply saves nothing; the popup Pai
   await missing.until(() => missing.session.connection?.native === 'missing');
   assert.equal(missing.local.secret, undefined);
   const reply = await missing.send({ type: 'pair' });
-  assert.match(reply.error, /npm run setup/);
+  assert.match(reply.error, /setup command from the README installation instructions/);
   assert.equal(missing.nativeCalls.length, 2, 'Pair asks again at once');
   const bad = harness({ paired: false, native: async () => ({ ok: true, endpoint: 'http://evil.example:4318', secret: SECRET }) });
   await bad.until(() => bad.session.connection?.native === 'error');
   assert.equal(bad.local.secret, undefined, 'a non-loopback address is never saved');
+  assert.match((await bad.send({ type: 'pair' })).error, /setup command from the README installation instructions/);
   const short = harness({ paired: false, native: async () => ({ ok: true, endpoint: ENDPOINT, secret: 'short' }) });
   await short.until(() => short.session.connection?.native === 'error');
   assert.equal(short.local.secret, undefined);
@@ -2532,6 +2538,7 @@ test('mark: the daemon ending the lease, or a worker restart, takes the mark bac
   restarted.groups.set(100, { title: 'FAI' });
   await restarted.until(() => !restarted.groupOf.has(7));
   assert.equal(restarted.tabBadge(7), null, 'and clears the per-tab text it left');
+  assert.ok(restarted.titles.some(item => item.tabId === 7 && item.title === 'FAI Browser'), 'and its invite title');
 });
 
 test('mark: an opened window\'s tab is marked after explicit approval', async () => {
@@ -5436,13 +5443,65 @@ test('click pacing messages reach the worker timer only for the current approved
 const AUTOMATIC_POLICY = 'necessary-newsletter-v1';
 const POPUP_SENDER = { id: 'ext', url: 'chrome-extension://ext/popup.html' };
 
-async function automaticStarted({ marker = AUTOMATIC_POLICY, echoed = marker, sender = POPUP_SENDER } = {}) {
-  const h = harness({ leaseGrant: { tabMode: 'single', ...(echoed ? { automaticPopups: echoed } : {}) } });
+async function automaticStarted({ marker = AUTOMATIC_POLICY, echoed = marker, sender = POPUP_SENDER, leaseOrigins = null } = {}) {
+  const h = harness({ leaseOrigins, leaseGrant: { tabMode: 'single', ...(echoed ? { automaticPopups: echoed } : {}) } });
   await h.waitFor(message => message.type === 'hello');
   const reply = await h.send({ type: 'start', requestId: 'req_1', level: 'read-only', ...(marker ? { automaticPopups: marker } : {}) }, sender);
   assert.equal(reply.status, 'active');
   return h;
 }
+
+test('automatic popup quiet hint includes every approved frame; missing child hints keep the stage enabled', async () => {
+  for (const hint of [false, true, undefined]) {
+    const h = await automaticStarted({ leaseOrigins: [ORIGIN, PORTAL] });
+    h.observationExtra = { nuisancePresent: false, warnings: ['cross_origin_frame'], frameSlots: [SLOT], pageFacts: NO_FACTS };
+    const page = framePage();
+    const observe = page.observe;
+    page.observe = (...args) => ({ ...observe(...args), ...(hint === undefined ? {} : { nuisancePresent: hint }) });
+    let clears = 0;
+    page.clearNuisances = options => {
+      clears++;
+      assert.equal(options.reportObservation, false);
+      return { attempted: 0, automatic: [], nuisancePending: [{ operation: 'newsletter_dismiss', reason: 'frame_unsupported' }] };
+    };
+    frameWorld(h, [{ frameId: 5, documentId: 'D5', path: [0], page }]);
+    const observation = await observed(h);
+    assert.equal(Object.hasOwn(observation, 'nuisancePresent'), false);
+    assert.equal(clears > 0, hint !== false, `child hint: ${hint}`);
+    assert.equal(h.pageArgs.some(call => call.method === 'clearNuisances'), hint !== false);
+    if (hint !== false) assert.deepEqual(observation.nuisancePending,
+      [{ operation: 'newsletter_dismiss', reason: 'frame_unsupported' }]);
+  }
+});
+
+test('automatic popup batching keeps approved-frame cookies ahead of top newsletters', async () => {
+  const h = await automaticStarted({ leaseOrigins: [ORIGIN, PORTAL] });
+  let cookies = true;
+  let news = true;
+  const order = [];
+  h.observationExtra = () => ({ nuisancePresent: news, warnings: ['cross_origin_frame'], frameSlots: [SLOT], pageFacts: NO_FACTS });
+  h.clearNuisances = options => {
+    assert.equal(options.reportObservation, false);
+    if (!options.operations.includes('newsletter_dismiss') || !news) return { attempted: 0 };
+    assert.equal(cookies, false, 'the approved frame cookie pass must finish first');
+    news = false;
+    order.push('newsletter_dismiss');
+    return { attempted: 1, automatic: [{ operation: 'newsletter_dismiss', outcome: 'dismissed', ms: 1 }] };
+  };
+  const page = framePage();
+  const observe = page.observe;
+  page.observe = (...args) => ({ ...observe(...args), nuisancePresent: cookies });
+  page.clearNuisances = options => {
+    if (!options.operations.includes('cookies_necessary') || !cookies) return { attempted: 0 };
+    cookies = false;
+    order.push('cookies_necessary');
+    return { attempted: 1, automatic: [{ operation: 'cookies_necessary', outcome: 'dismissed', ms: 1 }] };
+  };
+  frameWorld(h, [{ frameId: 5, documentId: 'D5', path: [0], page }]);
+  const observation = await observed(h);
+  assert.deepEqual(order, ['cookies_necessary', 'newsletter_dismiss']);
+  assert.deepEqual(observation.automatic.map(item => item.operation), order);
+});
 
 test('automatic popup authority comes only from disclosed user approval and the matching daemon grant', async () => {
   // A content script (the page's renderer) or a sender without a URL cannot start a session at all.
@@ -5517,8 +5576,10 @@ test('automatic popup stage stops on unchanged, sanitizes pending reasons, and n
   assert.deepEqual(result.result.nuisancePending, [{ operation: 'cookies_necessary', reason: 'no_clear_cookie_choice' }]);
 });
 
-test('automatic popup stage starts no second action after its shared deadline and aborts when stopped', async () => {
+for (const nuisancePresent of [undefined, true]) {
+test(`automatic popup deadline and stop (hint: ${nuisancePresent})`, async () => {
   const h = await automaticStarted();
+  h.observationExtra = { nuisancePresent };
   let calls = 0;
   let deadlineTiming;
   let deadlinePoint;
@@ -5537,6 +5598,7 @@ test('automatic popup stage starts no second action after its shared deadline an
   assert.equal(deadlinePoint.ok, false, 'expired stage cannot press');
   assert.equal(result.result.automatic.length, 1);
   const interrupted = await automaticStarted();
+  interrupted.observationExtra = { nuisancePresent };
   let release;
   interrupted.clearNuisances = () => new Promise(resolve => { release = resolve; });
   const waiting = interrupted.command('observe', { level: 'read-only' });
@@ -5548,8 +5610,9 @@ test('automatic popup stage starts no second action after its shared deadline an
   assert.equal(interrupted.pageArgs.filter(entry => entry.method === 'clearNuisances').length, 1);
 });
 
-test('automatic popup cancellation revokes pending pointer timing and the final point broker', async () => {
+test(`automatic popup cancellation revokes brokers (hint: ${nuisancePresent})`, async () => {
   const h = await automaticStarted();
+  h.observationExtra = { nuisancePresent };
   let resume;
   let cancelledTiming;
   let cancelledPoint;
@@ -5570,6 +5633,8 @@ test('automatic popup cancellation revokes pending pointer timing and the final 
   assert.equal(cancelledPoint.ok, false);
   assert.equal(h.pageArgs.filter(entry => entry.method === 'clearNuisances').length, 1);
 });
+
+}
 
 test('automatic popup policy follows modal and invite approvals and is revoked by a legacy reapproval', async () => {
   const approved = await automaticStarted();
@@ -6059,3 +6124,185 @@ test('review2 E: a captured but unshown ineligible card never denies on window r
   h.userClose(31); await sleep(30);
   assert.ok(!h.sent.some(m => m.type === 'deny'));
 });
+
+// A permission prompt can destroy the popup; only its first message survives. No second invite is sent.
+const HELD_INVITE = { type: 'invite', intentId: 'invite-click-1', tabId: 7, origin: ORIGIN,
+  level: 'read-only', sessionId: 'ses_1', text: 'Compare the plans' };
+const FIREFOX_INVITE = { hostGrants: [], manifest: { browser_specific_settings: { gecko: { id: 'test' } } } };
+
+test('invite intent: the prompt outcome binds once with the exact clicked values', async () => {
+  const h = harness(FIREFOX_INVITE);
+  await h.waitFor(m => m.type === 'hello');
+  const reply = h.send(HELD_INVITE, POPUP);
+  await sleep(30);
+  assert.equal(h.sent.filter(m => m.type === 'invite').length, 0, 'wait for site access');
+  h.grant(`${ORIGIN}/*`);
+  await h.send({ type: 'invite_access', intentId: HELD_INVITE.intentId, granted: true }, POPUP);
+  const result = await reply;
+  assert.equal(result.error, undefined, JSON.stringify(result));
+  assert.deepEqual(h.sent.filter(m => m.type === 'invite').map(m => [m.tabId, m.origin, m.level, m.sessionId, m.text]),
+    [[7, ORIGIN, 'read-only', 'ses_1', 'Compare the plans']]);
+  assert.deepEqual(clone(h.local.lastInvitedAgent), { sessionId: 'ses_1', host: 'claude', repo: 'fai-browser' });
+  h.grant(`${ORIGIN}/*`);
+  const replay = await h.send(HELD_INVITE, POPUP);
+  assert.match(replay.error, /already used/);
+  assert.equal(h.sent.filter(m => m.type === 'invite').length, 1);
+});
+
+for (const ending of ['denied', 'timed out', 'left origin', 'closed', 'left and returned']) {
+  test(`invite intent: ${ending} ends the click; late access binds nothing`, async () => {
+    const h = harness({ ...FIREFOX_INVITE, local: { siteAccessWaitMs: 1000 } });
+    await h.waitFor(m => m.type === 'hello');
+    const reply = h.send(HELD_INVITE, POPUP);
+    await sleep(30);
+    assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+    if (ending === 'denied') await h.send({ type: 'invite_access', intentId: HELD_INVITE.intentId, granted: false }, POPUP);
+    if (ending === 'closed') h.chrome.tabs.onRemoved.emit(7);
+    if (ending.startsWith('left')) {
+      h.tab.url = 'https://elsewhere.example/';
+      h.chrome.tabs.onUpdated.emit(7, { url: h.tab.url });
+      if (ending === 'left and returned') h.tab.url = `${ORIGIN}/`;
+    }
+    const result = await reply;
+    assert.match(result.error, /Nothing was approved|nothing was approved/);
+    h.grant(`${ORIGIN}/*`);
+    await sleep(30);
+    assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+  });
+}
+
+test('invite agents: fixed wake reasons survive cleaning; arbitrary host text is dropped', async () => {
+  const h = harness();
+  await h.waitFor(m => m.type === 'hello');
+  await h.until(() => h.session.connection?.connected);
+  const reply = await h.send({ type: 'agents' }, POPUP);
+  assert.equal(reply.agents.sessions[0].wakeReason, 'codex_no_thread');
+  assert.equal(reply.agents.sessions[0].ready, false);
+  assert.equal(reply.agents.sessions[1].wakeReason, undefined);
+});
+
+test('invite badge: waiting until the agent joins, then joined', async () => {
+  const h = harness();
+  await h.waitFor(m => m.type === 'hello');
+  await h.send({ type: 'invite', tabId: 7, origin: ORIGIN, level: 'read-only' }, POPUP);
+  const request = { requestId: 'req_inv', state: 'active', lease: { tabId: 7 },
+    invite: { state: 'open', session: { host: 'claude', repo: 'app' } } };
+  h.push({ type: 'requests', requests: [request] });
+  await h.until(() => h.tabBadge(7) === '…');
+  assert.match(h.titles.at(-1).title, /Waiting for Claude Code · app/);
+  h.push({ type: 'requests', requests: [{ ...request, invite: { ...request.invite, state: 'joined' } }] });
+  await h.until(() => h.tabBadge(7) === 'ON');
+  assert.match(h.titles.at(-1).title, /joined/i);
+});
+
+
+for (const level of ['full', 'testing']) {
+  test(`invite intent: ${level} remains the clicked level after its prompt outcome`, async () => {
+    const h = harness({ ...FIREFOX_INVITE, permissions: { testingOrigins: [ORIGIN] } });
+    await h.waitFor(m => m.type === 'hello');
+    const reply = h.send({ ...HELD_INVITE, level }, POPUP);
+    await sleep(30);
+    assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+    h.grant(`${ORIGIN}/*`);
+    await h.send({ type: 'invite_access', intentId: HELD_INVITE.intentId, granted: true }, POPUP);
+    assert.equal((await reply).error, undefined);
+    assert.deepEqual(h.sent.filter(m => m.type === 'invite').map(m => [m.level, m.tabMode]), [[level, 'multiple']]);
+  });
+}
+
+test('invite intent: the tab is rechecked after asynchronous binding preparation', async () => {
+  const h = harness({ ...FIREFOX_INVITE, hostGrants: [`${ORIGIN}/*`] });
+  await h.waitFor(m => m.type === 'hello');
+  const set = h.chrome.storage.local.set;
+  h.chrome.storage.local.set = async values => {
+    if (values.endpoint) h.tab.pendingUrl = 'https://elsewhere.example/';
+    return set(values);
+  };
+  const waiting = h.send(HELD_INVITE, POPUP);
+  await sleep(30);
+  await h.send({ type: 'invite_access', intentId: HELD_INVITE.intentId, granted: true }, POPUP);
+  const result = await waiting;
+  assert.match(result.error, /Nothing was approved/);
+  assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+});
+
+test('review: distinct clicks supersede the older agent and level', async () => {
+  const h = harness(FIREFOX_INVITE);
+  await h.waitFor(m => m.type === 'hello');
+  const old = h.send(HELD_INVITE, POPUP);
+  await sleep(30);
+  const fresh = h.send({ ...HELD_INVITE, intentId: 'new-click', sessionId: 'ses_2', level: 'full' }, POPUP);
+  await sleep(30);
+  h.grant(`${ORIGIN}/*`);
+  await h.send({ type: 'invite_access', intentId: 'new-click', granted: true }, POPUP);
+  assert.match((await old).error, /Nothing was approved/);
+  assert.equal((await fresh).error, undefined);
+  assert.deepEqual(h.sent.filter(m => m.type === 'invite').map(m => [m.sessionId, m.level]), [['ses_2', 'full']]);
+});
+
+test('review: persisted intent restores the exact event, original expiry and single use', async () => {
+  const record = { message: HELD_INVITE, at: Date.now(), deadline: Date.now() + 30000, state: 'awaiting' };
+  const h = harness({ ...FIREFOX_INVITE, sessionStore: { pendingInvites: { [HELD_INVITE.intentId]: record } } });
+  await h.waitFor(m => m.type === 'hello');
+  h.grant(`${ORIGIN}/*`);
+  await sleep(30);
+  assert.equal(h.session.pendingInvites[HELD_INVITE.intentId].deadline, record.deadline);
+  await h.until(() => h.sent.some(m => m.type === 'invite'));
+  assert.match((await h.send(HELD_INVITE, POPUP)).error, /already used/);
+});
+
+test('review: resuming an open invite keeps the waiting badge and invite identity', async () => {
+  const h = harness({ leaseIdFor: () => 'resumed-lease' });
+  await h.waitFor(m => m.type === 'hello');
+  await h.send({ type: 'invite', tabId: 7, origin: ORIGIN, level: 'read-only' }, POPUP);
+  h.push({ type: 'requests', requests: [{ requestId: 'req_inv', state: 'paused', origins: [ORIGIN],
+    invite: { inviteId: 'inv-abcd2345', state: 'open' } }] });
+  await h.send({ type: 'pause' }, POPUP);
+  await h.send({ type: 'start', requestId: 'req_inv', level: 'read-only' }, POPUP);
+  assert.equal((await h.send({ type: 'state' })).session.inviteId, 'inv-abcd2345');
+  assert.equal(h.tabBadge(7), '…');
+});
+
+
+for (const state of ['cancelled', 'binding', 'expired']) {
+  test(`review recovery: ${state} cannot be revived after restart`, async () => {
+    const record = { message: HELD_INVITE, at: Date.now() - 50000, deadline: state === 'expired' ? Date.now() - 1 : Date.now() + 1000, state: state === 'expired' ? 'awaiting' : state };
+    const h = harness({ ...FIREFOX_INVITE, sessionStore: { pendingInvites: { [HELD_INVITE.intentId]: record } } });
+    await h.waitFor(m => m.type === 'hello');
+    h.grant(`${ORIGIN}/*`);
+    await h.send({ type: 'invite_access', intentId: HELD_INVITE.intentId, granted: true }, POPUP);
+    assert.match((await h.send(HELD_INVITE, POPUP)).error, /already used/);
+    assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+  });
+}
+
+test('prompt revision: closed popup completes only on its exact permission event', async () => {
+  const h = harness(FIREFOX_INVITE);
+  await h.waitFor(m => m.type === 'hello');
+  const disconnect = { listeners: [], addListener(fn) { this.listeners.push(fn); } };
+  h.chrome.runtime.onConnect.emit({ name: `invite:${HELD_INVITE.intentId}`, sender: POPUP, onDisconnect: disconnect });
+  const reply = h.send(HELD_INVITE, POPUP);
+  await sleep(30);
+  disconnect.listeners.forEach(fn => fn());
+  h.grant('https://unrelated.example/*');
+  h.grants.add(`${ORIGIN}/*`);
+  h.chrome.permissions.onAdded.emit({ origins: [`${ORIGIN}/*`, 'https://unrelated.example/*'] });
+  await sleep(20);
+  assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+  h.grant(`${ORIGIN}/*`);
+  assert.equal((await reply).error, undefined);
+  assert.deepEqual(h.sent.filter(m => m.type === 'invite').map(m => [m.sessionId, m.level, m.text]), [['ses_1', 'read-only', 'Compare the plans']]);
+});
+
+for (const patterns of [[`${ORIGIN}/*`], ['https://*.example.com/*'], ['<all_urls>']]) {
+  test(`prompt revision: competing permission request ${patterns} cancels before access`, async () => {
+    const h = harness({ ...FIREFOX_INVITE, local: { siteAccessWaitMs: 1000 } });
+    await h.waitFor(m => m.type === 'hello');
+    const reply = h.send(HELD_INVITE, POPUP);
+    await sleep(30);
+    await h.send({ type: 'site_access_begin', patterns }, { id: 'ext', url: 'chrome-extension://ext/arm.html' });
+    h.grant(`${ORIGIN}/*`);
+    assert.match((await reply).error, /Nothing was approved/);
+    assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
+  });
+}
