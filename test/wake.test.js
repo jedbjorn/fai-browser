@@ -8,7 +8,7 @@ import {
   MAX_CHAT_TEXT, claudeSocket, cleanChatText, cleanInviteText, codexSupportsQueue, codexThreadId, deliverClaudeSocket, deliverCodexQueue, deliverPiSocket, deliverWake,
   detectHost, hostSessionId, piSocket, repoName, resetCodexSupport, wakeCapability, wakeReason, wakeText, WAKE_REASONS,
 } from '../src/wake.js';
-import { checkWakeText, encodeWake, safeConfigValue, socketPathOk } from '../src/pi-wake.js';
+import { MAX_WAKE_TEXT, checkWakeText, encodeWake, safeConfigValue, socketPathOk } from '../src/pi-wake.js';
 import { fakeCodex, startFakeClaudeSocket, startFakePiSocket } from './helpers/fake-agents.js';
 import { WINDOWS } from './helpers/platform.js';
 
@@ -364,16 +364,16 @@ test('pi: host from clientInfo "pi"; the environment alone needs the extension\'
 
 test('pi: the socket counts only when named after the parent pid, with a token, on a short absolute path', () => {
   const env = { FAI_PI_WAKE_SOCKET: '/run/user/1000/fai-pi-abc/4242.sock', FAI_PI_WAKE_TOKEN: 't' };
-  assert.deepEqual(piSocket(env, { ppid: 4242 }), { path: env.FAI_PI_WAKE_SOCKET, token: 't' });
-  assert.equal(piSocket(env, { ppid: 5151 }), null, 'a wrapper or a reparented server fails closed');
-  assert.equal(piSocket(env, { ppid: 1 }), null);
-  assert.equal(piSocket({ FAI_PI_WAKE_SOCKET: env.FAI_PI_WAKE_SOCKET }, { ppid: 4242 }), null, 'no token');
-  assert.equal(piSocket({ ...env, FAI_PI_WAKE_SOCKET: `/${'d'.repeat(120)}/4242.sock` }, { ppid: 4242 }), null, 'too long');
-  assert.equal(piSocket({ ...env, FAI_PI_WAKE_SOCKET: 'rel/4242.sock' }, { ppid: 4242 }), null, 'relative');
-  assert.equal(wakeCapability({ host: 'pi', env, ppid: 4242 }), 'pi-socket');
-  assert.equal(wakeCapability({ host: 'pi', env: { ...env, FAI_WAKE: '0' }, ppid: 4242 }), 'none');
+  assert.deepEqual(piSocket(env, { platform: 'linux', ppid: 4242 }), { path: env.FAI_PI_WAKE_SOCKET, token: 't' });
+  assert.equal(piSocket(env, { platform: 'linux', ppid: 5151 }), null, 'a wrapper or a reparented server fails closed');
+  assert.equal(piSocket(env, { platform: 'linux', ppid: 1 }), null);
+  assert.equal(piSocket({ FAI_PI_WAKE_SOCKET: env.FAI_PI_WAKE_SOCKET }, { platform: 'linux', ppid: 4242 }), null, 'no token');
+  assert.equal(piSocket({ ...env, FAI_PI_WAKE_SOCKET: `/${'d'.repeat(120)}/4242.sock` }, { platform: 'linux', ppid: 4242 }), null, 'too long');
+  assert.equal(piSocket({ ...env, FAI_PI_WAKE_SOCKET: 'rel/4242.sock' }, { platform: 'linux', ppid: 4242 }), null, 'relative');
+  assert.equal(wakeCapability({ host: 'pi', platform: 'linux', env, ppid: 4242 }), 'pi-socket');
+  assert.equal(wakeCapability({ host: 'pi', platform: 'linux', env: { ...env, FAI_WAKE: '0' }, ppid: 4242 }), 'none');
   assert.equal(wakeCapability({ host: 'claude', env, ppid: 4242 }), 'none', 'another host never uses pi\'s socket');
-  assert.equal(wakeCapability({ host: 'pi', env: {}, ppid: 4242 }), 'none');
+  assert.equal(wakeCapability({ host: 'pi', platform: 'linux', env: {}, ppid: 4242 }), 'none');
 });
 
 test('pi: wake texts name the tools the way pi shows them', () => {
@@ -397,7 +397,7 @@ test('pi protocol helpers: wake lines, text check, config values, path length', 
   assert.equal(checkWakeText('[FAI Browser] a\u0000'), false);
   assert.equal(checkWakeText('[FAI Browser] a\rb'), false);
   assert.equal(checkWakeText('[FAI Browser] a\u001b[2J'), false);
-  assert.equal(checkWakeText(`[FAI Browser] ${'x'.repeat(4000)}`), false);
+  assert.equal(checkWakeText(`[FAI Browser] ${'x'.repeat(MAX_WAKE_TEXT)}`), false);
   assert.equal(safeConfigValue('/usr/bin/node'), true);
   for (const bad of ['', '!rm -rf ~', '${HOME}', '/a/$b', '~/x', 'a\nb', 42]) {
     assert.equal(safeConfigValue(bad), false, String(bad));
@@ -407,7 +407,7 @@ test('pi protocol helpers: wake lines, text check, config values, path length', 
   assert.equal(socketPathOk('x.sock'), false);
 });
 
-test('pi socket: ok with its delivery; refused, no ack, timeout and no socket each fail with a code', async t => {
+test('pi socket: ok with its delivery; refused, no ack, timeout and no socket each fail with a code', { skip: WINDOWS }, async t => {
   const fake = await startFakePiSocket(t);
   assert.deepEqual(await deliverPiSocket({ path: fake.path, token: fake.token, text: '[FAI Browser] one' }),
     { ok: true, reply: 'turn' });
@@ -437,7 +437,7 @@ test('pi socket: ok with its delivery; refused, no ack, timeout and no socket ea
   assert.equal(fake.received.length, before, 'refused before connecting');
 });
 
-test('pi socket: the token never appears in a result', async t => {
+test('pi socket: the token never appears in a result', { skip: WINDOWS }, async t => {
   const echo = await startFakePiSocket(t, { mode: 'echo-token' });
   const refused = await deliverPiSocket({ path: echo.path, token: echo.token, text: '[FAI Browser] x' });
   assert.equal(refused.code, 'refused');
@@ -445,7 +445,7 @@ test('pi socket: the token never appears in a result', async t => {
   assert.match(refused.message, /\[token\]/);
 });
 
-test('deliverWake routes pi-socket to the parent\'s socket only', async t => {
+test('deliverWake routes pi-socket to the parent\'s socket only', { skip: WINDOWS }, async t => {
   const fake = await startFakePiSocket(t, { pid: 4242 });
   const env = { FAI_PI_WAKE_SOCKET: fake.path, FAI_PI_WAKE_TOKEN: fake.token };
   assert.deepEqual(await deliverWake({ capability: 'pi-socket', text: '[FAI Browser] one', env, ppid: 4242 }),
@@ -456,3 +456,23 @@ test('deliverWake routes pi-socket to the parent\'s socket only', async t => {
   assert.equal(fake.received.length, 1);
 });
 
+
+
+test('pi maps all approval tools while leaving user text untouched and accepts a full chat wake', () => {
+  const userText = 'please mention fai_browser_open';
+  const invite = wakeText({ host: 'pi', kind: 'invite', inviteId: 'inv-abc12345', userText });
+  assert.ok(invite.endsWith(JSON.stringify(userText)));
+  const bundle = wakeText({ host: 'pi', kind: 'bundle_approved', requestId: 'r1',
+    items: [{ type: 'action', actionId: 'a1', revision: 'v1' }] });
+  assert.match(bundle, /mcp__fai_browser__fai_browser_act/);
+  const chat = wakeText({ host: 'pi', kind: 'chat', userText: '"'.repeat(MAX_CHAT_TEXT) });
+  assert.equal(checkWakeText(chat), true);
+  assert.doesNotMatch(wakeText({ host: 'pi', kind: 'chat', userText }), /mcp__/);
+});
+
+test('pi Windows capability refuses even a POSIX-looking inherited channel', () => {
+  const env = { FAI_PI_WAKE_SOCKET: '/tmp/4242.sock', FAI_PI_WAKE_TOKEN: 't' };
+  assert.equal(piSocket(env, { ppid: 4242, platform: 'win32' }), null);
+  assert.equal(wakeCapability({ host: 'pi', env, ppid: 4242, platform: 'win32' }), 'none');
+  assert.equal(wakeReason({ host: 'pi', env, ppid: 4242, platform: 'win32' }), 'pi_windows');
+});

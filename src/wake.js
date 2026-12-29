@@ -1,5 +1,5 @@
 // Waking an idle coding agent: who the MCP server's host is, how that host can be woken, the FAI-authored wake texts,
-// and the two delivery channels phase 1 supports. Everything here runs inside the MCP server process, the host's own
+// and their delivery channels. Everything here runs inside the MCP server process, the host's own
 // child, and only ever writes to that host's own channel (docs/guide/safety-model.md "Invites and wakes").
 //
 // - Claude Code (2.1.224+, the token since 2.1.228) gives every stdio MCP child CLAUDE_CODE_MESSAGING_SOCKET (a unix
@@ -13,6 +13,8 @@
 //   (`_faiHostSession`); the MCP server asks it, with the token it minted, to prompt that session
 //   (client.session.promptAsync, with the session's own agent and model). The plugin answers once OpenCode accepted the
 //   prompt and reported no error for 2 s: accepted, not yet answered.
+// - pi (1.2.0+, Linux/macOS) runs FAI's extension (integrations/pi/fai-browser.js). Only its MCP child's env gets the
+//   session's socket, token and id. pi acknowledges a starting turn or a queued follow-up before FAI reports delivery.
 // - Anything else (an unknown host, a session without the env) cannot be woken: the popup shows the copy-text fallback
 //   ("Tell your agent: join FAI invite <id>").
 import { execFile, execFileSync } from 'node:child_process';
@@ -137,7 +139,8 @@ export function opencodeSessionId(value) {
  * `<dir>/<pi pid>.sock` and counts only when that pid is this process's parent (pi started this server itself), so a
  * wrapper in between or a server reparented after pi died fails closed.
  */
-export function piSocket(env = process.env, { ppid = process.ppid } = {}) {
+export function piSocket(env = process.env, { ppid = process.ppid, platform = process.platform } = {}) {
+  if (platform === 'win32') return null;
   const path = env[PI_ENV.socket];
   const token = env[PI_ENV.token];
   if (typeof path !== 'string' || !path || typeof token !== 'string' || !token) return null;
@@ -625,8 +628,8 @@ export function chatInviteText(inviteId) {
 
 /**
  * The wake capability of a session: claude-socket (Claude Code with its socket), codex-queue (Codex with a known
- * thread and a `codex queue`), opencode-plugin (OpenCode 1.19+ and 2.x with FAI's plugin channel, once a session tagged
- * a FAI call: `opencodeSession`), else none. `codexReady` is the cached `codex queue --help` answer.
+ * thread and a `codex queue`), pi-socket (pi with FAI's extension on POSIX), opencode-plugin (OpenCode 1.19+ and 2.x
+ * with FAI's plugin channel, once a session tagged a FAI call: `opencodeSession`), else none. `codexReady` is the cached `codex queue --help` answer.
  */
 export function wakeCapability({ host, env = process.env, threadId = null, codexReady = false, ppid = process.ppid,
   opencodeSession = null, opencodeVersion = false, clientInfo = null, platform = process.platform, exec = execFileSync,
@@ -636,7 +639,7 @@ export function wakeCapability({ host, env = process.env, threadId = null, codex
   if (chatBound) return 'fai-chat';
   if (host === 'claude' && claudeSocket(env, { ppid, clientInfo, platform, exec })) return 'claude-socket';
   if (host === 'codex' && threadId && codexReady) return 'codex-queue';
-  if (host === 'pi' && piSocket(env, { ppid })) return 'pi-socket';
+  if (host === 'pi' && piSocket(env, { ppid, platform })) return 'pi-socket';
   if (host === 'opencode' && opencodeVersion && opencodeSessionId(opencodeSession) && opencodeChannel(env, { ppid })) {
     return 'opencode-plugin';
   }
@@ -685,7 +688,7 @@ export async function deliverWake({ capability, text, env = process.env, threadI
     }
     if (capability === 'codex-queue') return await deliverCodexQueue({ threadId, text, env });
     if (capability === 'pi-socket') {
-      const socket = piSocket(env, { ppid });
+      const socket = piSocket(env, { ppid, platform });
       if (!socket) return { ok: false, code: 'no_socket', message: 'This session has no wake socket.' };
       return await deliverPiSocket({ ...socket, text });
     }

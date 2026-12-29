@@ -34,7 +34,7 @@ const OPENCODE_KEEP = 64;
 export class AgentSession {
   /**
    * `connect(options)`: FaiBrowserClient.connect (called with autoStart and takeover false). `host`: claude, codex,
-   * opencode or unknown (src/wake.js detectHost).
+   * opencode, pi or unknown (src/wake.js detectHost).
    * `waiting(wake)`: true when this server already showed the agent what the wake is about (a call waiting on that
    * request, or one that saw it become active). `deliver`: the delivery function (tests); `onOutcome(wake, outcome)`: told how each wake went (the server stops
    * promising wakes after a failure); `pollMs`, `backoffMs`, `ppid`: test overrides. OpenCode: `clientVersion` (from
@@ -105,7 +105,7 @@ export class AgentSession {
     return this.ppidOverride ?? process.ppid;
   }
 
-  /** claude-socket, codex-queue, opencode-plugin or none, from the host, its environment and what is known so far. */
+  /** claude-socket, codex-queue, opencode-plugin, pi-socket or none, from the host, its environment and what is known so far. */
   get capability() {
     return wakeCapability(this.wakeOptions());
   }

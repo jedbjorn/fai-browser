@@ -5,7 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { WINDOWS } from './helpers/platform.js';
+
+const unixTest = (name, fn) => test(name, { skip: WINDOWS }, fn);
 import activate, { sweepStale, versionAtLeast } from '../integrations/pi/fai-browser.js';
+import { ENV, MAX_WAKE_TEXT } from '../src/pi-wake.js';
 import { deliverPiSocket } from '../src/wake.js';
 
 const SESSION_A = '01a1c20b-3ac0-7271-9837-9f9f0bd19838';
@@ -13,7 +18,7 @@ const SESSION_B = '01a1c20b-3ac0-7271-9837-9f9f0bd19839';
 const OPTIONS = { command: '/usr/bin/node', args: ['/opt/fai-browser/src/mcp-main.js'], env: { FAI_HOME: '/opt/fai-home' } };
 
 function runtimeDir(t) {
-  const dir = mkdtempSync('/tmp/fai-pit-');
+  const dir = mkdtempSync(join(tmpdir(), 'fai-pit-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -82,7 +87,7 @@ async function started(t, { deps = {}, options = OPTIONS, pi = fakePi(), ctx = f
 const wake = (env, text = '[FAI Browser] The user resumed tab request req_1.') =>
   deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: env.FAI_PI_WAKE_TOKEN, text });
 
-test('session_start: a 0700 dir with <pid>.sock, and the server registered with the three wake variables', async t => {
+unixTest('session_start: a 0700 dir with <pid>.sock, and the server registered with the three wake variables', async t => {
   const { pi, runtime, registration } = await started(t);
   assert.equal(pi.registrations.length, 1);
   assert.equal(registration.name, 'fai-browser');
@@ -102,7 +107,7 @@ test('session_start: a 0700 dir with <pid>.sock, and the server registered with 
   assert.ok(lstatSync(socket).isSocket());
 });
 
-test('wakes: a wrong token is refused; ok only once pi shows it took the wake (a turn, or a queued follow-up)', async t => {
+unixTest('wakes: a wrong token is refused; ok only once pi shows it took the wake (a turn, or a queued follow-up)', async t => {
   const { pi, registration } = await started(t);
   const env = registration.config.env;
   const wrong = await deliverPiSocket({ path: env.FAI_PI_WAKE_SOCKET, token: 'x'.repeat(43), text: '[FAI Browser] x' });
@@ -117,7 +122,7 @@ test('wakes: a wrong token is refused; ok only once pi shows it took the wake (a
   assert.deepEqual(await wake(env, '[FAI Browser] busy'), { ok: true, reply: 'followUp' });
 });
 
-test('wakes: a message pi never turns into a turn (no model, a compaction) is not acknowledged', async t => {
+unixTest('wakes: a message pi never turns into a turn (no model, a compaction) is not acknowledged', async t => {
   const { pi, registration } = await started(t);
   const env = registration.config.env;
   for (const mode of ['nomodel', 'silent']) {
@@ -133,16 +138,16 @@ test('wakes: a message pi never turns into a turn (no model, a compaction) is no
   assert.deepEqual((await wake(env)).message, 'not_started');
 });
 
-test('pi\'s own environment never gets the wake variables', async t => {
-  const before = Object.keys(process.env).filter(key => key.startsWith('FAI_PI_'));
+unixTest('pi\'s own environment never gets the wake variables', async t => {
+  const before = Object.values(ENV).filter(key => Object.hasOwn(process.env, key));
   const runtime = runtimeDir(t);
   // pi's real process.env is what the extension reads; the sockets still go to the test's own directory.
   await started(t, { deps: { env: process.env, runtime, bases: [runtime] } });
-  assert.deepEqual(Object.keys(process.env).filter(key => key.startsWith('FAI_PI_')), before);
+  assert.deepEqual(Object.values(ENV).filter(key => Object.hasOwn(process.env, key)), before);
   assert.deepEqual(before, []);
 });
 
-test('two FAI extensions in one pi (project and user loaders): the first serves, the second stands down once', async t => {
+unixTest('two FAI extensions in one pi (project and user loaders): the first serves, the second stands down once', async t => {
   const global = {};
   const runtime = runtimeDir(t);
   const ctx = fakeCtx();
@@ -164,7 +169,7 @@ test('two FAI extensions in one pi (project and user loaders): the first serves,
   await second.emit('session_shutdown', {}, ctx);
 });
 
-test('wakes: text without the prefix, too long or with control characters is refused; 12 a minute', async t => {
+unixTest('wakes: text without the prefix, too long or with control characters is refused; 12 a minute', async t => {
   const { pi, registration } = await started(t);
   const env = registration.config.env;
   // Raw lines, bypassing deliverPiSocket's own check, to prove the extension checks too.
@@ -178,7 +183,7 @@ test('wakes: text without the prefix, too long or with control characters is ref
     socket.on('connect', () => socket.write(`${JSON.stringify({ type: 'auth', v: 1, token: env.FAI_PI_WAKE_TOKEN })}\n`
       + `${JSON.stringify({ type: 'wake', text })}\n`));
   });
-  for (const text of ['/reload please', `[FAI Browser] ${'x'.repeat(4000)}`, '[FAI Browser] a\u001b[2J', '[FAI Browser] a\rb']) {
+  for (const text of ['/reload please', `[FAI Browser] ${'x'.repeat(MAX_WAKE_TEXT)}`, '[FAI Browser] a\u001b[2J', '[FAI Browser] a\rb']) {
     assert.equal(await raw(text), '{"type":"error","code":"bad_text"}');
   }
   assert.equal(pi.sent.length, 0);
@@ -188,7 +193,7 @@ test('wakes: text without the prefix, too long or with control characters is ref
   assert.equal(pi.sent.length, 12);
 });
 
-test('a double session_start keeps one socket and one registration; a new session id replaces the socket', async t => {
+unixTest('a double session_start keeps one socket and one registration; a new session id replaces the socket', async t => {
   const { pi, ctx, runtime, registration } = await started(t);
   await pi.emit('session_start', { type: 'session_start', reason: 'new' }, ctx);
   assert.equal(pi.registrations.length, 1, 'the observed double fire (pi 1.5.0 RPC new_session) is a no-op');
@@ -210,14 +215,14 @@ test('a double session_start keeps one socket and one registration; a new sessio
   assert.equal((await wake(next)).ok, true);
 });
 
-test('shutdown removes the dir and later wakes find nothing', async t => {
+unixTest('shutdown removes the dir and later wakes find nothing', async t => {
   const { pi, ctx, runtime, registration } = await started(t);
   await pi.emit('session_shutdown', { type: 'session_shutdown' }, ctx);
   assert.equal(readdirSync(runtime).filter(name => name.startsWith('fai-pi-')).length, 0);
   assert.equal((await wake(registration.config.env)).code, 'no_socket');
 });
 
-test('stale sibling dirs of dead pids are swept; live ones, foreign names and socketless dirs stay', t => {
+unixTest('stale sibling dirs of dead pids are swept; live ones, foreign names and socketless dirs stay', t => {
   const base = runtimeDir(t);
   const make = (name, file) => {
     const dir = join(base, name);
@@ -238,7 +243,7 @@ test('stale sibling dirs of dead pids are swept; live ones, foreign names and so
   assert.ok(existsSync(live) && existsSync(empty) && existsSync(other) && existsSync(liveUnbound));
 });
 
-test('the stale sweep runs on session_start', async t => {
+unixTest('the stale sweep runs on session_start', async t => {
   const runtime = runtimeDir(t);
   const dead = join(runtime, 'fai-pi-dead02');
   mkdirSync(dead, { mode: 0o700 });
@@ -248,7 +253,7 @@ test('the stale sweep runs on session_start', async t => {
   assert.equal(existsSync(dead), false);
 });
 
-test('a listen failure registers the server without wake variables and does not throw', async t => {
+unixTest('a listen failure registers the server without wake variables and does not throw', async t => {
   const long = mkdtempSync(join('/tmp', `fai-pil-${'x'.repeat(90)}-`));
   t.after(() => rmSync(long, { recursive: true, force: true }));
   const { registration } = await started(t, { deps: { bases: [long] } });
@@ -256,7 +261,7 @@ test('a listen failure registers the server without wake variables and does not 
   assert.deepEqual(readdirSync(long), [], 'no directory left behind');
 });
 
-test('an env value pi would interpolate is dropped; an unsafe command registers nothing', async t => {
+unixTest('an env value pi would interpolate is dropped; an unsafe command registers nothing', async t => {
   const { registration } = await started(t, { options: { ...OPTIONS, env: { FAI_HOME: '$HOME/x', OTHER: '!cmd' } } });
   assert.equal(registration.config.env.FAI_HOME, undefined);
   assert.equal(registration.config.env.OTHER, undefined);
@@ -269,7 +274,7 @@ test('an env value pi would interpolate is dropped; an unsafe command registers 
   assert.match(ctx.notes[0][0], /re-run `fai-browser install --host pi`/);
 });
 
-test('an old pi (no registerMcpServer, or below 1.2.0) is told once and nothing starts', async t => {
+unixTest('an old pi (no registerMcpServer, or below 1.2.0) is told once and nothing starts', async t => {
   for (const [pi, version] of [[fakePi({ registerMcpServer: false }), '1.5.0'], [fakePi(), '1.1.9'], [fakePi(), null],
     [fakePi(), '1.2.0-beta.1']]) {
     const runtime = runtimeDir(t);
@@ -290,7 +295,7 @@ test('an old pi (no registerMcpServer, or below 1.2.0) is told once and nothing 
   assert.equal(versionAtLeast(null, '1.2.0'), false, 'unknown is unsupported');
 });
 
-test('before_agent_start copies the server instructions into a prompt section, with the tool-name line', async t => {
+unixTest('before_agent_start copies the server instructions into a prompt section, with the tool-name line', async t => {
   const pi = fakePi({ tools: [
     { name: 'read', namespace: undefined },
     { name: 'mcp__fai_browser__fai_browser_open', namespace: { name: 'mcp__fai_browser', instructions: 'Use FAI like so.' } },
@@ -309,7 +314,7 @@ test('before_agent_start copies the server instructions into a prompt section, w
   assert.deepEqual(none.systemPromptOptions.sections, {});
 });
 
-test('an mcp.json fai-browser entry is reported once (user file, and the project file only when trusted)', async t => {
+unixTest('an mcp.json fai-browser entry is reported once (user file, and the project file only when trusted)', async t => {
   const runtime = runtimeDir(t);
   const agentDir = join(runtime, 'agent');
   mkdirSync(agentDir);
@@ -324,4 +329,49 @@ test('an mcp.json fai-browser entry is reported once (user file, and the project
   assert.deepEqual(untrusted.ctx.notes, []);
   const trusted = await started(t, { ctx: fakeCtx({ cwd: project, trusted: true }) });
   assert.equal(trusted.ctx.notes.length, 1);
+});
+
+test('Windows registers the MCP tools without attempting a Unix wake socket', async t => {
+  const { registration, ctx, runtime } = await started(t, { deps: { platform: 'win32' } });
+  assert.deepEqual(registration.config.env, OPTIONS.env);
+  assert.equal(readdirSync(runtime).filter(name => name.startsWith('fai-pi-')).length, 0);
+  assert.ok(ctx.notes.some(([message]) => /Windows/.test(message)));
+});
+
+unixTest('a connection submits only one wake while pi has not acknowledged it', async t => {
+  const { pi, registration } = await started(t, { pi: fakePi({ mode: 'silent' }) });
+  const { connect } = await import('node:net');
+  const { encodeWake } = await import('../src/pi-wake.js');
+  const socket = connect({ path: registration.config.env.FAI_PI_WAKE_SOCKET });
+  socket.on('error', () => {});
+  t.after(() => socket.destroy());
+  await new Promise(resolve => socket.once('connect', resolve));
+  socket.write(encodeWake(registration.config.env.FAI_PI_WAKE_TOKEN, '[FAI Browser] first'));
+  while (pi.sent.length === 0) await new Promise(resolve => setImmediate(resolve));
+  socket.write(`${JSON.stringify({ type: 'wake', text: '[FAI Browser] second' })}\n`);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  // The input event confirms the first message; the second must never reach pi.
+  await pi.emit('input', { source: 'extension', text: '[FAI Browser] first', streamingBehavior: 'followUp' });
+  socket.resume();
+  await new Promise(resolve => socket.once('close', resolve));
+  assert.equal(pi.sent.length, 1);
+});
+
+unixTest('a session switch fails pending wakes before a later input can acknowledge the old session', async t => {
+  const { pi, ctx, registration } = await started(t, { pi: fakePi({ mode: 'silent' }) });
+  const sending = wake(registration.config.env, '[FAI Browser] old session');
+  while (pi.sent.length === 0) await new Promise(resolve => setImmediate(resolve));
+  ctx.sessionId = SESSION_B;
+  await pi.emit('session_start', {}, ctx);
+  await pi.emit('input', { source: 'extension', text: '[FAI Browser] old session', streamingBehavior: 'followUp' });
+  assert.equal((await sending).ok, false);
+});
+
+unixTest('double session_start is idempotent even when wakes are off or socket creation failed', async t => {
+  for (const deps of [{ env: { FAI_WAKE: '0' } }, { bases: ['/does/not/exist'] }]) {
+    const { pi, ctx } = await started(t, { deps });
+    await pi.emit('session_start', {}, ctx);
+    assert.equal(pi.registrations.length, 1);
+    assert.deepEqual(pi.registrations[0].config.env, OPTIONS.env);
+  }
 });

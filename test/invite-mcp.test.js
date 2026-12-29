@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createDaemon } from '../src/daemon.js';
 import { call, createFakeHub } from './helpers/fake-hub.js';
 import { ORIGIN, link } from './runtime-fixtures.js';
+import { WINDOWS } from './helpers/platform.js';
 import { fakeCodex, spawnClaudeMcp, startFakeClaudeSocket, startFakePiSocket } from './helpers/fake-agents.js';
 
 const SECRET_TITLE = 'Payroll - TOP SECRET 5521';
@@ -217,7 +218,7 @@ test('MCP: a Codex thread codex does not know is reported as a failed wake (the 
 
 // pi: the FAI pi extension registers the server with its socket (named after pi's pid, here this test process: the
 // server's parent), token and session id. A fake extension socket stands in for pi.
-test('MCP: pi registers with its extension socket, names its tools pi\'s way, and an acknowledged wake is delivered', async t => {
+test('MCP: pi registers with its extension socket, names its tools pi\'s way, and an acknowledged wake is delivered', { skip: WINDOWS }, async t => {
   const fake = await startFakePiSocket(t);
   const ctx = await setup(t, { clientName: 'pi', socket: false,
     env: { FAI_PI_WAKE_SOCKET: fake.path, FAI_PI_WAKE_TOKEN: fake.token, FAI_PI_SESSION_ID: '01a1c20b-3ac0-7271-9837-9f9f0bd19838',
@@ -245,7 +246,7 @@ test('MCP: pi registers with its extension socket, names its tools pi\'s way, an
   assert.ok(!/--until active/.test(text(paused)));
 });
 
-test('MCP: pi without the extension (or a refusing one) falls back to the copy line', async t => {
+test('MCP: pi without the extension (or a refusing one) falls back to the copy line', { skip: WINDOWS }, async t => {
   const plain = await setup(t, { clientName: 'pi', socket: false, env: { CLAUDE_CODE_SESSION_ID: '' } });
   assert.equal(plain.session.host, 'pi');
   assert.equal(plain.session.wake, 'none');

@@ -17,10 +17,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
-  ENV, MAX_LINE, PI_SERVER_NAME, PI_TOOL_PREFIX, checkWakeText, safeConfigValue, socketPathOk,
+  ENV, MAX_LINE, PI_SERVER_NAME, PI_TOOL_PREFIX, checkWakeText, piAgentDir, safeConfigValue, socketPathOk,
 } from '../../src/pi-wake.js';
 
 export const MIN_PI_VERSION = '1.2.0';
@@ -58,7 +58,7 @@ export function versionAtLeast(a, b) {
   return !left.pre || right.pre;
 }
 
-// pi maps this import to its own copy; outside pi (or an old pi) it fails: unknown.
+// The generated loader supplies VERSION. A caller whose loader resolves pi imports can use this fallback.
 async function piVersion() {
   try {
     const module = await import('@earendil-works/pi-coding-agent');
@@ -167,11 +167,11 @@ function mcpJsonDefinesServer(path) {
 export default async function activate(pi, options = {}, deps = {}) {
   const env = deps.env ?? process.env;
   const pid = deps.pid ?? process.pid;
+  const platform = deps.platform ?? process.platform;
   const uid = 'uid' in deps ? deps.uid : (process.getuid?.() ?? null);
   const now = deps.now ?? Date.now;
   const version = 'version' in deps ? deps.version : await piVersion();
-  const agentDir = deps.agentDir ?? (env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR)
-    : join(homedir(), '.pi', 'agent'));
+  const agentDir = deps.agentDir ?? piAgentDir(env);
   const command = options.command;
   const args = Array.isArray(options.args) ? options.args.map(String) : [];
   // The loader's own env (FAI_HOME): only values pi will not interpolate.
@@ -186,8 +186,9 @@ export default async function activate(pi, options = {}, deps = {}) {
   const notified = new Set();
   // The live socket of this instance: {server, dir, path, token, sessionId, ctx, wakes}.
   let current = null;
+  let registeredSession;
   let chain = Promise.resolve();
-  // Wakes handed to pi and not yet seen taken: {text, inputSeen, settle(delivery | null)}.
+  // Wakes handed to pi and not yet seen taken, bound to the session that received them.
   const pending = [];
 
   const notify = (ctx, key, message, type = 'warning') => {
@@ -201,10 +202,12 @@ export default async function activate(pi, options = {}, deps = {}) {
   };
 
   const closeCurrent = () => {
+    registeredSession = undefined;
     const record = current;
     current = null;
     if (!record) return;
     record.closed = true;
+    for (const entry of [...pending]) if (entry.record === record) entry.settle(null);
     try {
       record.server.close();
     } catch {
@@ -221,6 +224,7 @@ export default async function activate(pi, options = {}, deps = {}) {
     let buffer = '';
     let authed = false;
     let done = false;
+    let submitted = false;
     socket.setEncoding('utf8');
     socket.on('error', () => {});
     socket.setTimeout(SOCKET_IDLE_MS, () => {
@@ -241,7 +245,7 @@ export default async function activate(pi, options = {}, deps = {}) {
       // Waiting for pi now, not for the client: the idle timeout no longer applies.
       socket.setTimeout(0);
       let timer = null;
-      const entry = { text, inputSeen: false, settle: null };
+      const entry = { text, record, inputSeen: false, settle: null };
       entry.settle = delivery => {
         clearTimeout(timer);
         const index = pending.indexOf(entry);
@@ -263,7 +267,7 @@ export default async function activate(pi, options = {}, deps = {}) {
       return undefined;
     };
     socket.on('data', chunk => {
-      if (done) return;
+      if (done || submitted) return;
       buffer += chunk;
       if (buffer.length > MAX_LINE * 2) return fail('too_long');
       let index;
@@ -285,6 +289,7 @@ export default async function activate(pi, options = {}, deps = {}) {
           continue;
         }
         if (message?.type !== 'wake' || !checkWakeText(message.text)) return fail('bad_text');
+        submitted = true;
         return deliver(message.text);
       }
     });
@@ -348,8 +353,9 @@ export default async function activate(pi, options = {}, deps = {}) {
     } catch {
       sessionId = null;
     }
-    // pi 1.5.0 fires session_start twice after RPC new_session: same instance, same session.
-    if (current && current.sessionId === sessionId) return;
+    // pi 1.4.0 fires session_start twice after RPC new_session (the old PR observed this on 1.5.0 too).
+    // Remember the session even when wakes are off or no socket could be made.
+    if (registeredSession === sessionId) return;
     closeCurrent();
     const projectTrusted = (() => {
       try {
@@ -364,7 +370,9 @@ export default async function activate(pi, options = {}, deps = {}) {
         + 'this session');
     }
     let record = null;
-    if (sessionId && usable && env.FAI_WAKE !== '0') {
+    if (platform === 'win32') notify(ctx, 'windows', 'FAI Browser: automatic pi wakes are not supported on Windows; '
+      + 'paste the invite line to continue');
+    if (platform !== 'win32' && sessionId && usable && env.FAI_WAKE !== '0') {
       try {
         record = await openSocket(ctx, sessionId);
       } catch {
@@ -385,6 +393,7 @@ export default async function activate(pi, options = {}, deps = {}) {
     }
     current = record;
     register(ctx, wakeEnv);
+    registeredSession = sessionId;
   };
 
   pi.on('session_start', (event, ctx) => {

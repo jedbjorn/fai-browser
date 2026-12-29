@@ -151,8 +151,10 @@ export function resolveClientPort(paths, { port, env = process.env } = {}) {
   return fromFile ?? (explicitZero ? null : DAEMON_DEFAULT_PORT);
 }
 
-const HOST_WAKE_ENV = ['FAI_PI_WAKE_SOCKET', 'FAI_PI_WAKE_TOKEN', 'FAI_PI_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'FAI_OPENCODE_WAKE_SOCKET', 'FAI_OPENCODE_WAKE_TOKEN', 'CLAUDE_CODE_MESSAGING_TOKEN',
+const HOST_WAKE_ENV = ['FAI_PI_WAKE_SOCKET', 'FAI_PI_WAKE_TOKEN', 'FAI_PI_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET',
+  'FAI_OPENCODE_WAKE_SOCKET', 'FAI_OPENCODE_WAKE_TOKEN', 'CLAUDE_CODE_MESSAGING_TOKEN',
   'CLAUDE_CODE_MESSAGING_SOCKET_TOKEN'];
+/** The daemon outlives the session that started it, so it never keeps that session's wake credentials. */
 export function daemonEnv(env) {
   if (!env || !HOST_WAKE_ENV.some(key => Object.hasOwn(env, key))) return env;
   const out = { ...env };

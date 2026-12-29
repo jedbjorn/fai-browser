@@ -4,11 +4,15 @@
 // One wake per connection, two JSON lines from FAI: {"type":"auth","v":1,"token":…} then {"type":"wake","text":…}.
 // pi answers one line, {"type":"ok","delivery":"turn"|"followUp"} or {"type":"error","code":…}, and closes.
 
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 export const PI_WAKE_PROTOCOL = 1;
 /** The longest line either side accepts. */
-export const MAX_LINE = 8192;
-/** The longest wake text the extension passes to pi (FAI's own texts stay far below). */
-export const MAX_WAKE_TEXT = 4000;
+export const MAX_LINE = 32768;
+/** Room for the chat panel's 4000 characters after JSON quoting, plus FAI's fixed wrapper. */
+export const MAX_WAKE_TEXT = 9000;
 export const WAKE_PREFIX = '[FAI Browser] ';
 /** The variables the extension puts in the fai-browser MCP server's env (and nowhere else). */
 export const ENV = Object.freeze({ socket: 'FAI_PI_WAKE_SOCKET', token: 'FAI_PI_WAKE_TOKEN', session: 'FAI_PI_SESSION_ID' });
@@ -55,4 +59,13 @@ export function socketPathOk(path) {
 /** A tool's name as pi shows it to the model (`fai_browser_open` -> `mcp__fai_browser__fai_browser_open`). */
 export function piToolName(tool) {
   return `${PI_TOOL_PREFIX}${tool}`;
+}
+
+/** The agent directory pi 1.4 resolves: PI_CODING_AGENT_DIR (tilde and file URLs included), else ~/.pi/agent. */
+export function piAgentDir(env = process.env, home = homedir()) {
+  const dir = env.PI_CODING_AGENT_DIR;
+  if (!dir) return join(home, '.pi', 'agent');
+  if (dir === '~') return home;
+  if (dir.startsWith('~/') || (process.platform === 'win32' && dir.startsWith('~\\'))) return join(home, dir.slice(2));
+  return resolve(dir.startsWith('file://') ? fileURLToPath(dir) : dir);
 }
