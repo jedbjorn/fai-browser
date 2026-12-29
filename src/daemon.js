@@ -2501,7 +2501,7 @@ export function createDaemon(options = {}) {
   }
 
   const chatPageRequest = (chatId, tab) => [...requests.values()].find(record => chatId && record.ownerChat === chatId
-    && LIVE.has(record.state) && sameBrowser(record, tab.browserId)
+    && LEASED.has(record.state) && sameBrowser(record, tab.browserId)
     && (record.lease?.tabId === tab.tabId || invites.get(record.invite)?.tabId === tab.tabId));
   const chatPageFits = (record, tab) => record.origins.length === 1 && record.origins[0] === tab.origin;
 
@@ -2594,7 +2594,7 @@ export function createDaemon(options = {}) {
           if (!tab || args.pageOrigin !== tab.origin) throw new ChatError('bad_request', 'The page changed. Nothing was sent.');
           const record = chatPageRequest(id, tab);
           if (record && !chatPageFits(record, tab)) throw new ChatError('bad_request',
-            "This chat's request covers more sites. Review it to change access.");
+            "This chat's request covers other sites. Review it to change access.");
         };
         // A Page choice names one origin. Refuse before the runner consumes files or writes the user's message.
         checkPage(chatId);

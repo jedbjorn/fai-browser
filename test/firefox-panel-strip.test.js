@@ -118,7 +118,7 @@ async function setup(t, extraLocal = {}) {
   await mkdir(paths.home, { recursive: true, mode: 0o700 });
   await saveSettings({ FAI_BRIDGE_SECRET: randomBytes(32).toString('hex') }, paths.envFile);
   await applyNativeInstall(planNativeInstall({ env, platform: process.platform, home, only: ['firefox'] }));
-  client = await FaiBrowserClient.connect({ home: faiHome, env, autoStart: true, clientName: 'Agent' });
+  client = await FaiBrowserClient.connect({ home: faiHome, env, autoStart: true, clientName: 'firefox-approve' });
 
   await buildFirefox({ root: ROOT, out: addon });
   const marionettePort = await freePort();

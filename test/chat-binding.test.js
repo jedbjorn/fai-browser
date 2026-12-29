@@ -671,7 +671,7 @@ test('panel grant: daemon refuses a Page send for a broader request before writi
         await ctx.idle(first.chatId);
       } else {
         assert.equal(sent.error?.code, 'bad_request', JSON.stringify(sent));
-        assert.match(sent.error.message, /This chat's request covers more sites/);
+        assert.match(sent.error.message, /This chat's request covers other sites/);
         assert.equal(sent.pageRequestId, undefined);
         assert.deepEqual((await ctx.history(first.chatId)).messages, before.messages);
         assert.equal((await ctx.calls()).length, callsBefore);
@@ -679,9 +679,37 @@ test('panel grant: daemon refuses a Page send for a broader request before writi
         assert.equal(request.grant.level, level === 'full' ? 'read-only' : 'full');
       }
     }
+    const beforeOther = await ctx.history(first.chatId);
+    const otherOrigin = 'https://elsewhere.example';
+    const other = await ctx.chat('send', { chatId: first.chatId, text: 'Change this page', pageOrigin: otherOrigin,
+      currentTab: { tabId: 7, origin: otherOrigin } });
+    assert.equal(other.error?.code, 'bad_request');
+    assert.match(other.error.message, /covers other sites/);
+    assert.deepEqual((await ctx.history(first.chatId)).messages, beforeOther.messages);
     // Even an older worker that omits Page intent never receives a broader request to regrant.
     const plain = await ctx.chat('send', { chatId: first.chatId, text: 'Keep working', currentTab: { tabId: 7, origin: ORIGIN } });
     assert.equal(plain.pageRequestId, single ? requestId : null);
     await ctx.idle(first.chatId);
   }
+});
+
+
+test('panel grant: a joined unleased invite on A is replaced with an exact invite on B', async t => {
+  const ctx = await setup(t);
+  const first = await ctx.chat('send', { provider: 'claude', text: 'Start here', currentTab: { tabId: 7, origin: ORIGIN } });
+  const mine = ctx.sessionOf(await ctx.register((await ctx.turn(1)).token));
+  const joined = await ctx.api('POST', `/v1/invites/${first.invite.inviteId}/join`, {}, { headers: mine.headers });
+  assert.equal(joined.body.state, 'pending');
+  await ctx.control({});
+  await ctx.release();
+  await ctx.idle(first.chatId);
+  const origin = 'https://other.example';
+  const next = await ctx.chat('send', { chatId: first.chatId, text: 'Use this page', pageOrigin: origin, currentTab: { tabId: 7, origin } });
+  assert.ok(next.invite, JSON.stringify(next));
+  assert.notEqual(next.invite.requestId, first.invite.requestId);
+  const old = (await ctx.api('GET', `/v1/requests/${first.invite.requestId}`, undefined, { headers: mine.headers })).body;
+  assert.equal(old.grant, null);
+  const grant = await ctx.hub.emit({ type: 'lease', requestId: next.invite.requestId, tabId: 7, origin, level: 'read-only', browserId: BROWSER });
+  assert.deepEqual(grant.origins, [origin]);
+  assert.equal(grant.grant.level, 'read-only');
 });

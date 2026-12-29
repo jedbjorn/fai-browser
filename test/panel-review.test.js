@@ -136,3 +136,13 @@ test('review 1: a changed bundle refreshes its description instead of showing th
  await p.waitForFunction(()=>document.getElementById('strip-line').textContent.includes('New credential'));
  assert.doesNotMatch(await p.textContent('#strip-note'),/Check the list again/);
 });
+
+
+test('fractional label clipping requires Review even when integer widths match', async t => {
+ const p = await load(t, { bundles: [bundle([{ ...entry, cls: null, total: null }])] });
+ const width = await p.locator('.approval-label-short').evaluate(n => n.getBoundingClientRect().width);
+ await p.addStyleTag({ content: `.approval-label-short { max-width: ${width - 0.03}px; }` });
+ assert.equal(await p.locator('.approval-label-short').evaluate(n => n.scrollWidth === n.clientWidth), true);
+ await p.evaluate(() => window.dispatchEvent(new Event('resize')));
+ assert.deepEqual(await p.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
+});
