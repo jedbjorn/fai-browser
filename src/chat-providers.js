@@ -10,9 +10,8 @@ import { CARRIED_ENV } from './resume.js';
 /** Provider order: the first available is the default (decision #30). */
 export const PROVIDERS = Object.freeze(['codex', 'claude', 'opencode']);
 export const PROVIDER_NAMES = Object.freeze({ codex: 'ChatGPT (Codex)', claude: 'Claude', opencode: 'OpenCode' });
-/** The versions discovery ran on (task #8); older ones are refused. OpenCode 2.x is a different product (feature #9). */
-export const MIN_VERSIONS = Object.freeze({ claude: '2.1.325', codex: '0.169.0', opencode: '1.19.5' });
-const OPENCODE_BEFORE = 2;
+/** Chat protocol minimums; OpenCode 2 captures were checked on 2.6.3. Wakes have a separate version check. */
+export const MIN_VERSIONS = Object.freeze({ claude: '2.1.325', codex: '0.169.0', opencode: '2.0.0' });
 /** The name of FAI's MCP server inside a turn: Claude's tools are then mcp__fai__<tool> (D6). */
 export const SERVER_KEY = 'fai';
 /** The variable that carries the turn token to FAI's MCP server (D7). */
@@ -144,11 +143,11 @@ function compare(a, b) {
   return 0;
 }
 
-/** True when `version` ([x, y, z]) is one discovery ran on or newer (and, for OpenCode, below 2). */
+/** True when `version` ([x, y, z]) is supported for chats. Wakes have their own version check. */
 export function versionSupported(provider, version) {
   if (!version || !MIN_VERSIONS[provider]) return false;
   if (compare(version, parseVersion(MIN_VERSIONS[provider])) < 0) return false;
-  return provider !== 'opencode' || version[0] < OPENCODE_BEFORE;
+  return true;
 }
 
 /**
@@ -182,45 +181,31 @@ export function argumentSafe(value) {
   return typeof value === 'string' && value !== '' && !value.startsWith('-') && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 }
 
-// OpenCode (spec #84 "Tools and files", decision #43): the user's own config folder stays, so their providers, models
-// and sign-ins are reachable. --pure leaves out every external plugin (FAI's mode 1 plugin too), project config is
-// off, and the turn runs a FAI agent whose tool switches and permission rules come last: FAI's tools only. Each MCP
-// server the user's config names is switched off by name; the names come from `opencode debug config` run under the
-// same settings just before the turn (opencodeServers).
+// A standalone server belongs to this turn, so configuration and MCP children never leak into the user's service.
+// OpenCode 2's canonical policies exclude external plugins before loading and MCP servers before connecting. The
+// agent's permissions come last, after built-in and user agent rules. Direct MCP tools avoid exposing Code Mode.
 export const OPENCODE_AGENT = 'fai-browser-chat';
 
-/**
- * The environment OpenCode runs a turn, a model list or a config read under. `disable`: the user's MCP server names.
- * `instructions`: FAI-Local-Chats/AGENTS.md for a turn. Project config is off, which also stops OpenCode looking for
- * AGENTS.md above the working folder (checked on 1.19.5), so the turn names the file in its config.
- */
-export function opencodeEnv({ server, disable = [], instructions = null }) {
-  const only = { tools: { '*': false, [`${SERVER_KEY}_*`]: true }, permission: { '*': 'deny', [`${SERVER_KEY}_*`]: 'allow' } };
-  // fromEntries defines own properties, so a server named __proto__ is switched off like any other.
-  const mcp = Object.fromEntries([...disable.filter(name => name !== SERVER_KEY).map(name => [name, { enabled: false }]),
-    [SERVER_KEY, { type: 'local', command: [server.command, ...server.args], enabled: true }]]);
-  const config = { $schema: 'https://opencode.ai/config.json', mcp, ...only,
+/** OpenCode 2 keeps the user's providers and sign-ins, with project and Claude instructions disabled. */
+export function opencodeEnv({ server, instructions = null, discovery = false }) {
+  const permissions = [{ action: '*', resource: '*', effect: 'deny' },
+    { action: `${SERVER_KEY}_*`, resource: '*', effect: 'allow' }];
+  const policies = ['plugin.use', 'mcp.use', 'skill.use', 'websearch.use', 'tool.use']
+    .map(action => ({ action, resource: '*', effect: 'deny' }));
+  if (!discovery) policies.push({ action: 'mcp.use', resource: SERVER_KEY, effect: 'allow' },
+    { action: 'tool.use', resource: `${SERVER_KEY}_*:*`, effect: 'allow' });
+  const config = { policies, permissions,
+    ...(!discovery ? { mcp: { servers: { [SERVER_KEY]: { type: 'local', command: [server.command, ...server.args],
+      codemode: false, pool: false } } } } : {}),
     ...(instructions ? { instructions: [instructions] } : {}),
-    agent: { [OPENCODE_AGENT]: { mode: 'primary', description: 'FAI Browser chat', ...only } } };
-  return { OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify(config) };
+    agents: { [OPENCODE_AGENT]: { mode: 'primary', description: 'FAI Browser chat', permissions } } };
+  return { OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1',
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(config) };
 }
 
-/** The resolved-config read that names the user's MCP servers. */
-export const OPENCODE_CONFIG_ARGS = Object.freeze(['debug', 'config', '--pure']);
-
-/** The MCP server names in `opencode debug config` output, FAI's own excepted. Throws when it is not that output. */
-export function opencodeServers(stdout) {
-  const config = JSON.parse(stdout);
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Not an OpenCode config');
-  const mcp = config.mcp ?? {};
-  if (typeof mcp !== 'object' || Array.isArray(mcp)) throw new Error('Not an OpenCode config');
-  return Object.keys(mcp).filter(name => name !== SERVER_KEY);
-}
-
-/** Variant argument forms belong to the OpenCode version, not to the model catalogue. 2.x chats are not enabled. */
-export function opencodeModelArgs(model, effort, major = 1) {
-  return major >= 2 ? ['-m', effort ? `${model}#${effort}` : model]
-    : ['-m', model, ...(effort ? ['--variant', effort] : [])];
+/** OpenCode 2 selects a variant as part of the model argument, on both fresh and resumed turns. */
+export function opencodeModelArgs(model, effort) {
+  return model ? ['-m', effort ? `${model}#${effort}` : model] : [];
 }
 
 /**
@@ -229,11 +214,10 @@ export function opencodeModelArgs(model, effort, major = 1) {
  * `files`: absolute paths of this message's attached files, handed over by the program's own route (D10): Codex `-i`,
  * OpenCode `-f`; Claude reads them with Read (the turn's text names them). `filesDir`: the chat's files folder (the
  * working folder). `root`: FAI-Local-Chats. `server`: FAI's MCP server {command, args}. `tools`: FAI's tool names.
- * `opencodeServers`: the user's OpenCode MCP server names, switched off. Returns { args, env }: env holds only the
- * variables to add.
+ * Returns { args, env }: env holds only the variables to add.
  */
 export function turnCommand(provider, { text, model = null, effort = null, conversationId = null, files = [], filesDir, root, server,
-  tools, opencodeServers: disable = [], env = {}, platform = process.platform }) {
+  tools, env = {}, platform = process.platform, opencodeEndpoint = null }) {
   // Both come from the chat's header; Codex resume takes the id as a bare positional, where a leading - is an option.
   for (const value of [model, effort, conversationId]) {
     if (value !== null && !argumentSafe(value)) throw new Error('A model or conversation id is not a plain name.');
@@ -286,9 +270,9 @@ export function turnCommand(provider, { text, model = null, effort = null, conve
   }
   if (provider === 'opencode') {
     return {
-      args: ['run', '--pure', '--format', 'json', '--agent', OPENCODE_AGENT, ...opencodeModelArgs(model, effort),
+      args: ['run', ...(opencodeEndpoint ? ['--server', opencodeEndpoint] : ['--standalone']), '--format', 'json', '--agent', OPENCODE_AGENT, ...opencodeModelArgs(model, effort),
         ...(conversationId ? ['--session', conversationId] : []), ...files.flatMap(file => ['-f', file]), '--', text],
-      env: opencodeEnv({ server, disable, instructions: pathJoin(root, 'AGENTS.md') }),
+      env: opencodeEnv({ server, instructions: pathJoin(root, 'AGENTS.md') }),
     };
   }
   throw new Error(`Unknown provider ${provider}`);
@@ -302,7 +286,7 @@ export const MODEL_LIST_LIMIT = 1000;
 export function modelsCommand(provider, { server }) {
   if (provider === 'codex') return { args: ['debug', 'models'], env: {} };
   if (provider === 'claude') return { args: ['--help'], env: {} };
-  if (provider === 'opencode') return { args: ['models', '--pure', '--verbose'], env: opencodeEnv({ server }) };
+  if (provider === 'opencode') return { args: ['serve', '--stdio', '--port', '0'], env: opencodeEnv({ server, discovery: true }), opencode: true };
   throw new Error(`Unknown provider ${provider}`);
 }
 
@@ -332,9 +316,6 @@ function codexModels(stdout) {
     .sort((a, b) => (Number.isFinite(a.priority) ? a.priority : Infinity) - (Number.isFinite(b.priority) ? b.priority : Infinity))
     .map(model => model.slug);
 }
-
-// OpenCode: one provider/model per line.
-const opencodeModels = stdout => stdout.split(/\r?\n/).map(line => line.trim()).filter(line => /^[^\s/]+\/\S+$/.test(line));
 
 /**
  * The model names a program's list output gives, as the picker shows them: plain names only, no repeats, at most
@@ -368,25 +349,13 @@ function claudeModelInfo(stdout) {
   return null;
 }
 
-// `models --verbose`: a name line, then a pretty-printed JSON record whose closing brace starts a line.
+// /api/model returns the current location's model records, including ordered variant records.
 function opencodeModelInfo(stdout) {
-  const lines = stdout.split(/\r?\n/);
-  const info = new Map();
-  for (let index = 0; index < lines.length; index++) {
-    const name = lines[index].trim();
-    if (!/^[^\s/"{}]+\/[^\s"{}]+$/.test(name)) continue;
-    info.set(name, null);
-    if (lines[index + 1] !== '{') continue;
-    const start = index + 1;
-    let end = start;
-    while (end < lines.length && lines[end] !== '}') end++;
-    try {
-      info.set(name, JSON.parse(lines.slice(start, end + 1).join('\n')));
-    } catch {
-      // A damaged record supplies no variants. Keep the model name.
-    }
-  }
-  return info;
+  const records = JSON.parse(stdout)?.data;
+  if (!Array.isArray(records)) throw new Error('Not an OpenCode model catalogue');
+  return new Map(records.filter(model => model && model.enabled !== false && (model?.type === undefined || model.type === 'chat')
+    && typeof model.providerID === 'string' && typeof model.id === 'string')
+    .map(model => [`${model.providerID}/${model.id}`, model]));
 }
 
 /** The current list's model names and their reported effort values and descriptions, without inferred aliases. */
@@ -394,7 +363,7 @@ export function parseModelCatalogue(provider, output) {
   const stdout = String(output ?? '');
   const claude = provider === 'claude' ? claudeModelInfo(stdout) : null;
   const opencode = provider === 'opencode' ? opencodeModelInfo(stdout) : null;
-  const read = { codex: codexModels, claude: claudeAliases, opencode: opencodeModels }[provider];
+  const read = { codex: codexModels, claude: claudeAliases, opencode: opencodeModelInfo }[provider];
   if (!read) throw new Error(`Unknown provider ${provider}`);
   const listed = claude ? claude.map(model => model?.value) : opencode ? [...opencode.keys()] : read(stdout);
   const names = [...new Set(listed)].filter(name => argumentSafe(name) && name.length <= 200);
@@ -419,10 +388,8 @@ export function parseModelCatalogue(provider, output) {
       }
     } else if (opencode) {
       const variants = opencode.get(name)?.variants;
-      if (variants && typeof variants === 'object' && !Array.isArray(variants)) {
-        entries = Object.entries(variants).filter(([, value]) => value && typeof value === 'object' && value.disabled !== true)
-          .map(([value]) => ({ value }));
-      }
+      if (Array.isArray(variants)) entries = variants.filter(variant => variant?.disabled !== true)
+        .map(variant => ({ value: variant?.id, description: variant?.description }));
     }
     const levels = levelsFrom(entries);
     if (levels.length) efforts[name] = { default: levels.some(level => level.value === defaultLevel) ? defaultLevel : null, levels };
@@ -468,10 +435,10 @@ function opencodeEvents(line) {
   const events = text(line.sessionID) ? [{ type: 'conversation', id: line.sessionID }] : [];
   if (line.type === 'text' && text(line.part?.text)) events.push({ type: 'message', text: line.part.text });
   if (line.type === 'error') {
-    const message = text(line.error?.data?.message) || text(line.error?.name);
-    if (message) events.push({ type: 'error', message });
+    const message = text(line.error?.message);
+    events.push({ type: 'error', message }, { type: 'end', ok: false });
   }
-  // OpenCode has no end-of-turn event: the turn ends when the process exits.
+  // step_finish ends a model step, including tool calls, not the turn: the turn ends when the process exits.
   return events;
 }
 

@@ -1705,6 +1705,7 @@ export class FaiBrowserClient {
 // Chat model-list metadata and persisted defaults (paired panel protocol)
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Panel chats require OpenCode 2 or later; open-agent wakes separately support OpenCode 1.19+. */
 export type ChatProvider = 'codex' | 'claude' | 'opencode';
 
 export interface ChatEffortLevel {
@@ -1715,8 +1716,9 @@ export interface ChatEffortLevel {
 }
 
 export interface ChatModelCatalogue {
+  /** Runtime program identities; OpenCode uses provider/model from its private server's location catalogue. */
   models: string[];
-  /** Only listed models with reported levels have entries. Unknown/default models have no entry. */
+  /** Only listed models with reported levels have entries. OpenCode uses variant ids, selected as provider/model#variant. */
   efforts: Record<string, { default: string | null; levels: ChatEffortLevel[] }>;
 }
 

@@ -193,7 +193,7 @@ const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOStrin
 export const ALL_PROVIDERS = [
   { provider: 'codex', name: 'Codex', available: true, code: null, version: '0.169.0', line: null },
   { provider: 'claude', name: 'Claude', available: true, code: null, version: '2.1.325', line: null },
-  { provider: 'opencode', name: 'OpenCode', available: true, code: null, version: '1.19.5', line: null },
+  { provider: 'opencode', name: 'OpenCode', available: true, code: null, version: '2.6.3', line: null },
 ];
 export const NO_PROVIDERS = [
   // The service's own fixed lines (WU13/WU16 own the wording); the panel shows them as is.
@@ -201,8 +201,8 @@ export const NO_PROVIDERS = [
     line: 'Install the Codex command line, then reopen this panel.' },
   { provider: 'claude', name: 'Claude', available: false, code: 'chat_signed_out', version: '2.1.325',
     line: 'Sign in to the Claude command line once (run claude, then /login).' },
-  { provider: 'opencode', name: 'OpenCode', available: false, code: 'chat_unsupported_version', version: '1.12.0',
-    line: 'Update OpenCode to 1.19 or later in the 1.x series.' },
+  { provider: 'opencode', name: 'OpenCode', available: false, code: 'chat_unsupported_version', version: '1.19.5',
+    line: 'OpenCode 2 or later is needed for FAI chats.' },
 ];
 export const MODELS = {
   codex: ['gpt-5.5-sol', 'gpt-5.5-sol-mini', 'gpt-5.4'],

@@ -39,7 +39,7 @@ to wake it ([Invites and wakes](../REFERENCE.md#invites-and-wakes)):
 |---|---|
 | Claude Code (CLI, or the desktop app's Code tab) | Messaging enabled, FAI started by Claude itself |
 | Codex (CLI, or Codex in the ChatGPT app) | The standalone `codex` command line, and one FAI command in that session first |
-| OpenCode 1.19 to 1.x (the CLI; OpenCode Desktop on Windows cannot run a turn) | FAI's plugin (setup installs it), and one FAI command in that session first |
+| OpenCode 1.19+ and 2.x (the CLI; OpenCode Desktop on Windows cannot run a turn) | FAI's plugin (setup installs it), and one FAI command in that session first |
 
 Your message shows **Sending…**, then **Sent**, or **Not delivered** with the reason and a **Retry** button. You can
 send while the agent is working: Codex and OpenCode take it as the next turn, and Claude Code's own settings decide
@@ -51,7 +51,7 @@ it differently); your messages still reach the agent. The panel remembers the se
 ## Start a FAI chat
 
 Open the panel and type. If a coding program is installed and signed in on this computer (Codex, Claude Code or
-OpenCode; [install guide](install.md#fai-chats)), it answers there and works in the browser only through FAI. It has no
+OpenCode 2 or later; [install guide](install.md#fai-chats)), it answers there and works in the browser only through FAI. It has no
 shell, cannot write files, and reads only the files you attach. Codex is the one exception: a few of its built-in tools
 cannot be switched off, and on Windows its image viewer can read any image your user account can read
 ([Tools and files](../REFERENCE.md#tools-and-files)).
@@ -67,11 +67,13 @@ cannot be switched off, and on Windows its image viewer can read any image your 
   app. Where the program lists effort levels for the selected model, a compact **Effort** choice appears beside it.
   Settings sets the default for new chats; the header changes this chat from its next message. **Program default**
   leaves thinking to the program. Unknown models or models without listed levels have no control. If a saved choice
-  disappears, the panel says so and uses the program's default.
+  disappears, the panel says so and uses the program's default. OpenCode's effort choices are its reported model
+  variants; FAI passes the chosen variant on fresh and resumed turns. Model discovery runs when you open Settings,
+  never while sending a message.
 - **Attach** files with the paperclip: up to 10 a message, 25 MB each. They are saved in the chat's folder and the
   agent is told where. FAI does not check the type; if the program cannot read it, the agent says so. Codex reads
   images only; Claude also reads PDF and text files; OpenCode reads images and text, and PDF only if its model does
-  ([which formats](../REFERENCE.md#attachments)). Attached files go to the provider's service under your account.
+  ([which formats](../REFERENCE.md#attachments)). OpenCode 2.6.3 limits each attached file to 10 MiB. Attached files go to the provider's service under your account.
   If OpenCode refuses a file, it keeps it in its own session and every later message in that chat would fail the same
   way: click **Start a new chat** under the failed turn (same provider and model, your message ready to send again,
   attachments not carried over).
@@ -85,3 +87,8 @@ When a provider cannot start a chat, the panel names one fix, such as `Claude is
 command line once: run "claude auth login" in a terminal.` When the program itself fails a turn (a model it refuses,
 a file it cannot read, a service error), the panel shows its own message under "<Provider> said:". The full list of
 lines is in [FAI chats](../REFERENCE.md#providers-and-availability).
+
+FAI chats require OpenCode 2 or later. OpenCode 1.x appears as unavailable with “OpenCode 2 or later is needed for
+FAI chats.” OpenCode wakes and open-agent conversations still work on 1.19+ and 2.x. Each OpenCode chat turn uses
+its own private server and only FAI's tools; your OpenCode background service is left alone. Its text appears as
+OpenCode finishes each text block, while tools and reasoning stay hidden.
