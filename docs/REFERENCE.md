@@ -1517,6 +1517,12 @@ During observe and after an explicit action, FAI can select an unambiguous neces
 
 Automatic buttons use the explicit-click timing profile and live target/lease checks. Cookies precede newsletters within a shared limit of two attempts and 2,000 ms per returned observation, and at most two attempts per document. Unchanged or recreated dialogs are not retried. No automatic watcher runs between calls, and missing realistic input defers to the agent.
 
+Quiet pages use the normal observation alone: automatic handling adds no page call when that read finds neither operation nor an unresolved case. The hint derives from consent and overlay data already collected, outside the main reader; only readable same-origin frames need a separate newsletter check. It includes every approved cross-origin frame read. When work is present, cookie and newsletter handling share a page call where frame ordering permits; approved-frame cookie passes still precede newsletters. The worker receives receipts rather than an unused copy of the page, then returns fresh choices after any attempt.
+
+On the quiet fixture, observe uses 1 page call and 1 full read instead of 3 calls and 3 full reads; act also retains its 1 lightweight dispatch check. On the cookie fixture, observe uses 3 calls, 2 full reads and 6 lightweight reads (previously 5 calls, 7 full and 1 lightweight); act uses 3 calls, 2 full and 7 lightweight reads (previously 5 calls, 7 full and 2 lightweight). Cookie page walks are unchanged in total: the saving is fewer calls and skipping block, record and view extraction during clearing, not observation reuse.
+
+A popup that appears after the page read is handled by the next observe or act; an act against the earlier revision returns `stale`.
+
 Results include bounded `automatic` receipts (`operation`, `outcome`, `reason`, `ms`) and `nuisancePending` entries (`operation`, `reason`) for unresolved cases. MCP renders these before page text. The receipt describes observed dismissal, not proof that a site honors the cookie choice or that the task is complete. Automatic changes invalidate older choices; the agent receives a fresh offer. See [the implementation specification](https://github.com/jedbjorn/fai-browser/blob/0ee5ede8862f5692fedbe6ef5e05eb8906ee140a/docs/design/automatic-popups.md).
 
 ### Permission levels

@@ -11,6 +11,10 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
 
+### Fixed
+
+- **Quiet pages need one observation.** Automatic cookie and newsletter handling skips extra page calls when the page read finds nothing to handle, including in approved frames. Quiet observe uses 1 call and 1 full read instead of 3 of each; quiet act retains its lightweight dispatch check. Cookie observe goes from 5 calls / 7 full / 1 lightweight read to 3 / 2 / 6; cookie act goes from 5 / 7 / 2 to 3 / 2 / 7. Total cookie page walks are unchanged; clearing skips block, record and view extraction. The hint derives from collected consent and overlay data outside the main reader; only readable same-origin frames need the separate newsletter check. Popup clearing batches both operations where frame ordering permits and returns receipts without an unused page payload. Cookie-first order, grants, settings and dismissal rules are unchanged.
+
 ## 0.13.0 (2026-11-23)
 
 ### Added
