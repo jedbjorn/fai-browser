@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import { join } from 'node:path';
 import { createOutputParser, parseModelCatalogue, turnCommand } from '../src/chat-providers.js';
 import { readOpencodeModels } from '../src/chat-opencode.js';
 
@@ -104,7 +105,7 @@ test('a 2.x turn owns a private server, selects its variant and exposes only dir
   assert.ok(!command.args.includes('--pure'));
   const config = JSON.parse(command.env.OPENCODE_CONFIG_CONTENT);
   assert.equal(config.mcp.servers.fai.codemode, false);
-  assert.deepEqual(config.instructions, ['/chat/AGENTS.md']);
+  assert.deepEqual(config.instructions, [join('/chat', 'AGENTS.md')]);
   assert.equal(config.agents['fai-browser-chat'].permissions[0].effect, 'deny');
   assert.ok(config.policies.some(rule => rule.action === 'plugin.use' && rule.resource === '*' && rule.effect === 'deny'));
 });
