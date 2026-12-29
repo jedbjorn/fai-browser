@@ -101,3 +101,14 @@ test('known Reveal findings cannot waive a legacy scroll_without_wheel flag', ()
   detection.report.checks = [{ name: 'reveal_far_without_wheel', target: 'far', detail: 'Reveal Load more results' }];
   assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }), /deep-equal/);
 });
+
+// Removing a finding makes its return a regression, including its original narrowly scoped target.
+test('resolved pointer and Reveal differences are rejected by the matrix', () => {
+  for (const [name, target] of [['firefox_boundary_order', 'show'], ['firefox_boundary_composition', 'shadow-button'],
+    ['reveal_far_without_wheel', 'far'], ['reveal_section_without_wheel', 'section']]) {
+    const detection = detectionSnapshot();
+    detection.report.checks = [{ name, target, detail: 'regression' }];
+    assert.deepEqual(unknownDetectionChecks(detection.report.checks), detection.report.checks);
+    assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
+  }
+});
