@@ -16,6 +16,15 @@ The driver exercises hover without pressing, Tab/Escape/all arrows, a screenshot
 an open shadow root and a field that cancels every `beforeinput`. Explicit Reveal is consumed and re-observed before
 an offscreen click; wheel input remains a separate action. The original effect assertions are retained and extended.
 
+Purchase refusals are covered separately in `test/approve-gate-extension.test.js`: the form's purchase signals win
+over contact or newsletter names and opt-in text, at observation and immediately before click or Enter activation,
+including readable same-origin frames and direct text in open shadow roots. Ordinary email signups require a
+peripheral landmark and one email field with only checkboxes and hidden inputs beside it; contact forms require a
+peripheral landmark and matching fields. Search and filter forms without purchase signals keep working anywhere.
+The site receives no FAI click or submit when activation is refused, though movement, focus or key events may have
+already occurred before a late refusal. Classification writes no DOM attributes or page-world globals. These tests
+do not change the native event baseline or claim native parity.
+
 ## Native reference
 
 `native-firefox.json` contains 1,347 events captured in real Firefox **162.0.1**, Linux, under Xvfb with Marionette
