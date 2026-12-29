@@ -184,6 +184,14 @@ const OUTCOMES = {
     status: 'needs_user', who: 'user', reason: 'Saving files requires Act',
     message: 'Ask the user for Act to save a file, then choose the offered save action.',
   },
+  print_pending: {
+    status: 'needs_host', who: 'host', reason: 'A PDF is still being written',
+    message: 'A PDF is still being written. Observe again for completion; do not start another save.',
+  },
+  page_print: {
+    status: 'needs_host', who: 'host', reason: 'The page started printing for the user',
+    message: 'The page started printing a PDF for the user. Observe again for completion. Ask for Act to save for the agent.',
+  },
   save_pending: {
     status: 'needs_user', who: 'user', reason: 'A PDF save dialog is still open',
     message: 'Ask the user to finish or cancel the PDF save dialog, then observe again. Do not start another save.',
@@ -767,7 +775,7 @@ const line = (value, limit) => String(value ?? '').replace(/\s+/g, ' ').trim().s
 
 /** `{ tabs?, dialog?, logs? }` of an observation, each cleaned and bounded; empty when it has none. */
 export function pageExtras(observation) {
-  const out = automaticPopupEvidence(observation);
+  const out = {...automaticPopupEvidence(observation),...saveEvidence(observation)};
   const saves = saveHistory(observation?.saves);
   if (saves.length) out.saves = saves;
   if (!observation || typeof observation !== 'object') return out;
@@ -957,7 +965,7 @@ const OVERSIGHT_FOR_NEXT = {
 };
 // Codes after which the host observes again and chooses.
 const OBSERVE_CODES = new Set([
-  'time_budget', 'fill_not_kept', 'unsupported', 'stale',
+  'time_budget', 'fill_not_kept', 'unsupported', 'stale', 'print_pending', 'page_print',
   'target_unavailable', 'capture_failed', 'step_complete',
 ]);
 // Lease codes the daemon resumes on the same request once the user acts.
@@ -1215,7 +1223,7 @@ export function nextFor(result, context = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 
 // Codes after which the page the host saw is out of date or the action could not land: look again, then choose.
-const DIRECT_OBSERVE_CODES = new Set(['stale', 'target_unavailable', 'capture_failed', 'time_budget', 'unsupported',
+const DIRECT_OBSERVE_CODES = new Set(['print_pending', 'page_print', 'stale', 'target_unavailable', 'capture_failed', 'time_budget', 'unsupported',
   'point_outside', 'no_control', 'point_frame']);
 
 function directChooseText(revision) {

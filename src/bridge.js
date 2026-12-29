@@ -84,7 +84,7 @@ export const BRIDGE_ERROR_CODES = Object.freeze([
   // Point clicks (locate): nothing clickable at the point, a point outside the viewport, a frame page.js cannot read.
   'no_control', 'point_outside', 'point_frame',
   // The page stopped answering while a JavaScript dialog (alert, confirm, prompt) is most likely open.
-  'js_dialog', 'print_dialog', 'save_requires_act', 'save_pending',
+  'js_dialog', 'print_dialog', 'save_requires_act', 'save_pending', 'print_pending', 'page_print',
   // A fill with a line break aimed at a single-line input: refused before anything was typed.
   'line_break_input',
 ]);
@@ -118,7 +118,7 @@ const HTTP_ROUTES = {
   '/bundle-decision': 'bundle_decision',
   '/move': 'move',
   '/invite': 'invite',
-  '/invite-cancel': 'invite_cancel',
+  '/invite-cancel': 'invite_cancel', '/download-receipt': 'download_receipt', '/file-print': 'file_print',
   '/agents': 'agents',
   '/agent-chat': 'agent_chat',
   '/agent-send': 'agent_send',
@@ -868,7 +868,7 @@ export function createHub({
       if (!capture) return;
       // Reserved before the command is sent, so a screenshot that beats the result is not lost.
       screenshot = new Promise(resolve => screenshots.set(id, { resolve, timer: null }));
-    }, commandTimeoutMs, action?.type === 'save_page_pdf' ? options?.deadline : undefined);
+    }, commandTimeoutMs, options?.deadline);
     return { ...result, screenshot };
   }
 
@@ -972,7 +972,9 @@ export function createHub({
       const code = typeof body.error === 'string' ? 'unsupported' : body.error.code;
       const message = typeof body.error === 'string' ? body.error : String(body.error.message ?? code);
       settleScreenshot(body.id, null);
-      entry.reject(new BridgeError(code, message));
+      const error=new BridgeError(code,message);
+      Object.assign(error,saveEvidence(body));
+      entry.reject(error);
       return;
     }
     if (entry.method === 'execute') {
@@ -1051,6 +1053,14 @@ export function createHub({
     const browserId = browser.id;
     const browserRef = () => ({ id: browserId, product: browser.product, name: browserLabel(browser) });
     switch (message?.type) {
+      case 'file_print': {
+        if (!emit({type:'file_print',browserId,leaseId:message.leaseId,op:message.op,token:message.token,tab:message.tab,reply})) reply({silent:false});
+        return;
+      }
+      case 'download_receipt': {
+        if (!emit({ type: 'download_receipt', leaseId: message.leaseId, item: message.item, browserId, reply })) reply({});
+        return;
+      }
       case 'hello': {
         if (via === 'http') browser.connectionId = randomBytes(16).toString('hex');
         browser.version = typeof message.ext?.version === 'string' ? message.ext.version.slice(0, 40) : null;
@@ -1598,6 +1608,7 @@ export function createHub({
       requestsJson = json;
       publishAll();
     },
+    publishSaves(browserId, requestId, saves) {push(browsers.get(browserId),{type:'file_saves',requestId,saves});},
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

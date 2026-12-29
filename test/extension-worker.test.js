@@ -216,6 +216,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
       const leaseId = typeof leaseIdFor === 'function' ? leaseIdFor(message) : LEASE_ID;
       return { ok: true, data: { leaseId, requestId: message.requestId, grant: leaseGrant ?? { tabMode: message.tabMode ?? 'single' }, ...(origins ? { origins } : {}) } };
     }
+    if (message.type === 'file_print' && state.silentPDF) return {ok:true,data:{silent:true}};
     if (message.type === 'validate') return { ok: true, data: { valid: true } };
     if (message.type === 'invite') {
       return { ok: true, data: { leaseId: LEASE_ID, requestId: 'req_inv', grant: leaseGrant ?? { level: message.level, tabMode: message.tabMode ?? 'single' },
@@ -6451,4 +6452,15 @@ test('save PDF: the Firefox browser API takes precedence over a legacy chrome al
   const result = await h.waitFor(m => m.type === 'result' && m.id === id);
   assert.equal(result.result.save.state, 'saved');
   assert.equal(calls, 1);
+});
+
+
+test('silent profile: page printing during observe reports user printing, not a nonexistent dialog',async()=>{
+ const h=await started({level:'full'});h.state.silentPDF=true;
+ h.scriptOverride=method=>method==='observe'?()=>new Promise(()=>{}):undefined;
+ const id=h.command('observe',{level:'read-only'});await h.until(()=>h.pageCalls>0);
+ await h.send({kind:'fai.beforeprint'},{id:'ext',tab:{id:7},frameId:0,url:ORIGIN+'/'});
+ const result=await h.waitFor(m=>m.type==='result' && m.id===id);
+ assert.equal(result.error.code,'page_print');assert.doesNotMatch(result.error.message,/dialog/);
+ assert.equal(result.saved,undefined);
 });

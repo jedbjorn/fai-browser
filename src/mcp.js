@@ -928,6 +928,9 @@ export function directText(structured, previous = null) {
   const verified = result.verification ? `, verified: ${result.verification.passed === true}` : '';
   lines.push(`status: ${result.status}${result.code ? ` (${result.code})` : ''}${verified}`);
   const files = saveEvidence(result);
+  for (const download of files.downloads ?? []) lines.push(download.state === 'unseen'
+    ? 'download: A download may have started. FAI cannot see it until Download receipts: Allow is enabled in the toolbar popup Advanced section.'
+    : `download: ${download.state} ${download.name ?? ''}`);
   if (files.save) lines.push(`save: pdf ${files.save.state}`);
   if (files.saved?.length) lines.push(`saved: ${JSON.stringify(files.saved)}`);
   const saves = saveHistory(result.saves);

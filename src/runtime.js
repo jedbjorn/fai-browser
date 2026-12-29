@@ -901,7 +901,7 @@ export function offeredActions(observation, options = {}) {
     { type: 'wait', label: 'wait', description: 'Wait briefly for page content to finish loading' },
   ];
   if (observation?.canSavePDF === true && ['full', 'testing'].includes(guard.level)) {
-    reserved.push({ type: 'save_page_pdf', label: 'Save this page as PDF', description: 'Save this page as PDF (user chooses where in the save dialog)' });
+    reserved.push({ type: 'save_page_pdf', label: 'Save this page as PDF', description: observation.silentPDF ? 'Save this page as PDF' : 'Save this page as PDF (user chooses where in the save dialog)' });
   }
   // A secret handle onto the OS clipboard (local programs, the agent included, can read it), approved each time.
   for (const secret of secrets.slice(0, SECRET_COPY_HANDLES)) {
@@ -1872,7 +1872,7 @@ class Session {
     try {
       const { forbid, level } = this.config.guardrails.wire();
       const options = forbid ? { capture, forbid, level } : { capture, level };
-      if (action.type === 'save_page_pdf') options.deadline = this.budgetEnds;
+      options.deadline = this.budgetEnds;
       execution = scrubSecrets(await this.bounded(() => this.bridge.execute(command, before.revision, options, this.signal)),
         this.runtime.secretIds);
       validateObservation(execution?.observation);
@@ -1938,7 +1938,7 @@ class Session {
       : Promise.resolve(null);
     this.pending = pending;
     if (execution.save && execution.save.state !== 'saved') {
-      const code = { pending: 'save_pending', cancelled: 'save_cancelled', failed: 'save_failed' }[execution.save.state];
+      const code = { pending: execution.save.silent ? 'print_pending' : 'save_pending', cancelled: 'save_cancelled', failed: 'save_failed' }[execution.save.state];
       if (code) throw bridgeError(code, 'PDF save did not complete', false);
     }
     return { step, observation: after };
@@ -2101,6 +2101,7 @@ class Session {
 
   /** Map an error to an outcome. User interrupts and budgets take precedence over whatever error surfaced. */
   fail(error) {
+    Object.assign(this.result,saveEvidence(error));
     let code;
     if (this.interrupted) code = this.interrupted;
     else if (this.timeoutSignal.aborted) code = 'time_budget';

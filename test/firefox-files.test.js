@@ -10,6 +10,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { buildFirefox, GECKO_ID } from '../scripts/build-firefox.mjs';
 import { Marionette } from '../scripts/marionette.mjs';
+import { PrintSpool } from '../src/print-spool.js';
+import { finalizeDownload } from '../src/browser-files.js';
 import { headlessEnv } from '../scripts/headless-env.mjs';
 
 const FIREFOX = process.env.FIREFOX_PATH || 'firefox';
@@ -35,18 +37,42 @@ function fixturePDF() {
   return Buffer.from(pdf);
 }
 
-async function setup(t) {
+async function setup(t, {silent=false} = {}) {
   const scratch = await mkdtemp(join(tmpdir(), 'fai-firefox-files-'));
   const home = join(scratch, 'home');
   const profile = join(scratch, 'profile');
   const addon = join(scratch, 'addon');
   let firefox, xvfb, marionette;
+  const fileEnv={HOME:home,FAI_HOME:join(home,'fai'),XDG_CONFIG_HOME:join(home,'.config')};
+  await mkdir(join(home,'Downloads'),{recursive:true});
+  await mkdir(join(fileEnv.FAI_HOME,'print-spool'),{recursive:true});
+  const spool=new PrintSpool(fileEnv);
   let sequence = 0;
   const queue = [];
   const results = new Map();
   const site = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (req.url === '/command') {
+    if (req.url === '/files-api') {
+      let body='';for await(const chunk of req)body+=chunk;
+      const {type,...message}=JSON.parse(body);
+      let value={};
+      if(type==='download_receipt')value=await finalizeDownload(message.item,fileEnv);
+      else if(silent){
+        value={silent:true};
+        if(message.op==='begin')value.token=await spool.open('files-test',message.tab);
+        if(message.op==='mark')spool.mark(message.token);
+        if(message.op==='page')spool.pageTab=message.tab;
+        if(message.op==='close' && spool.job?.token===message.token && !spool.job.marked)spool.job=null;
+        await spool.tick();
+        if(message.token && spool.completed?.token===message.token)value.saved=spool.completed.saved;
+        value.saves=spool.records.map(({requestId,by,...item})=>({...item,...(by==='page'?{by}: {})}));
+      }
+      res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));
+    } else if(req.url==='/pdf-attachment'){res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="attached.pdf"'});res.end(fixturePDF());
+    } else if (req.url === '/attachment') {
+      res.writeHead(200,{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="fixture.csv"'});
+      res.end('fixture,bytes\n1,2\n');
+    } else if (req.url === '/command') {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(queue.shift() ?? null));
     } else if (req.url === '/result') {
@@ -61,12 +87,15 @@ async function setup(t) {
     } else {
       res.setHeader('Content-Type', 'text/html');
       res.end('<!doctype html><title>Print fixture</title><h1>Print fixture</h1>'
-        + '<button onclick="window.print()">Print</button><a href="/document.pdf">PDF</a>');
+        + '<button onclick="window.print()">Print</button><a href="/document.pdf">PDF</a><a href="/attachment">Export</a><a href="/attachment" download>Get file</a><a href="/pdf-attachment">PDF export</a>'
+        + '<button onclick="const a=document.createElement(\'a\');a.download=\'blob.txt\';a.href=window.URL.createObjectURL(new Blob([\'blob fixture\'],{type:\'text/plain\'}));a.click()">Blob export</button>'
+        + (req.url==='/auto'?'<script>setTimeout(()=>window.print(),1000)</script>':''));
     }
   });
   t.after(async () => {
     try { await Promise.race([marionette?.send('Marionette:Quit', { flags: ['eForceQuit'] }), sleep(2000)]); } catch { /* already stopped */ }
     marionette?.close();
+    spool.close();
     for (const child of [firefox, xvfb]) {
       if (!child || (child.exitCode !== null || child.signalCode !== null)) continue;
       child.kill('SIGTERM');
@@ -94,6 +123,7 @@ async function setup(t) {
   await writeFile(join(addon, 'files-test.js'), `
     send = async (type, body) => {
       if (type === 'validate') return {valid: true};
+      if (['file_print','download_receipt'].includes(type)) return (await fetch('${origin}/files-api',{method:'POST',body:JSON.stringify({type,...body})})).json();
       if (type === 'result') await fetch('${origin}/result', {method:'POST', body:JSON.stringify(body)});
       return {};
     };
@@ -121,7 +151,10 @@ async function setup(t) {
           homeTabId:tab.id, origin:'${origin}', origins:['${origin}'], level:'full', status:'active',
           tabs:[{id:'t1', tabId:tab.id}], reachable:[], tabMode:'single'};
         if (task.level) session.level = task.level;
-        if (task.method === 'test_status') {
+        if(task.method==='test_downloads'){await send('result',{id:task.id,result:await browser.downloads.search({})});} else if(task.method==='test_permission') {
+          await browser.permissions.remove({permissions:['downloads']});
+          await send('result',{id:task.id,result:{ok:true}});
+        } else if (task.method === 'test_status') {
           await setStatus(task.args.status);
           requests[0].state = task.args.status;
           await chrome.storage.session.set({requests:requestsView()});
@@ -147,6 +180,9 @@ async function setup(t) {
     'datareporting.policy.dataSubmissionEnabled': false, 'app.update.disabledForTesting': true,
     'network.captive-portal-service.enabled': false, 'network.connectivity-service.enabled': false,
     'print_printer': 'Mozilla Save to PDF',
+    'browser.download.useDownloadDir':true,'browser.download.folderList':2,'browser.download.dir':join(home,'Downloads'),
+    ...(silent?{'print.always_print_silent':true,'print.printer_Mozilla_Save_to_PDF.print_to_file':true,
+      'print.printer_Mozilla_Save_to_PDF.print_to_filename':spool.path}:{}),
   }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});`).join('\n'));
   const env = { ...headlessEnv(), HOME: home, FAI_HOME: join(home, 'fai'),
     XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
@@ -193,11 +229,45 @@ async function setup(t) {
     }
     return results.get(id);
   };
-  return { command, chrome, marionette, scratch, origin, nativeResult: () => results.get('native-api') };
+  return { command, chrome, marionette, scratch, origin, nativeResult: () => results.get('native-api'), spool, home };
+}
+
+async function receiptPermission(ctx,allow){
+    const open=()=>ctx.chrome(`const {ExtensionParent}=ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
+      const extension=WebExtensionPolicy.getByID(${JSON.stringify(GECKO_ID)})?.extension;
+      ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(window);return true;`);
+      await open();
+      let answered=false;
+      for(let i=0;i<80 && !answered;i++){
+        await ctx.chrome(`const b=document.querySelector('browser[webextension-view-type="popup"]');
+          b?.messageManager.loadFrameScript('data:,'+encodeURIComponent('const b=content.document.getElementById("download-receipts"); content.document.getElementById("advanced").open=true; if(content.document.readyState==="complete" && b && !b.disabled && !content.receiptClicked){content.receiptClicked=true; const h=content.windowUtils.setHandlingUserInput(true);try{b.click();}finally{h.destruct();}}'),false);return true;`);
+        answered=await ctx.chrome(`const n=PopupNotifications.getNotification('addon-webext-permissions');if(!n)return false;
+          (arguments[0]?n.mainAction:n.secondaryActions[0]).callback({source:'button'});PopupNotifications.remove(n);return true;`,[allow]);
+        if(!answered)await sleep(50);
+      }
+      assert.equal(answered,true,JSON.stringify(await ctx.chrome(`return Services.console.getMessageArray().map(e=>e.message).filter(v=>/download|popup|TypeError|SyntaxError/.test(v)).slice(-8);`)));
+      assert.equal((await ctx.command('state')).result.level,'full');
+      await ctx.chrome(`document.querySelector('browser[webextension-view-type="popup"]')?.closest('panel')?.hidePopup();return true;`);
+
 }
 
 test('Firefox: native PDF saves and honest print results from the shipped worker', { skip: !hasFirefox, timeout: 90_000 }, async t => {
   const ctx = await setup(t);
+  await t.test('the receipt permission can be denied, then explicitly allowed without changing Act', {skip:!hasXvfb}, async()=>{
+    await ctx.command('observe');
+    await receiptPermission(ctx,false);
+    const observed=await ctx.command('observe');const control=observed.result.controls.find(c=>c.label==='Get file');
+    const unseen=await ctx.command('execute',{action:{type:'click',target:control.id},expectedRevision:observed.result.revision});
+    assert.equal(unseen.result.downloads[0].state,'unseen');assert.equal(unseen.result.saved,undefined);
+    assert.equal((await ctx.command('state')).result.level,'full');
+    await receiptPermission(ctx,true);
+  });
+  await t.test('an attachment returns a receipt whose path exists and bytes match',{skip:!hasXvfb},async()=>{
+    const observed=await ctx.command('observe');const control=observed.result.controls.find(c=>c.label==='Export');
+    const saved=await ctx.command('execute',{action:{type:'click',target:control.id},expectedRevision:observed.result.revision});
+    assert.equal(saved.error,undefined,JSON.stringify(saved));
+    assert.equal(await readFile(saved.result.saved[0].path,'utf8'),'fixture,bytes\n1,2\n');
+  });
   await t.test('a PDF tab names the address and Act, without an origin-change pause', async () => {
     await ctx.marionette.navigate(ctx.origin + '/document.pdf');
     const observed = await ctx.command('observe', {}, { level: 'read-only' });
@@ -238,7 +308,7 @@ test('Firefox: native PDF saves and honest print results from the shipped worker
       assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
       assert.match(bytes.subarray(-128).toString(), /%%EOF\s*$/);
       const state = (await ctx.command('state')).result;
-      assert.equal(state.saves.length, 1);
+      assert.equal(state.saves.length, hasXvfb?2:1);
       assert.deepEqual(Object.keys(state.saves[0]).sort(), ['at', 'bytes', 'id', 'kind', 'mime', 'name']);
     } finally {
       await ctx.chrome(`const p = window.faiFilesPicker; p.registrar.unregisterFactory(p.cid, p.factory);
@@ -267,12 +337,12 @@ test('Firefox: native PDF saves and honest print results from the shipped worker
       return lines;
     };
     const lines = await readLines();
-    assert.equal(lines?.length, 1);
+    assert.equal(lines?.length, 2);
     assert.equal(lines[0].text, 'Saved PDF (user-chosen name) · size unknown');
     assert.equal(lines[0].whiteSpace, 'nowrap');
     await ctx.command('test_status', {status:'paused'});
     const paused = await readLines();
-    assert.equal(paused?.length, 1, 'save history remains visible when this task is paused');
+    assert.equal(paused?.length, 2, 'save history remains visible when this task is paused');
     assert.equal(paused[0].text, lines[0].text);
     await ctx.command('test_status', {status:'active'});
     await ctx.chrome(`document.querySelector('browser[webextension-view-type="popup"]')?.closest('panel')?.hidePopup(); return true;`);
@@ -289,4 +359,39 @@ test('Firefox: native PDF saves and honest print results from the shipped worker
     const dialogs = await ctx.chrome(`return gBrowser.getTabDialogBox(gBrowser.selectedBrowser).getTabDialogManager().dialogs.map(d=>d._openedURL);`);
     assert.ok(dialogs.some(url => /print/.test(url)), JSON.stringify(dialogs));
   });
+});
+
+
+test('Firefox: silent FAI printing produces unique PDFs and page prints get no agent receipt',{skip:!hasFirefox,timeout:90000},async t=>{
+ const ctx=await setup(t,{silent:true});
+ const validate=async receipt=>{const bytes=await readFile(receipt.path);assert.equal(bytes.subarray(0,5).toString(),'%PDF-');assert.match(bytes.subarray(-128).toString(),/%%EOF\s*$/);};
+ const paths=[];
+ for(const type of ['click','save_page_pdf','save_page_pdf']){
+   const observed=await ctx.command('observe');const control=observed.result.controls.find(c=>c.label==='Print');
+   const result=await ctx.command('execute',{action:type==='click'?{type,target:control.id}:{type},expectedRevision:observed.result.revision},{budget:15000});
+   assert.equal(result.error,undefined,JSON.stringify(result));assert.ok(result.result.saved?.length,JSON.stringify(result));
+   await validate(result.result.saved[0]);paths.push(result.result.saved[0].path);
+ }
+ assert.equal(new Set(paths).size,3);
+ await ctx.marionette.navigate(ctx.origin+'/auto');await ctx.command('observe',{}, {level:'read-only'});
+ await sleep(1800);await ctx.spool.tick();await ctx.spool.tick();
+ const observed=await ctx.command('observe',{}, {level:'read-only'});
+ assert.equal(observed.result.saved,undefined);assert.ok(observed.result.warnings.includes('page_print_saved'));
+ assert.equal(observed.result.saves[0].by,'page');assert.equal(observed.result.saves[0].path,undefined);
+});
+
+
+test('Firefox: blob and PDF attachment receipts',{skip:!hasFirefox || !hasXvfb,timeout:90000},async t=>{
+ const ctx=await setup(t);
+ // Grant the optional permission in this disposable add-on through Firefox's permission store. The preceding
+ // native UI test separately exercises refusal and explicit user approval.
+ await receiptPermission(ctx,true);
+ for(const label of ['Blob export','PDF export']){
+   const observed=await ctx.command('observe');const c=observed.result.controls.find(c=>c.label===label);
+   const result=await ctx.command('execute',{action:{type:'click',target:c.id},expectedRevision:observed.result.revision},{budget:15000});
+   assert.ok(result.result?.saved?.length || result.saved?.length,JSON.stringify({result,downloads:(await ctx.command('test_downloads')).result}));
+   const receipt=(result.result?.saved ?? result.saved)[0];const bytes=await readFile(receipt.path);
+   assert.equal(Buffer.compare(bytes,label==='Blob export'?Buffer.from('blob fixture'):fixturePDF()),0);
+   if(label==='PDF export')await ctx.marionette.navigate(ctx.origin+'/');
+ }
 });

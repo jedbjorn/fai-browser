@@ -47,7 +47,7 @@ export const FIREFOX_MIN_VERSION = '140.0';
 const CHROME_ONLY_PERMISSIONS = new Set(['offscreen', 'sidePanel']);
 export const FIREFOX_EXTENSION_PAGES_CSP = "script-src 'self'; object-src 'none'";
 export const FIREFOX_OPTIONAL_HOSTS = ['https://*/*', 'http://*/*', '<all_urls>'];
-export const FIREFOX_BACKGROUND_SCRIPTS = ['compat.js', 'psl-data.js', 'frames.js', 'background.js'];
+export const FIREFOX_BACKGROUND_SCRIPTS = ['compat.js', 'psl-data.js', 'frames.js', 'downloads.js', 'background.js'];
 // Chromium-only files left out of the Firefox build: trusted-input.js needs chrome.debugger, which Firefox lacks
 // (background.js loads it only with importScripts, absent in the Firefox event page). input.js is shared.
 export const FIREFOX_EXCLUDED_FILES = ['trusted-input.js'];

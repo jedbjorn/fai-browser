@@ -79,13 +79,23 @@ from a pinned archive with a pinned SHA-512, the smoke, then the real-Firefox ap
 headlessly on temporary homes and profiles. `FAI_REQUIRE_FIREFOX=1` makes a missing binary fail those tests; locally,
 `FIREFOX_PATH` selects your installed full Firefox binary. Release signing waits for this job to succeed.
 
-When a site's Print button opens Firefox printing, the agent receives `print_dialog` straight away. You can save a
+Outside the identified silent FAI profile, when a site's Print button opens Firefox printing, the agent receives `print_dialog` straight away. You can save a
 PDF from that dialog or close it, then let the agent observe again. Printing is not a download receipt. Firefox
 also prevents the page reader from accessing its PDF viewer. An unreadable `.pdf` address is described as a likely
 PDF, with `pdf_type_unconfirmed`; an extensionless PDF cannot yet be identified through that viewer.
 
-At Act, the offered **Save this page as PDF** action opens Firefox's system save dialog once. Choose the filename and
+Outside the identified FAI profile, at Act the offered **Save this page as PDF** action opens Firefox's system save dialog once. Choose the filename and
 folder there. FAI reports confirmation and shows a save in the toolbar task card, but Firefox returns no path or
 size, so the agent cannot read the result by a receipt path. If the dialog is still open when the act budget ends,
 finish or cancel it and let the agent observe again. FAI will record completion without opening another dialog.
 Use cannot run this action; ask for Act. The action is absent in a browser without `tabs.saveAsPDF`.
+
+In the FAI profile, **Print saves a PDF to Downloads/FAI Browser instead of opening the print dialog**. This applies
+to the page's Print button and to your own Print command. Pass `launch --no-silent-print` to keep the dialog; the
+setting persists and applies when that profile next starts. FAI supplies the spool path and Save-to-PDF printer
+together. Pages cannot choose the destination. If Downloads is unavailable, the fallback is `<FAI_HOME>/downloads`.
+Files printed by a page or the user appear as **Page saved** in the toolbar, without an agent receipt or path.
+
+To allow export receipts, click **Download receipts: Allow** in the toolbar popup's Advanced section. A refusal
+does not affect Act approval. FAI asks automatically only on an Act click that already has site access, and never
+automatically asks again after refusal. Without this permission Firefox can still download; FAI cannot confirm it.

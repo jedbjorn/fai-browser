@@ -379,3 +379,13 @@ test('native PDF commands carry the act deadline instead of the longer bridge ti
     assert.equal((await execution).save.state, 'pending');
   } finally { await companion.close(); }
 });
+
+test('a file receipt survives a post-download pause error',async()=>{
+ const {companion,poll,post,lease}=await setup();
+ try{
+ await lease();const execution=companion.bridge.execute({type:'click',target:'1'},'doc:1',{capture:false});const command=await poll();
+ const rejected=assert.rejects(execution,error=>{assert.equal(error.saved[0].path,'/isolated/file.pdf');return true;});
+ await post('/results',{id:command.id,error:{code:'paused',message:'viewer opened'},saved:[{kind:'download',name:'file.pdf',path:'/isolated/file.pdf',bytes:3,mime:'application/pdf'}]});
+ await rejected;
+ }finally{await companion.close();}
+});

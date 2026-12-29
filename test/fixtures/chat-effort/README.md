@@ -2,7 +2,7 @@ Read-only, isolated probes on 2026-12-29. Codex capture retains only model ident
 
 Literal guard baseline (pre-existing exact quoted occurrences, fixed before this change):
 
-- `extension/background.js`: `default` (1), `none` (19), `off` (1)
+- `extension/background.js`: `default` (1), `none` (20), `off` (1)
 - `extension/chat-view.js`: `none` (1)
 - `extension/input.js`: `none` (3)
 - `extension/invite-card.js`: `none` (2)
@@ -42,3 +42,5 @@ These are existing browser/permission/protocol tokens (for example default, none
 
 The PDF save changes add two `none` settle reasons in the worker: a native picker does not settle a page, and an
 observe while that picker is open returns its earlier observation. These are browser protocol values.
+
+Silent PDF dispatch adds one worker `none` settle reason; completion comes from the service spool.

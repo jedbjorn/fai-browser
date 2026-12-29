@@ -23,7 +23,7 @@ test('native PDF receipts and history discard paths, contents and arbitrary name
   const saved = { ...pdfDialogReceipt(), name: '../page text', path: '/unexpected/file.pdf', contents: 'unredacted' };
   assert.deepEqual(saveEvidence({ saved: [saved] }), { saved: [pdfDialogReceipt()] });
   const records = Array.from({ length: 25 }, (_, i) => ({ id: 's-' + i, at: '2026-01-01T00:00:00.000Z',
-    kind: 'pdf', name: 'page text', bytes: 42, mime: 'text/plain', path: '/unexpected/file.pdf' }));
+    kind: 'pdf', name: 'page text', bytes: null, mime: 'application/pdf', path: '/unexpected/file.pdf' }));
   const cleaned = saveHistory(records);
   assert.equal(cleaned.length, 20);
   assert.equal(cleaned[0].id, 's-0');
@@ -68,3 +68,13 @@ for (const state of ['saved', 'pending', 'cancelled', 'failed']) {
     else assert.equal(lean.saved, undefined);
   });
 }
+
+test('pending silent rendering asks for observation, never for a nonexistent save dialog',async()=>{
+ const bridge=new FakeBridge();const observe=bridge.observe.bind(bridge);
+ bridge.observe=async(...args)=>({...await observe(...args),canSavePDF:true,silentPDF:true});
+ bridge.execute=async()=>({observation:await bridge.observe(),settle:{reason:'none'},save:{state:'pending',silent:true},screenshot:Promise.resolve(null)});
+ const runtime=new BrowserRuntime({bridge});const page=await runtime.observe({mode:'full',capture:'none'});
+ const action=page.actions.find(a=>a.type==='save_page_pdf');assert.doesNotMatch(action.description,/dialog/);
+ const result=await runtime.act(action.id,{revision:page.observation.revision});
+ assert.equal(result.code,'print_pending');assert.equal(result.needs.who,'host');assert.doesNotMatch(result.needs.message,/dialog/);
+});

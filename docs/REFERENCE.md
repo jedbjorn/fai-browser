@@ -355,7 +355,7 @@ an offered action, and the page script checks each again at dispatch.
 
 At **Act** (`full`, and Test site), a Firefox observation offers **Save this page as PDF** when `tabs.saveAsPDF`
 exists. Choose its offered action id with `fai_browser_act`; there is no separate tool or per-file FAI approval.
-Use and every lower level cannot invoke it (`save_requires_act`: ask for Act). Firefox shows one operating-system
+Use and every lower level cannot invoke it (`save_requires_act`: ask for Act). Outside the identified FAI profile, Firefox shows one operating-system
 save dialog. The user chooses the name and destination. The action is absent where that API is unavailable.
 
 The act returns `saved: [{kind: "pdf", name: "PDF (user-chosen name)", bytes: null, mime: "application/pdf",
@@ -367,8 +367,29 @@ in the toolbar popup. One save dialog can be open at a time per browser.
 
 The worker's session state carries `saves`, newest first, at most 20 per task: `{id, kind, name, bytes, mime, at}`.
 The toolbar task card displays one compact line for each. These records contain no path or page text. Unknown native
-save-dialog names are labelled as user-chosen and sizes are `null`. This native API is separate from site downloads;
-site download receipts and unattended profile printing are not implemented. No silent-print preferences are enabled.
+save-dialog names are labelled as user-chosen and sizes are `null`. Download/export acts at full also return `saved` receipts, with an absolute `path` only after service verification.
+Firefox downloads have no tab id: FAI matches the act window, exact link URL or referrer, and withholds paths when
+there are multiple candidates. Blob exports without a referrer use the blob origin only when a browser-tab census
+finds a single tab on that origin; otherwise they get no path. Interrupted/cancelled downloads are reported separately; `pending` downloads are
+checked on later observation, without repeating the action. FAI leaves unrelated browser downloads alone.
+
+`downloads` is optional. Act requests it only when site access was already held before that click; otherwise the
+click requests site access alone. Declining never denies Act, is remembered, and is never automatically asked again.
+The toolbar Advanced control **Download receipts: Allow / Allowed** can request it explicitly at any time. Without
+permission an apparent export reports that a download may have started and names that control. A file outside the
+service's expected Downloads folder gets metadata but no path; FAI never relocates an unrelated file.
+
+In the launcher-created FAI profile, Print saves a PDF rather than opening the print dialog. The service identifies
+that browser by the saved launcher browser id and silent-print setting. It serializes saves through
+`<FAI_HOME>/print-spool/spool.pdf`, accepts stable complete PDFs with an EOF trailer, and writes unique sanitized files
+under the platform Downloads folder's **FAI Browser** directory (`<FAI_HOME>/downloads` is the fallback). A slow silent render returns `print_pending` (observe again), rather than claiming that a save dialog is open. Agent receipts
+include paths only for prints begun during their full act. An unsolicited complete spool is saved for the user,
+recorded with `by: "page"`, and produces `page_print_saved` on the next observe, with no agent receipt or path. Further
+unsolicited prints from that tab within ten seconds are discarded. The spool is FAI's own file.
+
+`launch --no-silent-print` persists the dialog preference. On the next profile startup the launcher omits/removes the
+silent-print preferences, including persisted values in prefs.js. A running profile is not rewritten; the requested
+opt-out applies on its next launch. Unknown browser identities and opted-out profiles use the native save dialog.
 
 ### Popups and new tabs
 
@@ -383,7 +404,7 @@ Approve Act with browser site access; an existing Use grant stays single-tab unt
 it commits a document: if it closes and the approved task tab is active again, a multiple-tab task continues.
 This is tab continuity, not verification that the file downloaded successfully.
 
-A site button that opens Firefox printing returns `print_dialog` (`needs_user`) as soon as the page reports
+Outside the silent FAI profile, a site button that opens Firefox printing returns `print_dialog` (`needs_user`) as soon as the page reports
 `beforeprint`, while the dialog is still open. The user can save a PDF there or close it; observe afterward and do
 not repeat the Print click. This reports printing, not a saved file. It applies to readable approved frames too.
 A PDF observation names its address and explains that Firefox's PDF viewer cannot be read. An unreadable address

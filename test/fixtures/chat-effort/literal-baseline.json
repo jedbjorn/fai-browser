@@ -1,7 +1,7 @@
 {
   "extension/background.js": {
     "default": 1,
-    "none": 19,
+    "none": 20,
     "off": 1
   },
   "extension/chat-view.js": {

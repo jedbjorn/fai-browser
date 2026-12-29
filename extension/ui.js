@@ -1,3 +1,4 @@
+import { maybeDownloadReceipts, cachedSiteAccessHeld } from './download-permission.js';
 // Small UI helpers shared by the popup (popup.js) and the waiting prompt (arm.js): DOM building, the level <select>,
 // Chrome's site-access request for a domain root, and the toolbar facts the pin hint needs (pinned or not, the bound
 // shortcut). Everything an agent wrote is rendered with textContent only.
@@ -98,6 +99,10 @@ export function askSiteAccess(scope, { requestId, level, intent = false, approve
   let granted = Promise.resolve(false);
   // Firefox build only: the request's exact origins too, in the same prompt (see exactOriginPatterns).
   const exact = exactOriginPatterns(origins, { gecko: GECKO_BUILD || tabMode === 'multiple' });
+  const receiptPatterns=[...(domain ? scope.patterns : []), ...exact];
+  const siteHeld=cachedSiteAccessHeld(receiptPatterns);
+  maybeDownloadReceipts(level, receiptPatterns, siteHeld);
+  if(siteHeld)granted=Promise.resolve(true);
   const intentId = intent || invite ? `${invite ? 'invite' : 'open'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : null;
   const reply = invite ? chrome.runtime.sendMessage({ type: 'invite', ...invite, intentId }) : null;
   if (exact.length || domain) chrome.runtime.sendMessage({ type: 'site_access_begin', intentId,
@@ -107,11 +112,11 @@ export function askSiteAccess(scope, { requestId, level, intent = false, approve
       scope: domain ? 'domain' : 'origin', patterns: [...(domain ? scope.patterns : []), ...exact] }).catch(() => {});
   }
   if (tabMode === 'multiple' && exact.length) chrome.runtime.sendMessage({ type: 'track', patterns: exact }).catch(() => {});
-  if (!domain && exact.length && chrome.permissions?.request) {
+  if (!siteHeld && !domain && exact.length && chrome.permissions?.request) {
     expectOrigins(exact);
     granted = chrome.permissions.request({ origins: exact }).then(Boolean, () => false);
   }
-  if (domain && chrome.permissions?.request) {
+  if (!siteHeld && domain && chrome.permissions?.request) {
     if (exact.length) expectOrigins(exact);
     granted = chrome.permissions.request({ origins: [...scope.patterns, ...exact] }).then(Boolean, () => false);
     // The worker tracks what this extension requested (it never removes a site the user allowed by hand).

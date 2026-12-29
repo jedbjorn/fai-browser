@@ -6542,6 +6542,7 @@
     if (frame) control.frame = frame.index;
     if (el.tagName === 'A') {
       control.href = el.href;
+      if(el.hasAttribute('download'))control.download=true;
       control.linkTarget = el.target || el.ownerDocument.querySelector('base[target]')?.target || '';
     }
     if (role === 'tab') {

@@ -6,6 +6,8 @@ export type ControlRole = 'link' | 'button' | 'textbox' | 'combobox' | 'listbox'
   | (string & {});
 
 export interface Control {
+  /** The link explicitly requests a browser download. */
+  download?: boolean;
   id: string;
   role: ControlRole;
   label: string;
@@ -156,6 +158,8 @@ export interface Observation extends AutomaticPopupEvidence {
   pdf?: boolean;
   /** Whether the browser exposes tabs.saveAsPDF; offered only at full or testing. */
   canSavePDF?: boolean;
+  /** The service identified the launcher profile with silent printing enabled. */
+  silentPDF?: boolean;
   saves?: SaveRecord[];
 }
 
@@ -268,7 +272,7 @@ export type BridgeErrorCode =
   /** The page opened Firefox printing; the user can save from its dialog. */
   | 'print_dialog'
   /** Saving requires Act, or a previous native save dialog is still open. */
-  | 'save_requires_act' | 'save_pending'
+  | 'save_requires_act' | 'save_pending' | 'print_pending' | 'page_print'
   /** A fill with a line break aimed at a single-line input: refused before anything was typed. */
   | 'line_break_input';
 
@@ -335,6 +339,8 @@ export interface SavedFile {
   userChosen?: true;
 }
 export interface SaveRecord {
+  /** User/page-initiated profile printing; never carries an agent path. */
+  by?: 'page';
   id: string;
   kind: 'download' | 'pdf';
   name: string;
@@ -343,8 +349,9 @@ export interface SaveRecord {
   at: string;
 }
 export interface SaveEvidence {
+  downloads?: Array<{kind: 'download'; name?: string; state: 'pending' | 'failed' | 'cancelled' | 'unseen' | 'ambiguous' | 'unmatched'}>;
   saved?: SavedFile[];
-  save?: { kind: 'pdf'; state: 'saved' | 'pending' | 'cancelled' | 'failed' };
+  save?: { kind: 'pdf'; silent?: true; state: 'saved' | 'pending' | 'cancelled' | 'failed' };
 }
 
 export interface ExecuteResult extends SaveEvidence {
@@ -855,7 +862,7 @@ export type OutcomeCode =
   | 'fill_not_kept'
   | 'stale' | 'target_unavailable' | 'capture_failed' | 'stopped' | 'cancelled' | 'paused' | 'cross_origin'
   | 'blocked' | 'login' | 'child_tab' | 'tab_changed' | 'origin_changed' | 'session_inactive'
-  | 'disconnected' | 'save_requires_act' | 'save_pending' | 'save_cancelled' | 'save_failed' | 'js_dialog' | 'print_dialog'
+  | 'disconnected' | 'save_requires_act' | 'save_pending' | 'print_pending' | 'page_print' | 'save_cancelled' | 'save_failed' | 'js_dialog' | 'print_dialog'
   /** A fill with a line break aimed at a single-line input, refused (needs_host; fill without it, then submit_field). */
   | 'line_break_input'
   /**

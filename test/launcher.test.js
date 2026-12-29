@@ -445,7 +445,8 @@ test('launch: system Firefox, secret, native host, signed add-on, profile, welco
   assert.deepEqual(manifest.allowed_extensions, [...GECKO_IDS]);
   assert.equal(manifest.path, join(home, '.config', 'fai-browser', 'native-host'));
   // Profile and add-on.
-  assert.equal(await readFile(join(paths.profile, 'user.js'), 'utf8'), userJs());
+  assert.ok((await readFile(join(paths.profile, 'user.js'), 'utf8')).startsWith(userJs()));
+  assert.match(await readFile(join(paths.profile, 'user.js'), 'utf8'), /print.always_print_silent/);
   assert.deepEqual(await readFile(profileAddonPath(paths.profile)), await readFile(xpi));
   assert.equal(result.plan.policies, false, 'no policies.json for a system Firefox');
   // The command.

@@ -15,15 +15,22 @@ export function saveEvidence(value) {
       .map(() => pdfDialogReceipt());
     if (saved.length) out.saved = saved;
   }
-  if (SAVE_STATES.has(value?.save?.state)) out.save = { kind: 'pdf', state: value.save.state };
+  const downloads = (value?.downloads ?? []).filter(item => ['pending', 'failed', 'cancelled', 'unseen', 'ambiguous', 'unmatched'].includes(item?.state)).slice(0, 20)
+    .map(item => ({ kind: 'download', state: item.state, ...(typeof item.name === 'string' ? { name: item.name.slice(0, 120) } : {}) }));
+  if (downloads.length) out.downloads = downloads;
+  const files = (value?.saved ?? []).filter(item => ['download','pdf'].includes(item?.kind) && item.userChosen !== true && item.by !== 'page' && typeof item.name === 'string' && Number.isSafeInteger(item.bytes) && item.bytes >= 0)
+    .slice(0, 20).map(item => ({kind: item.kind, name: item.name.slice(0, 120), bytes: item.bytes, mime: String(item.mime).slice(0, 120),
+      ...(typeof item.path === 'string' ? {path: item.path} : {})}));
+  if (files.length) out.saved = [...(out.saved ?? []), ...files];
+  if (SAVE_STATES.has(value?.save?.state)) out.save = { kind: 'pdf', state: value.save.state, ...(value.save.silent === true ? {silent:true} : {}) };
   return out;
 }
 
 /** The worker's pathless task history, newest first. Native saves have an unknown name and size. */
 export function saveHistory(value) {
   if (!Array.isArray(value)) return [];
-  return value.slice(0, 20).filter(item => item?.kind === 'pdf' && typeof item.id === 'string'
+  return value.slice(0, 20).filter(item => ['pdf', 'download'].includes(item?.kind) && typeof item.id === 'string'
     && /^s-[a-z0-9-]{1,60}$/.test(item.id) && typeof item.at === 'string'
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(item.at))
-    .map(item => ({ id: item.id, kind: 'pdf', name: DIALOG_PDF_NAME, bytes: null, mime: 'application/pdf', at: item.at }));
+    .map(item => ({ id: item.id, kind: item.kind, name: item.bytes === null ? DIALOG_PDF_NAME : String(item.name).slice(0, 120), bytes: item.bytes, mime: String(item.mime).slice(0, 120), at: item.at, ...(item.by === 'page' ? {by:'page'} : {}) }));
 }
