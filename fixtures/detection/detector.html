@@ -340,10 +340,13 @@
         const pressTypes = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup']);
         const last = type => history.findLast((item, index) => item.type === type && (!pressTypes.has(type) || index > consumed));
         const required = ['pointerover', 'pointerenter', 'pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup'];
-        const chain = required.map(last);
+        const down = last('pointerdown');
+        // Approach motion precedes the press; later motion during a held button is legal too.
+        const chain = required.map(type => type === 'pointermove'
+          ? history.findLast((item, index) => item.type === type && index < history.lastIndexOf(down)) : last(type));
         if (chain.some(item => !item)) fail('click_target_sequence', event, `missing ${required.filter((_, i) => !chain[i]).join(', ')} on this target`);
         else {
-          // Firefox may enter before or after its first move. All entry/movement must precede the press.
+          // Firefox may enter before or after its approach move. Entry and approach precede the press.
           if (chain.slice(0, 3).some(item => item.t > chain[3].t) || chain.slice(3).some((item, i, tail) => i && item.t < tail[i - 1].t))
             fail('click_order', event, 'target entry, movement, press and release are out of order');
           if (chain[5].t - chain[3].t < 15) fail('click_hold', event, 'pointer held less than 15 ms');
@@ -379,7 +382,26 @@
     if (!baseline) return [];
     const checks = [];
     const add = (name, target, detail) => checks.push({ name, target, detail });
-    const native = baseline.report.events.map(event => ({ ...event, target: baseline.targetAliases?.[event.target] || event.target }));
+    const normalize = event => ({ ...event, target: baseline.targetAliases?.[event.target] || event.target });
+    const native = baseline.report.events.map(normalize);
+    stream = stream.map(normalize);
+    // These cases can be exercised without a click. Compare their complete entry vocabulary and each physical
+    // named key, so another key cannot supply a missing Escape pair and movement cannot stand in for hover.
+    const hoverTypes = new Set(['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove']);
+    if (stream.some(event => event.target === 'hover')) {
+      const sample = baseline.cases.find(item => item.name === 'hover');
+      const expected = new Set(native.slice(sample.start, sample.end).filter(event => event.target === 'hover' && hoverTypes.has(event.type)).map(event => event.type));
+      const missing = [...expected].filter(type => !stream.some(event => event.target === 'hover' && event.type === type));
+      if (missing.length) add('firefox_event_presence', 'hover', `native hover events missing: ${missing.join(', ')}`);
+    }
+    if (stream.some(event => ['sequence-start', 'sequence-next'].includes(event.target) && /^key/.test(event.type))) {
+      const sample = baseline.cases.find(item => item.name === 'keys');
+      const named = new Set(['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+      const signature = event => `${event.type}:${event.code}`;
+      const expected = new Set(native.slice(sample.start, sample.end).filter(event => named.has(event.code) && ['keydown', 'keyup'].includes(event.type)).map(signature));
+      const missing = [...expected].filter(key => !stream.some(event => ['sequence-start', 'sequence-next'].includes(event.target) && signature(event) === key));
+      if (missing.length) add('firefox_event_presence', 'sequence-next', `native named-key events missing: ${missing.join(', ')}`);
+    }
     const clickSample = baseline.cases.find(sample => sample.name === 'click');
     const reference = native.slice(clickSample.start, clickSample.end).filter(event => event.target === 'show');
     const orderTypes = new Set(['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);

@@ -112,6 +112,7 @@ export function evaluateDetection(detection, { webdriver, persistentProfile }) {
   assert.ok(detection && typeof detection === 'object', JSON.stringify(detection));
   assert.deepEqual(detection.report.flags, {}, detection.report.details.join('\n'));
   assert.equal(detection.report.baseline.status, 'loaded', 'the native Firefox baseline is available');
+  assert.deepEqual(detection.report.footprint.changes.filter(change => change.owner === 'FAI'), [], 'ordinary session has a FAI descriptor footprint');
   assert.deepEqual(unknownDetectionChecks(detection.report.checks), [], 'unregistered sequence regression');
   assert.ok(detection.report.untrusted > 0, 'content-script events remain honestly untrusted');
   assert.equal(detection.report.counts.submit, 1);
@@ -121,7 +122,12 @@ export function evaluateDetection(detection, { webdriver, persistentProfile }) {
   });
   assert.deepEqual(detection.report.counts.change, { name: 1, notes: 1, q: 1, sort: 1, cancel: 1 });
   assert.equal(detection.coverage.hoverClicks, 0, 'standalone hover never presses');
-  assert.ok(detection.report.events.some(event => event.target === 'hover' && event.type === 'pointermove'));
+  for (const type of ['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove']) {
+    assert.ok(detection.report.events.some(event => event.target === 'hover' && event.type === type), `hover missing ${type}`);
+  }
+  for (const code of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    for (const type of ['keydown', 'keyup']) assert.ok(detection.report.events.some(event => event.type === type && event.code === code && ['sequence-start', 'sequence-next'].includes(event.target)), `named key missing ${type}:${code}`);
+  }
   assert.ok(detection.report.events.some(event => event.target === 'frame/frame-button' && event.type === 'click' && event.context === 'frame'));
   assert.ok(detection.report.events.some(event => event.target === 'shadow-button' && event.type === 'click' && event.observedTarget === 'shadow' && event.path.includes('shadow')));
   assert.deepEqual(detection.globals, []);

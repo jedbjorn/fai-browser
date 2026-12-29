@@ -114,3 +114,18 @@ test('Tab focus after keyup is detected beyond a time cutoff, but a later indepe
   assert.ok(!names([down, up, event('pointerdown', 350), focus]).includes('tab_focus_order'));
   assert.ok(!names([{ ...down, cancelled: true }, up, focus]).includes('tab_focus_order'));
 });
+test('native presence rejects dropped hover boundaries even when pointermove remains', () => {
+  const hover = native.report.events.filter(e => !(e.target === 'hover' && ['mouseover', 'mouseenter'].includes(e.type)));
+  assert.ok(Array.from(compare(hover, native)).some(e => e.name === 'firefox_event_presence' && e.target === 'hover'));
+});
+test('native presence rejects a whole missing named-key pair', () => {
+  const keys = native.report.events.filter(e => e.code !== 'Escape');
+  assert.ok(Array.from(compare(keys, native)).some(e => e.name === 'firefox_event_presence' && e.detail.includes('Escape')));
+});
+test('clicks allow slight movement during the hold but still require an approach before pressing', () => {
+  const events = click();
+  events.splice(6, 0, event('pointermove', 165, { x: 11, y: 20, movementX: 1, movementY: 0 }));
+  for (const e of events) if (e.t > 165) e.x = 11;
+  assert.deepEqual(names(events), []);
+  assert.ok(names(events.filter(e => e.type !== 'pointermove' || e.t === 165)).includes('click_target_sequence'));
+});

@@ -863,7 +863,7 @@ test('descriptor footprint includes hidden markers on all three objects without 
   const report = await detector(page);
   footprintChecks = report.checks;
   assert.equal(report.baseline.status, 'loaded');
-  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  assert.deepEqual(unknownDetectionChecks(report.checks, { scenario: 'dev-hook' }), []);
   const marker = report.footprint.changes.find(change => change.name === '__faiDevHook');
   assert.equal(marker.owner, 'FAI');
   assert.equal(report.footprint.changes.find(change => change.name === 'fetch').owner, 'FAI');

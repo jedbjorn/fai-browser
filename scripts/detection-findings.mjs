@@ -21,10 +21,11 @@ export const DETECTION_FINDINGS = {
     observable: 'A site receives Event rather than InputEvent when the fill falls back after cancellation.' },
 };
 
-export function unknownDetectionChecks(checks) {
+export function unknownDetectionChecks(checks, { scenario = 'ordinary' } = {}) {
   return checks.filter(check => {
     const finding = DETECTION_FINDINGS[check.name];
     if (!finding || (finding.targets && !finding.targets.includes(check.target))) return true;
+    if (check.name === 'footprint_fai' && scenario !== 'dev-hook') return true;
     if (check.name === 'footprint_fai' && !/^(?:added|changed|present_at_load) (?:__faiDevHook|fetch|alert|confirm|prompt)$/.test(check.detail)) return true;
     return false;
   });
