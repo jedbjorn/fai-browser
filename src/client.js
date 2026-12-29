@@ -151,9 +151,11 @@ export function resolveClientPort(paths, { port, env = process.env } = {}) {
   return fromFile ?? (explicitZero ? null : DAEMON_DEFAULT_PORT);
 }
 
-const HOST_WAKE_ENV = ['FAI_OPENCODE_WAKE_SOCKET', 'FAI_OPENCODE_WAKE_TOKEN', 'CLAUDE_CODE_MESSAGING_TOKEN',
+const HOST_WAKE_ENV = ['FAI_PI_WAKE_SOCKET', 'FAI_PI_WAKE_TOKEN', 'FAI_PI_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET',
+  'FAI_OPENCODE_WAKE_SOCKET', 'FAI_OPENCODE_WAKE_TOKEN', 'CLAUDE_CODE_MESSAGING_TOKEN',
   'CLAUDE_CODE_MESSAGING_SOCKET_TOKEN'];
-function withoutHostWakeEnv(env) {
+/** The daemon outlives the session that started it, so it never keeps that session's wake credentials. */
+export function daemonEnv(env) {
   if (!env || !HOST_WAKE_ENV.some(key => Object.hasOwn(env, key))) return env;
   const out = { ...env };
   for (const key of HOST_WAKE_ENV) delete out[key];
@@ -173,7 +175,7 @@ async function spawnDaemonOutsideJob(paths, env, command, spawnOutside) {
   try {
     const start = spawnOutside ?? (await import('./breakaway.js')).spawnOutsideJob;
     const { pid } = await start({ file, args, outputFile, cwd: paths.home,
-      env: withoutHostWakeEnv(paths.custom ? { ...env, FAI_HOME: paths.home } : env) });
+      env: daemonEnv(paths.custom ? { ...env, FAI_HOME: paths.home } : env) });
     return { pid, outputFile };
   } catch {
     return false;
@@ -213,7 +215,7 @@ function spawnDaemon(paths, env, command) {
       stdio: ['ignore', logFd, logFd],
       // The default directories need no FAI_HOME: the daemon resolves the same ones (src/paths.js). The wake channels of
       // the host that started it (FAI's OpenCode plugin token, Claude Code's messaging token) stay with that host.
-      env: withoutHostWakeEnv(paths.custom ? { ...env, FAI_HOME: paths.home } : env),
+      env: daemonEnv(paths.custom ? { ...env, FAI_HOME: paths.home } : env),
     });
     child.unref();
     return child;

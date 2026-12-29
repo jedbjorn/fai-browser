@@ -217,6 +217,12 @@ export function opencodeServers(stdout) {
   return Object.keys(mcp).filter(name => name !== SERVER_KEY);
 }
 
+/** Variant argument forms belong to the OpenCode version, not to the model catalogue. 2.x chats are not enabled. */
+export function opencodeModelArgs(model, effort, major = 1) {
+  return major >= 2 ? ['-m', effort ? `${model}#${effort}` : model]
+    : ['-m', model, ...(effort ? ['--variant', effort] : [])];
+}
+
 /**
  * The argument list and extra environment for one turn. `text`: the turn's text (always a FAI template, so it never
  * starts with "-"). `model`: only when the user picked one (D9). `conversationId`: the provider's id to continue (D4).
@@ -226,10 +232,10 @@ export function opencodeServers(stdout) {
  * `opencodeServers`: the user's OpenCode MCP server names, switched off. Returns { args, env }: env holds only the
  * variables to add.
  */
-export function turnCommand(provider, { text, model = null, conversationId = null, files = [], filesDir, root, server,
+export function turnCommand(provider, { text, model = null, effort = null, conversationId = null, files = [], filesDir, root, server,
   tools, opencodeServers: disable = [], env = {}, platform = process.platform }) {
   // Both come from the chat's header; Codex resume takes the id as a bare positional, where a leading - is an option.
-  for (const value of [model, conversationId]) {
+  for (const value of [model, effort, conversationId]) {
     if (value !== null && !argumentSafe(value)) throw new Error('A model or conversation id is not a plain name.');
   }
   // FAI's own absolute paths in the chat's files folder, but checked like any other value on a command line.
@@ -240,6 +246,7 @@ export function turnCommand(provider, { text, model = null, conversationId = nul
     const config = JSON.stringify({ mcpServers: { [SERVER_KEY]: { command: server.command, args: server.args } } });
     return {
       args: ['-p', text, '--output-format', 'stream-json', '--verbose', ...(model ? ['--model', model] : []),
+        ...(effort ? ['--effort', effort] : []),
         '--strict-mcp-config', '--mcp-config', config,
         '--tools', 'Read', '--allowedTools', ...tools.map(tool => `mcp__${SERVER_KEY}__${tool}`),
         '--permission-mode', 'dontAsk', ...(conversationId ? ['--resume', conversationId] : [])],
@@ -259,7 +266,8 @@ export function turnCommand(provider, { text, model = null, conversationId = nul
     return {
       args: ['exec', ...(conversationId ? ['resume'] : []), ...files.flatMap(file => ['-i', file]), '--json',
         '--ignore-user-config', '--skip-git-repo-check',
-        ...(model ? ['-m', model] : []), ...CODEX_DISABLED.flatMap(feature => ['--disable', feature]),
+        ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${toml(effort)}`] : []),
+        ...CODEX_DISABLED.flatMap(feature => ['--disable', feature]),
         '-c', 'web_search="disabled"',
         // Codex reads AGENTS.md from its project root down to the working folder, and with no Git repository the root
         // is the working folder itself. AGENTS.md as the root marker makes FAI-Local-Chats the root, so its AGENTS.md
@@ -278,7 +286,7 @@ export function turnCommand(provider, { text, model = null, conversationId = nul
   }
   if (provider === 'opencode') {
     return {
-      args: ['run', '--pure', '--format', 'json', '--agent', OPENCODE_AGENT, '-m', model,
+      args: ['run', '--pure', '--format', 'json', '--agent', OPENCODE_AGENT, ...opencodeModelArgs(model, effort),
         ...(conversationId ? ['--session', conversationId] : []), ...files.flatMap(file => ['-f', file]), '--', text],
       env: opencodeEnv({ server, disable, instructions: pathJoin(root, 'AGENTS.md') }),
     };
@@ -294,8 +302,16 @@ export const MODEL_LIST_LIMIT = 1000;
 export function modelsCommand(provider, { server }) {
   if (provider === 'codex') return { args: ['debug', 'models'], env: {} };
   if (provider === 'claude') return { args: ['--help'], env: {} };
-  if (provider === 'opencode') return { args: ['models', '--pure'], env: opencodeEnv({ server }) };
+  if (provider === 'opencode') return { args: ['models', '--pure', '--verbose'], env: opencodeEnv({ server }) };
   throw new Error(`Unknown provider ${provider}`);
+}
+
+/** Claude's prompt-free control initialization reports model capabilities; help alone does not. */
+export function claudeModelsCommand() {
+  return { args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-mode', 'dontAsk',
+    '--setting-sources', '', '--no-session-persistence'],
+  input: `${JSON.stringify({ type: 'control_request', request_id: 'fai-models', request: { subtype: 'initialize' } })}\n` };
 }
 
 // Claude's help: the quoted aliases in the --model option's description, up to the next option.
@@ -325,11 +341,93 @@ const opencodeModels = stdout => stdout.split(/\r?\n/).map(line => line.trim()).
  * MODEL_LIST_LIMIT. Throws when there are none (the picker then takes a typed name).
  */
 export function parseModels(provider, stdout) {
+  return parseModelCatalogue(provider, stdout).models;
+}
+
+// Metadata is optional: older programs can still list usable model names without offering effort choices.
+function levelsFrom(entries) {
+  const seen = new Set();
+  return (Array.isArray(entries) ? entries : []).filter(entry => {
+    const value = entry?.value;
+    if (!argumentSafe(value) || value !== value.trim() || value.length > 200 || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  }).map(entry => ({ value: entry.value, description: typeof entry.description === 'string' ? entry.description : '' }));
+}
+
+function claudeModelInfo(stdout) {
+  for (const line of stdout.split(/\r?\n/)) {
+    try {
+      const event = JSON.parse(line);
+      if (event?.type === 'control_response' && event.response?.subtype === 'success'
+        && Array.isArray(event.response.response?.models)) return event.response.response.models;
+    } catch {
+      // Help text or another event, not the initialization response.
+    }
+  }
+  return null;
+}
+
+// `models --verbose`: a name line, then a pretty-printed JSON record whose closing brace starts a line.
+function opencodeModelInfo(stdout) {
+  const lines = stdout.split(/\r?\n/);
+  const info = new Map();
+  for (let index = 0; index < lines.length; index++) {
+    const name = lines[index].trim();
+    if (!/^[^\s/"{}]+\/[^\s"{}]+$/.test(name)) continue;
+    info.set(name, null);
+    if (lines[index + 1] !== '{') continue;
+    const start = index + 1;
+    let end = start;
+    while (end < lines.length && lines[end] !== '}') end++;
+    try {
+      info.set(name, JSON.parse(lines.slice(start, end + 1).join('\n')));
+    } catch {
+      // A damaged record supplies no variants. Keep the model name.
+    }
+  }
+  return info;
+}
+
+/** The current list's model names and their reported effort values and descriptions, without inferred aliases. */
+export function parseModelCatalogue(provider, output) {
+  const stdout = String(output ?? '');
+  const claude = provider === 'claude' ? claudeModelInfo(stdout) : null;
+  const opencode = provider === 'opencode' ? opencodeModelInfo(stdout) : null;
   const read = { codex: codexModels, claude: claudeAliases, opencode: opencodeModels }[provider];
   if (!read) throw new Error(`Unknown provider ${provider}`);
-  const names = [...new Set(read(String(stdout ?? '')))].filter(name => argumentSafe(name) && name.length <= 200);
+  const listed = claude ? claude.map(model => model?.value) : opencode ? [...opencode.keys()] : read(stdout);
+  const names = [...new Set(listed)].filter(name => argumentSafe(name) && name.length <= 200);
   if (!names.length) throw new Error('No models listed');
-  return names.slice(0, MODEL_LIST_LIMIT);
+  const models = names.slice(0, MODEL_LIST_LIMIT);
+  const efforts = Object.create(null);
+  const codex = provider === 'codex' ? new Map(JSON.parse(stdout).models
+    .filter(model => model?.visibility === 'list').map(model => [model.slug, model])) : null;
+  for (const name of models) {
+    let entries = [];
+    let defaultLevel = null;
+    if (provider === 'codex') {
+      const model = codex.get(name);
+      if (Array.isArray(model?.supported_reasoning_levels)) {
+        entries = model.supported_reasoning_levels.map(level => ({ value: level?.effort, description: level?.description }));
+      }
+      defaultLevel = model?.default_reasoning_level;
+    } else if (claude) {
+      const model = claude.find(item => item?.value === name);
+      if (model?.supportsEffort === true && Array.isArray(model.supportedEffortLevels)) {
+        entries = model.supportedEffortLevels.map(value => ({ value }));
+      }
+    } else if (opencode) {
+      const variants = opencode.get(name)?.variants;
+      if (variants && typeof variants === 'object' && !Array.isArray(variants)) {
+        entries = Object.entries(variants).filter(([, value]) => value && typeof value === 'object' && value.disabled !== true)
+          .map(([value]) => ({ value }));
+      }
+    }
+    const levels = levelsFrom(entries);
+    if (levels.length) efforts[name] = { default: levels.some(level => level.value === defaultLevel) ? defaultLevel : null, levels };
+  }
+  return { models, efforts: { ...efforts } };
 }
 
 // --- output (D5) -------------------------------------------------------------------------------------------------

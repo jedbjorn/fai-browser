@@ -15,6 +15,7 @@ test('setup offers permanent Firefox choices on every platform, including after 
     for (const launched of [false, true]) {
       const text = setupNextSteps({ cli: 'node /checkout/src/cli.js', windows, launched, agents: [] }).join('\n');
       assert.doesNotMatch(text, /chrome:|brave:|edge:|unpacked|Temporary Add-on|build:firefox/i);
+      assert.match(text, /or codex, opencode, pi/);
       if (!launched) {
         assert.match(text, /node \/checkout\/src\/cli.js launch --download/);
         assert.match(text, /signed .xpi.*https:\/\/github.com\/jedbjorn\/fai-browser\/releases/);

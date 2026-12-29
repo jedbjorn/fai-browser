@@ -5,7 +5,7 @@ description: Drive user-approved browser tabs for live tasks, never research/scr
 
 # FAI Browser
 
-Tools: `mcp__fai-browser__fai_browser_open` (or `mcp__fai_browser__…`).
+Tools: `mcp__fai-browser__fai_browser_open` (pi: `mcp__fai_browser__fai_browser_open`, etc.).
 Flights/hotels: read `tasks/<name>/SKILL.md` beside this file first (`tasks/flights/SKILL.md`, `tasks/hotels/SKILL.md`).
 
 ## A. Open the task

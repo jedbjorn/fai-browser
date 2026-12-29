@@ -16,7 +16,7 @@ export function setupNextSteps({ cli, windows = false, launched = false, agents 
       : `Choose Firefox with the FAI profile: ${cli} launch --download; or install the signed .xpi from https://github.com/jedbjorn/fai-browser/releases in your own Firefox.`,
     'Pin FAI Browser: puzzle-piece menu, then the pin. You approve every agent request by clicking it.',
     agents.length ? `Restart ${agents.join(', ')} so it loads FAI Browser.`
-      : `Connect your coding agent: ${cli} install --host claude --scope user (or codex, opencode), then restart it.`,
+      : `Connect your coding agent: ${cli} install --host claude --scope user (or codex, opencode, pi), then restart it.`,
   ];
 }
 

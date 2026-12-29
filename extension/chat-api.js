@@ -56,7 +56,7 @@ export const chatApi = Object.freeze({
   send: message => call('chat_send', message),
   stop: chatId => call('chat_stop', { chatId }),
   remove: chatId => call('chat_delete', { chatId }),
-  setModel: (chatId, model) => call('chat_model', { chatId, model }),
+  setModel: (chatId, model, effort = undefined) => call('chat_model', { chatId, model, ...(effort === undefined ? {} : { effort }) }),
   agentRead: (sessionId, after = null) => call('agent_chat', { sessionId, after }),
   agentSend: (sessionId, text) => call('agent_send', { sessionId, text }),
 });

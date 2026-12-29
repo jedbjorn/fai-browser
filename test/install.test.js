@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpat
 import { copyFile, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { WINDOWS } from './helpers/platform.js';
 import { pathToFileURL } from 'node:url';
 import { MCP_ENTRY, OPENCODE_PLUGIN_SOURCE, SKILL_SOURCE, TASKS_SOURCE, applyPlan, claudeAddCommandWindows, planInstall,
   refreshUserSkills, runInstall, stampedSkill, taskGuides, commandRunner, claudeAddArgs } from '../src/install.js';
@@ -44,7 +45,7 @@ test('archive install copies task guides when the skill tasks symlink was extrac
   const source = resolve(import.meta.dirname, '..');
   const archive = join(root, 'archive');
   await mkdir(join(archive, 'src'), { recursive: true });
-  for (const file of ['package.json', 'src/install.js', 'src/paths.js', 'src/opencode-plugin.js']) {
+  for (const file of ['package.json', 'src/install.js', 'src/paths.js', 'src/opencode-plugin.js', 'src/pi-wake.js', 'src/wake-templates.js']) {
     await copyFile(join(source, file), join(archive, file));
   }
   await cp(SKILL_SOURCE, join(archive, 'skills', 'fai-browser'), {
@@ -361,11 +362,11 @@ test('opencode installs FAI\'s wake plugin beside its config (project and user),
   assert.equal(user.code, 0, user.stderr);
   assert.equal(read(userPlugin), source);
   await writeFile(userPlugin, '// fai-browser-opencode-plugin v0\n');
-  const refreshed = await refreshUserSkills({ home });
+  const refreshed = await refreshUserSkills({ home, env: {} });
   assert.deepEqual(refreshed.find(item => item.path === userPlugin), { host: 'opencode', path: userPlugin, writes: 1 });
   assert.equal(read(userPlugin), source);
   await writeFile(userPlugin, '// mine\n');
-  await refreshUserSkills({ home });
+  await refreshUserSkills({ home, env: {} });
   assert.equal(read(userPlugin), '// mine\n', 'a foreign plugin file is never refreshed');
 });
 
@@ -431,7 +432,7 @@ test('uninstall --host undoes the user-scope registrations and leaves foreign en
 test('install defaults to user scope only from the package root and reports visibility', async t => {
   const { home, project } = await sandbox(t);
   const root = resolve(import.meta.dirname, '..');
-  for (const host of ['claude', 'codex', 'opencode']) {
+  for (const host of ['claude', 'codex', 'opencode', 'pi']) {
     for (const [cwd, scope, expected] of [[root, undefined, 'user'], [root, 'project', 'project'],
       [project, undefined, 'project']]) {
       let output = '';
@@ -531,4 +532,179 @@ test('Windows native Claude executable preserves alwaysLoad without shell quotin
   assert.equal(calls[0].args[1], 'remove');
   assert.deepEqual(calls[1].args.slice(0, 5), ['mcp', 'add-json', '--scope', 'user', 'fai-browser']);
   assert.equal(JSON.parse(calls[1].args[5]).alwaysLoad, true);
+});
+
+const PI_EXTENSION_PATH = resolve(import.meta.dirname, '..', 'integrations', 'pi', 'fai-browser.js');
+
+test('pi project install writes the stamped loader and the shared skill; a rerun changes nothing', { skip: WINDOWS }, async t => {
+  const { project, install } = await sandbox(t);
+  const first = install(['--host', 'pi']);
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stderr, /restart pi \(or run \/reload\)/);
+  assert.match(first.stderr, /trust the project/);
+  const loader = read(join(project, '.pi', 'extensions', 'fai-browser.js'));
+  const lines = loader.trimEnd().split('\n');
+  assert.match(lines[0], /^\/\/ fai-browser \d+\.\d+\.\d+ \(managed by `fai-browser install --host pi`\): re-run install to update$/);
+  assert.equal(lines[1], "import { VERSION } from '@earendil-works/pi-coding-agent';");
+  assert.equal(lines[2], `import activate from ${JSON.stringify(pathToFileURL(PI_EXTENSION_PATH).href)};`);
+  const options = JSON.parse(/^export default pi => activate\(pi, (\{.*\}), \{ version: VERSION \}\);$/.exec(lines[3])[1]);
+  assert.deepEqual(options, { command: NODE, args: [MCP_ENTRY] });
+  assert.ok(existsSync(join(project, '.agents', 'skills', 'fai-browser', 'SKILL.md')));
+  const second = install(['--host', 'pi']);
+  assert.ok(second.json.writes.every(write => write.action === 'unchanged'), JSON.stringify(second.json.writes));
+  assert.deepEqual(backups(join(project, '.pi', 'extensions')), []);
+});
+
+test('pi user install honours PI_CODING_AGENT_DIR and FAI_HOME; --command-name; --always-load is refused', { skip: WINDOWS }, async t => {
+  const { root, home, install } = await sandbox(t);
+  const user = install(['--host', 'pi', '--scope', 'user']);
+  assert.equal(user.code, 0, user.stderr);
+  assert.ok(existsSync(join(home, '.pi', 'agent', 'extensions', 'fai-browser.js')));
+  assert.ok(existsSync(join(home, '.agents', 'skills', 'fai-browser', 'SKILL.md')));
+
+  const agentDir = join(root, 'pi-agent');
+  const custom = install(['--host', 'pi', '--scope', 'user', '--command-name'], { PI_CODING_AGENT_DIR: agentDir,
+    FAI_HOME: '/data/fai' });
+  assert.equal(custom.code, 0, custom.stderr);
+  const loader = read(join(agentDir, 'extensions', 'fai-browser.js'));
+  assert.match(loader, /activate\(pi, \{"command":"fai-browser-mcp","args":\[\],"env":\{"FAI_HOME":"\/data\/fai"\}\}, \{ version: VERSION \}\);/);
+
+  // A project install next to the user loader (or the other way round) says pi would load both.
+  const both = install(['--host', 'pi']);
+  assert.equal(both.code, 0);
+  assert.match(both.stderr, /is a fai-browser loader too: pi would load both/);
+
+  const always = install(['--host', 'pi', '--always-load']);
+  assert.equal(always.code, 1);
+  assert.match(always.json.error.message, /--always-load applies to --host claude only/);
+});
+
+test('pi: a foreign loader needs --force and a backup; a stamped loader is regenerated without one', { skip: WINDOWS }, async t => {
+  const { project, install } = await sandbox(t);
+  const dir = join(project, '.pi', 'extensions');
+  const path = join(dir, 'fai-browser.js');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path, 'export default () => {};\n');
+  const refused = install(['--host', 'pi']);
+  assert.equal(refused.code, 2);
+  assert.equal(read(path), 'export default () => {};\n');
+  const forced = install(['--host', 'pi', '--force']);
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.match(read(path), /managed by `fai-browser install --host pi`/);
+  assert.equal(backups(dir).length, 1);
+
+  await writeFile(path, read(path).replace(JSON.stringify(NODE), JSON.stringify('/old/node')));
+  const updated = install(['--host', 'pi']);
+  assert.equal(updated.code, 0);
+  assert.equal(updated.json.writes[0].action, 'update');
+  assert.ok(read(path).includes(JSON.stringify(NODE)));
+  assert.equal(backups(dir).length, 1, 'regenerating a loader of ours makes no backup');
+});
+
+test('pi: a path pi would interpolate is refused with the snippet', { skip: WINDOWS }, async () => {
+  const { planInstall, InstallError } = await import('../src/install.js');
+  const refusedWith = pattern => error => error instanceof InstallError && error.exitCode === 2
+    && pattern.test(error.message) && error.snippet.includes('activate');
+  assert.throws(() => planInstall({ host: 'pi', cwd: '/tmp/x', home: '/tmp/h', env: {}, execPath: '/opt/$weird/node' }),
+    refusedWith(/interpolate/));
+  assert.throws(() => planInstall({ host: 'pi', cwd: '/tmp/x', home: '/tmp/h', env: { FAI_HOME: '/data/${X}' },
+    execPath: '/usr/bin/node' }), refusedWith(/interpolate/), 'FAI_HOME is checked too');
+});
+
+test('detectHosts: pi needs its agent directory as well as a pi on PATH (Debian ships an unrelated pi)', { skip: WINDOWS }, async t => {
+  const { detectHosts } = await import('../src/install.js');
+  const root = await mkdtemp(join(tmpdir(), 'fai-detect-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const home = join(root, 'home');
+  await mkdir(home);
+  const env = { PATH: bin };
+  assert.deepEqual(detectHosts({ env, home }).map(item => item.host), [], 'a bare pi on PATH is not the coding agent');
+  await mkdir(join(home, '.pi', 'agent'), { recursive: true });
+  assert.deepEqual(detectHosts({ env, home }).map(item => item.host), ['pi']);
+  assert.deepEqual(detectHosts({ env: { PATH: bin, PI_CODING_AGENT_DIR: join(root, 'nope') }, home }), []);
+});
+
+test('refreshUserSkills rewrites a stamped user pi loader with the new node path and keeps its options', { skip: WINDOWS }, async t => {
+  const { refreshUserSkills, piLoader } = await import('../src/install.js');
+  const root = await mkdtemp(join(tmpdir(), 'fai-refresh-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const path = join(home, '.pi', 'agent', 'extensions', 'fai-browser.js');
+  await mkdir(join(path, '..'), { recursive: true });
+  await writeFile(path, piLoader({ command: '/old/node', args: [MCP_ENTRY], env: { FAI_HOME: '/data/fai' } }));
+  const refreshed = await refreshUserSkills({ home, env: {}, execPath: '/new/node' });
+  assert.deepEqual(refreshed.filter(item => item.host === 'pi'), [{ host: 'pi', path, writes: 1 }]);
+  assert.match(read(path), /\{"command":"\/new\/node","args":\[[^\]]+\],"env":\{"FAI_HOME":"\/data\/fai"\}\}/);
+
+  // A November loader has no version argument; updates retain its command-name and home choices too.
+  const legacy = piLoader({ command: 'fai-browser-mcp', args: [], env: { FAI_HOME: '/data/fai' } })
+    .replace("import { VERSION } from '@earendil-works/pi-coding-agent';\n", '')
+    .replace(', { version: VERSION }', '');
+  await writeFile(path, legacy);
+  assert.equal((await refreshUserSkills({ home, env: {}, execPath: '/new/node' })).filter(item => item.host === 'pi').length, 1);
+  assert.match(read(path), /"command":"fai-browser-mcp","args":\[\],"env":\{"FAI_HOME":"\/data\/fai"\}/);
+  assert.match(read(path), /version: VERSION/);
+
+  // A foreign file at the same path is never touched.
+  await writeFile(path, 'export default () => {};\n');
+  const again = await refreshUserSkills({ home, env: {}, execPath: '/new/node' });
+  assert.deepEqual(again.filter(item => item.host === 'pi'), []);
+  assert.equal(read(path), 'export default () => {};\n');
+});
+
+test('pi uninstall removes only a stamped user loader and leaves OpenCode registered', async t => {
+  const { root, home, project } = await sandbox(t);
+  const { unregisterHost } = await import('../src/install.js');
+  const agentDir = join(root, 'agent');
+  const options = { host: 'pi', scope: 'user', home, cwd: project, env: { PI_CODING_AGENT_DIR: agentDir } };
+  await applyPlan(planInstall(options));
+  await applyPlan(planInstall({ ...options, host: 'opencode' }));
+  const config = join(home, '.config', 'opencode', 'opencode.json');
+  const before = read(config);
+  const loader = join(agentDir, 'extensions', 'fai-browser.js');
+  const removed = await unregisterHost('pi', options);
+  assert.ok(removed.removed.includes(loader));
+  assert.equal(existsSync(loader), false);
+  assert.equal(read(config), before);
+  await writeFile(loader, 'export default () => {};\n');
+  assert.ok((await unregisterHost('pi', options)).kept.includes(loader));
+  assert.equal(read(loader), 'export default () => {};\n');
+});
+
+test('pi agent directory follows pi 1.4 defaults, tilde expansion and file URLs', async t => {
+  const { root, home } = await sandbox(t);
+  const { piAgentDir } = await import('../src/install.js');
+  assert.equal(piAgentDir({}, home), join(home, '.pi', 'agent'));
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~' }, home), home);
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~/pi-agent' }, home), join(home, 'pi-agent'));
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: pathToFileURL(root).href }, home), root);
+});
+
+test('review 2: an explicit home never refreshes an inherited custom pi directory', async t => {
+  const { root, home } = await sandbox(t);
+  const { piLoader } = await import('../src/install.js');
+  const dir = join(root, 'other-agent', 'extensions');
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, 'fai-browser.js');
+  const original = piLoader({ command: '/old/node', args: [] });
+  await writeFile(path, original);
+  const before = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'other-agent');
+  try { await refreshUserSkills({ home }); }
+  finally {
+    if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = before;
+  }
+  assert.equal(read(path), original);
+});
+test('review 6: a foreign extension in the other scope is not called a managed loader', async t => {
+  const { home, project } = await sandbox(t);
+  const dir = join(home, '.pi', 'agent', 'extensions');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'fai-browser.js'), 'export default () => {};');
+  const plan = planInstall({ host: 'pi', cwd: project, home, env: {} });
+  assert.ok(!plan.notes.some(note => note.includes('loader too')));
 });
