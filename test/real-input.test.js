@@ -411,7 +411,7 @@ test('plain clearing and secret fallbacks use editing subtypes and honour before
   ]);
   await page.evaluate(() => { window.refuse = true; });
   assert.deepEqual(await fillSecret('Other PIN'), { kept: false, empty: true });
-  assert.deepEqual(await page.evaluate(() => window.events), [['beforeinput', 'InputEvent', 'insertText', 'abc', false]]);
+  assert.deepEqual(await page.evaluate(() => window.events), ['abc', 'a', 'b', 'c'].map(data => ['beforeinput', 'InputEvent', 'insertText', data, false]));
 });
 
 test('editable named keys perform Firefox Linux caret defaults before keyup, with Shift and cancellation', async t => {
@@ -789,6 +789,81 @@ async function openRhythm(t, path) {
 }
 
 for (const path of PATHS) {
+  test(`per-key filters (${path}): bulk retries, late completion, decimals and real refusals`, async t => {
+    const opened = await open(t, `<!doctype html><input id="n" type="number" aria-label="Price"><input id="i" aria-label="Text"><textarea id="t" aria-label="Notes"></textarea>
+      <script>
+        window.refuse = '';
+        window.slow = false;
+        window.singleInputs = [];
+        window.trustedInputs = [];
+        window.bulk = [];
+        document.addEventListener('keydown', () => { if (window.slow) { const start = performance.now(); while (performance.now() - start < 500); } });
+        document.addEventListener('beforeinput', e => {
+          if (e.data?.length > 1) window.bulk.push(e.data);
+          if (e.data && (!window.allowBulk && !/^[A-Za-z0-9 .]$/.test(e.data) || e.data === window.refuse)) e.preventDefault();
+        });
+        document.addEventListener('input', e => { window.singleInputs.push(e.data); window.trustedInputs.push(e.isTrusted); });
+      </script>`);
+    const { run, page } = opened;
+    if (path === 'trusted') await wireTrusted(run, opened.cdp);
+    await run('__faiInput.configure({ maxTyped: 1, slipRate: 0 })');
+    const long = 'abc 123 '.repeat(12);
+    for (const [label, selector] of [['Text', '#i'], ['Notes', '#t']]) {
+      const receipt = await actOnField(run, label, { type: 'fill_supplied_text', text: long });
+      assert.equal(receipt.fill.kept, true);
+      assert.equal(await page.inputValue(selector), long);
+    }
+    if (path === 'synthetic') {
+      await run('__faiInput.configure({ enabled: false, maxTyped: 80, typeBudgetMs: 60000 })');
+      const capped = await typeInto(run, '#i', long);
+      assert.equal(capped.typed, 80);
+      assert.equal(capped.value, long);
+      await run('__faiInput.configure({ enabled: true })');
+    }
+    await run('__faiInput.configure({ maxTyped: 80, typeBudgetMs: 1 })');
+    assert.equal((await actOnField(run, 'Text', { type: 'fill_supplied_text', text: long })).fill.kept, true);
+    await run('__faiInput.configure({ typeBudgetMs: 6000 })');
+    assert.equal((await actOnField(run, 'Price', { type: 'fill_supplied_text', text: '12.50' })).fill.kept, true);
+    assert.equal(Number(await page.inputValue('#n')), 12.5);
+    await page.evaluate(() => { window.slow = true; document.getElementById('i').value = ''; });
+    const late = await typeInto(run, '#i', 'abc123');
+    assert.equal(late.value, 'abc123');
+    assert.equal(late.corrected, false);
+    assert.ok(await page.evaluate(() => window.bulk.some(data => 'abc123'.endsWith(data))));
+    await page.evaluate(() => { window.slow = false; window.refuse = 'X'; document.getElementById('i').value = ''; });
+    await run('__faiInput.configure({ maxTyped: 1 })');
+    const refused = await actOnField(run, 'Text', { type: 'fill_supplied_text', text: 'abXcd' });
+    assert.equal(refused.fill.kept, false);
+    assert.equal(await page.inputValue('#i'), 'abcd');
+    assert.ok(!(await page.evaluate(() => window.singleInputs)).includes('X'));
+    await page.evaluate(() => { window.allowBulk = true; document.getElementById('i').value = ''; });
+    await run('__faiInput.configure({ maxTyped: 80 })');
+    assert.equal((await actOnField(run, 'Text', { type: 'fill_supplied_text', text: 'abXcd' })).fill.kept, false);
+    assert.equal(await page.inputValue('#i'), 'abcd');
+    if (path === 'trusted') assert.ok(await page.evaluate(() => window.trustedInputs.every(Boolean)));
+  });
+}
+
+test('page fallback retries per-key filters without a selection API, and a page-owned first edit releases replace-all', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="n" type="number" aria-label="Price"><input id="i" value="old">
+    <script>
+      window.values = [];
+      document.getElementById('n').addEventListener('beforeinput', e => { if (e.data && !/^[0-9.]$/.test(e.data)) e.preventDefault(); });
+      let first = true;
+      document.getElementById('i').addEventListener('beforeinput', e => {
+        if (first) { first = false; e.preventDefault(); e.target.value = e.data; e.target.setSelectionRange(e.data.length, e.data.length); }
+      });
+      document.getElementById('i').addEventListener('input', e => values.push(e.target.value));
+    </script>`);
+  await run('__faiInput.configure({ enabled: false, slipRate: 0 })');
+  assert.equal((await actOnField(run, 'Price', { type: 'fill_supplied_text', text: '12.50' })).fill.kept, true);
+  const edited = await typeInto(run, '#i', 'abc');
+  assert.equal(edited.value, 'abc');
+  assert.equal(edited.corrected, false);
+  assert.deepEqual(await page.evaluate(() => window.values), ['ab', 'abc']);
+});
+
+for (const path of PATHS) {
   test(`a mask that refuses an incidental typo (${path}) still accepts a cancellable whole-value correction`, async t => {
     const opened = await open(t, `<!doctype html><input id="i"><script>
       window.refusals = 0;
@@ -798,7 +873,7 @@ for (const path of PATHS) {
         if (e.inputType === 'deleteContentBackward') return;
         const value = el.value.slice(0, el.selectionStart) + e.data + el.value.slice(el.selectionEnd);
         if (!'reservations'.startsWith(value)) { e.preventDefault(); window.refusals++; }
-        else if (e.data === 'reservations') window.replacements++;
+        else if (e.data === 'reservations' || el.value && el.selectionStart === 0 && el.selectionEnd === el.value.length) window.replacements++;
       });
     </script>`);
     if (path === 'trusted') await wireTrusted(opened.run, opened.cdp);

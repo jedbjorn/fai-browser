@@ -71,8 +71,8 @@ A clean snapshot cannot prove that every possible extension footprint is absent 
 Synthetic `isTrusted: false` and missing manufactured user activation are in `inherent`, outside regression verdicts.
 `navigator.webdriver` belongs to the Marionette/Playwright harness and is asserted separately; FAI does not set it.
 The hidden-input runtime test shims visibility in both worlds. Tab and Shift+Tab move focus before keyup; releases reach the newly focused control.
-Cancelled beforeinput suppresses that edit and input. Completion is a fresh cancellable edit; a refusal blocks the
-plain setter fallback. The refusal field stays empty
+Cancelled beforeinput suppresses that edit and input. Completion is a fresh cancellable edit. An unchanged refused bulk insertion is retried character by character
+without waits; individual refusals still block the plain setter fallback. The refusal field stays empty
 and reports the existing `fill_not_kept` outcome; a page-owned edit that holds the requested text still succeeds.
 Typing, deletion, line breaks and one-piece fallback use InputEvent with native editing subtypes, data and
 `isComposing: false`. Target ranges are empty for input and textarea edits, as in Firefox.

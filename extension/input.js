@@ -1164,15 +1164,22 @@
   // Inserts `data` where a keystroke would (editRange), with the native setter, so a framework's controlled input sees
   // the change on the input event that follows. Returns false when maxlength leaves no room.
   function insert(el, data, state) {
-    const value = el.value;
-    const { start, end } = editRange(el, state);
+    const selectable = hasSelectionApi(el);
+    // Number setters discard intermediate text such as "12.". Keep accepted text until the next character makes
+    // it representable, unless a page handler has changed the value in the meantime.
+    const value = !selectable && state.writtenValue === el.value ? state.editText : el.value;
+    const { start, end } = selectable ? editRange(el, state)
+      : { start: state.replaceAll ? 0 : value.length, end: value.length };
     let text = data;
     if (el.maxLength >= 0) {
       text = fitUnits(text, el.maxLength - (value.length - (end - start)));
       if (!text) return false;
     }
     state.replaceAll = false;
-    setValue(el, value.slice(0, start) + text + value.slice(end), start + text.length);
+    const edited = value.slice(0, start) + text + value.slice(end);
+    setValue(el, edited, start + text.length);
+    state.editText = edited;
+    state.writtenValue = el.value;
     return true;
   }
 
@@ -1181,13 +1188,57 @@
     const view = viewOf(el);
     const lineBreak = data === '\n';
     const init = { bubbles: true, composed: true, view, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : data, isComposing: false };
-    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) {
+    const before = el.value;
+    const event = new view.InputEvent('beforeinput', { ...init, cancelable: true });
+    if (!el.dispatchEvent(event)) {
+      if (el.value !== before) state.replaceAll = false;
+      if (Array.from(data).length > 1 && el.isConnected && el.value === before) {
+        state.retried.add(event);
+        return inputCharacters(el, data, state);
+      }
       state.cancelled = true;
       return false;
     }
+    if (el.value !== before) state.replaceAll = false;
     if (!el.isConnected || !insert(el, data, state)) return false;
     fire(el, 'input', 'InputEvent', { ...init, cancelable: false });
     return true;
+  }
+
+  // A bulk refusal is often a per-key filter. Retry without pacing, but let each character's own beforeinput
+  // decide whether it may be written. Never retry an edit the page already applied itself.
+  function inputCharacters(el, data, state) {
+    let changed = false;
+    for (const ch of data) {
+      if (!el.isConnected) break;
+      changed = inputText(el, ch, state) || changed;
+    }
+    return changed;
+  }
+
+  async function retryTrustedText(el, state, firstEdit = 0) {
+    const event = state.events.slice(firstEdit).findLast(event => event.defaultPrevented && event.data
+      && Array.from(event.data).length > 1 && !state.retried.has(event));
+    if (!event || !el.isConnected || el.value !== state.beforeValues.get(event)) return false;
+    state.retried.add(event);
+    return trustedCharacters(el, event.data, state);
+  }
+
+  async function trustedCharacters(el, data, state) {
+    const before = el.value;
+    const chars = Array.from(data);
+    // Check focus between native insertions: a page may move it on input. No pacing steps are added.
+    for (let at = 0; at < chars.length; at++) {
+      if (!el.isConnected) break;
+      if (!focusOn(el)) return inputCharacters(el, chars.slice(at).join(''), state) || el.value !== before;
+      const prior = el.value;
+      const firstEdit = state.events.length;
+      const reply = await sendTrusted([{ m: 'text', text: chars[at] }]);
+      if (!reply.dispatched) return inputCharacters(el, chars.slice(at).join(''), state) || el.value !== before;
+      if (el.value !== prior || state.events.slice(firstEdit).some(event => !event.defaultPrevented)) state.replaceAll = false;
+      if (!reply.ok) break;
+    }
+    return el.value !== before;
   }
 
   // What Backspace does to a field: beforeinput, the selection or the character before the caret removed, input.
@@ -1516,7 +1567,7 @@
   // Native event dispatch can run a microtask checkpoint between listeners. Keep the event until the edit call
   // returns instead of reading defaultPrevented in a capture-listener microtask, before the page refused it.
   function editCancelled(state) {
-    return state.cancelled || state.events.some(event => event.defaultPrevented);
+    return state.cancelled || state.events.some(event => event.defaultPrevented && !state.retried.has(event));
   }
 
   // After the keys: a fill that stopped early gets the rest of its text (inserted at the end when what the field
@@ -1529,7 +1580,9 @@
     if (!el.isConnected) return false;
     if (stopped && !editCancelled(state) && el.value !== expected && expected.startsWith(el.value)) {
       const rest = expected.slice(el.value.length);
+      const firstEdit = state.events.length;
       const done = trusted && focusOn(el) && (await sendTrusted([{ wait: Math.round(jitter(40, 20, 15)) }, { m: 'text', text: rest }])).dispatched;
+      if (done) await retryTrustedText(el, state, firstEdit);
       if (!done) {
         await pause(jitter(40, 20, 15));
         state.replaceAll = false;
@@ -1547,14 +1600,24 @@
     if (trusted && focusOn(el) && (await trustedSelect(el))) {
       if (!el.isConnected || !wholeSelected(el)) return false;
       if (!focusOn(el)) return false;
+      if (expected && editCancelled(state)) {
+        state.replaceAll = true;
+        return trustedCharacters(el, expected, state);
+      }
       const steps = expected ? [{ m: 'text', text: expected }]
         : [trustedBackspace('rawKeyDown'), { wait: Math.round(jitter(70, 30, 35)) }, trustedBackspace('keyUp')];
       const firstEdit = state.events.length;
-      if ((await sendTrusted(steps)).dispatched) return !state.events.slice(firstEdit).some(event => event.defaultPrevented);
+      state.replaceAll = true;
+      if ((await sendTrusted(steps)).dispatched) {
+        if (await retryTrustedText(el, state, firstEdit)) return true;
+        return !state.events.slice(firstEdit).some(event => event.defaultPrevented);
+      }
     }
     state.replaceAll = false;
     if (!(await selectAll(el, state))) return false;
-    return expected ? inputText(el, expected, state) : deleteBackward(el, state);
+    if (!expected) return deleteBackward(el, state);
+    // A real per-character veto must not be bypassed by a later bulk correction containing that character.
+    return editCancelled(state) ? inputCharacters(el, expected, state) : inputText(el, expected, state);
   }
 
   /**
@@ -1601,22 +1664,27 @@
       session: currentTypist(), random: keyRandom(), blind, slips: !blind && slipsAllowed(el),
       slipRate: Number.isFinite(config.slipRate) ? config.slipRate : RHYTHM.slip,
     });
-    const state = { replaceAll: false, shift: false, cancelled: false, events: [] };
+    const state = { replaceAll: false, shift: false, cancelled: false, events: [], retried: new WeakSet(), beforeValues: new WeakMap() };
     // Native trusted edits do not pass through inputText. Observe cancellation after the page's handlers, too,
     // so the plain fallback cannot undo a refused edit. Completion remains a fresh cancellable edit, and page-owned
     // edits are read back as usual.
     const observeEdit = event => {
-      if (event.composedPath().includes(el)) state.events.push(event);
+      if (event.composedPath().includes(el)) {
+        state.events.push(event);
+        state.beforeValues.set(event, el.value);
+      }
     };
     const view = viewOf(el);
     view.addEventListener('beforeinput', observeEdit, true);
     try {
       let result = null;
       if (config.trusted && deepActive(doc) === el) {
+        state.replaceAll = !plan.typed && Boolean(el.value);
         const trusted = await typeTrusted(el, chars, plan);
         if (trusted) {
           // The browser fires change itself on the blur or Enter that follows trusted typing.
           if (pending?.el === el) pending = null;
+          await retryTrustedText(el, state);
           const corrected = await completeValue(el, expected, { stopped: trusted.late, trusted: true, slipped: plan.slips > 0, state });
           result = { typed: trusted.typed, chunked: trusted.chunked, slips: trusted.late ? 0 : plan.slips, corrected, trusted: true };
         }
