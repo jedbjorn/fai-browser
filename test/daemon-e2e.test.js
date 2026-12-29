@@ -142,3 +142,17 @@ test('e2e: observe/act go through the hub, with evidence, and a lease_update rea
   assert.equal(after.result.trace, null);
 });
 
+
+for (const reason of ['cannot_share', 'tab_changed', undefined, 'private']) test(`review2 A: real hub deny ${reason}`, async t => {
+  const ctx = await setup(t);
+  const session = await ctx.client.request('POST', '/v1/sessions', { host: 'unknown', pid: process.pid, wake: 'none' });
+  ctx.client.sessionAuth = `${session.sessionId}:${session.key}`;
+  const made = await ctx.client.requestTab({ currentTab: true, reason: 'Read' });
+  await ctx.ext.request('deny', { requestId: made.requestId, reason });
+  const state = await ctx.client.request('GET', `/v1/requests/${made.requestId}`);
+  assert.equal(state.stateReason, ['cannot_share', 'tab_changed'].includes(reason) ? reason : 'denied');
+  const observed = await ctx.client.observe({ requestId: made.requestId });
+  const text = observed.result.needs.message;
+  if (reason === 'cannot_share') assert.match(text, /page the user has open cannot be shared/);
+  if (reason === 'tab_changed') assert.match(text, /page changed/);
+});

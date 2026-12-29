@@ -199,6 +199,8 @@ const STALE_TEXT = {
 // marked and its Approve held for ASK_SETTLE_MS, so a press never lands on content that just changed.
 const seenAsks = new Map();
 const ASK_SETTLE_MS = 1000;
+const seenCurrentTabs = new Map();
+const shownCurrentTabs = new Set();
 
 function askCard(request) {
   const ask = request.ask;
@@ -319,6 +321,33 @@ function requestCard(request, { serving }) {
   const says = element('p', 'agent-says');
   says.append(element('strong', '', 'Agent says: '), element('span', 'request-reason', String(request.reason ?? '')));
   card.append(top, says);
+  const currentTab = request.currentTab === true && request.state === 'pending';
+  if (currentTab) {
+    if (!seenCurrentTabs.has(request.requestId)) {
+      seenCurrentTabs.set(request.requestId, Date.now());
+      setTimeout(render, ASK_SETTLE_MS);
+    }
+    card.append(element('p', 'current-tab-request', `${agentLabel(request.owner)} is asking for the tab you have open.`));
+    card.append(element('p', 'current-tab-title', request.currentTabPage?.title ?? ''));
+    if (request.currentTabUnavailable) card.append(element('p', 'request-mismatch', request.currentTabUnavailable));
+  }
+  if (currentTab && windowMode) queueMicrotask(() => {
+    if (card.isConnected && !closing && !shownCurrentTabs.has(request.requestId)) {
+      shownCurrentTabs.add(request.requestId);
+      chrome.runtime.sendMessage({ type: 'request_window_shown', requestIds: [request.requestId] }).catch(() => shownCurrentTabs.delete(request.requestId));
+    }
+  });
+  const settlingCurrent = () => currentTab && Date.now() - seenCurrentTabs.get(request.requestId) < ASK_SETTLE_MS;
+  if (currentTab && !request.currentTabPage) {
+    const close = element('button', 'primary-button close-current-tab', 'Close');
+    close.disabled = settlingCurrent();
+    close.addEventListener('click', () => {
+      if (!settlingCurrent()) send('deny', { requestId: request.requestId, currentTab: true });
+    });
+    card.append(close);
+    return card;
+  }
+
   if (paused) {
     const why = [PAUSE_TEXT[request.stateReason], STALE_TEXT[request.stale]].filter(Boolean).join('. ').replace(/\.\.$/, '.');
     if (why) card.append(element('p', 'field-help pause-reason', why.endsWith('.') ? why : `${why}.`));
@@ -363,8 +392,8 @@ function requestCard(request, { serving }) {
   const level = levelSelector(request);
   card.append(level.node);
   card.dataset.level = level.value();
-  // A FAI chat's invite (spec #84): Use or Act binds the tab beside the chat it names, whichever tab this popup is on.
-  const besideChat = request.invite?.automatic === true && Number.isInteger(request.invite.tabId);
+  // Automatic invites and current-tab requests bind their captured tab, whichever tab this popup is on.
+  const besideChat = currentTab || (request.invite?.automatic === true && Number.isInteger(request.invite.tabId));
   const mismatch = !besideChat && currentOrigin && origins.length && !originCovered(currentOrigin, origins);
   // "Approve on the FAI tab": in the approval window, a request the live session's own tab already covers (an agent
   // asking for a higher level on the tab it drives) is leased on that tab directly (the worker's approveOnSessionTab).
@@ -383,7 +412,7 @@ function requestCard(request, { serving }) {
   // Today's line from the invite card: binding the tab beside the chat ends the task this browser runs on another tab.
   const busyTask = besideChat ? (view.requests ?? []).find(item => item.requestId !== request.requestId
     && ['active', 'paused'].includes(item.state) && here(item) && item.lease?.tabId !== undefined
-    && item.lease.tabId !== request.invite.tabId) : null;
+    && (currentTab || item.lease.tabId !== request.invite?.tabId)) : null;
   if (busyTask) {
     const line = element('p', 'level-warning invite-supersede', busyTask.owner
       ? `This will end ${agentLabel(busyTask.owner)}'s current tab task.` : 'This will end the current FAI tab task.');
@@ -402,8 +431,10 @@ function requestCard(request, { serving }) {
     approve.dataset.level = choice.level;
     approve.title = `${paused ? 'Resume: ' : ''}${choice.description}`;
     const bindable = opens || onFaiTab || besideChat;
-    approve.disabled = (Boolean(mismatch) && !bindable) || (windowMode && !bindable) || busy || approvalPending;
+    approve.disabled = (currentTab && (!request.currentTabPage || settlingCurrent()))
+      || (Boolean(mismatch) && !bindable) || (windowMode && !bindable) || busy || approvalPending;
     approve.addEventListener('click', () => {
+      if (settlingCurrent() || (currentTab && (!request.currentTabPage))) return;
       const selected = level.pick(choice.level);
       return opens ? openRequest(request, selected, scope, target)
         : approveRequest(request, selected, scope, onFaiTab);
@@ -415,8 +446,11 @@ function requestCard(request, { serving }) {
   }
   const deny = element('button', 'link-button deny-request', request.state === 'paused' ? 'Release' : 'Deny');
   deny.type = 'button';
-  deny.disabled = busy || approvalPending;
-  deny.addEventListener('click', () => send('deny', { requestId: request.requestId }));
+  deny.disabled = busy || approvalPending || (currentTab && settlingCurrent());
+  deny.addEventListener('click', () => {
+    if (settlingCurrent() || false) return;
+    return send('deny', { requestId: request.requestId, ...(currentTab ? { currentTab: true } : {}) });
+  });
   actions.append(deny);
   card.append(actions);
   return card;
@@ -518,7 +552,7 @@ function clock(ms) {
 function approveRequest(request, level, scope, onSessionTab = false) {
   if (busy || approvalPending) return Promise.resolve();
   // The tab beside a FAI chat is on the request's own origin: that is the site access to ask for, not this tab's.
-  const besideChat = request.invite?.automatic === true;
+  const besideChat = request.currentTab === true || request.invite?.automatic === true;
   const tabOrigin = besideChat ? null : onSessionTab ? view.session.origin : currentOrigin;
   const asked = askSiteAccess(scope, { requestId: request.requestId, level, origins: [...new Set([tabOrigin, ...(request.origins ?? [])])].filter(Boolean), tabMode: approvalTabMode(level) });
   if (asked.blocked) {
@@ -530,7 +564,7 @@ function approveRequest(request, level, scope, onSessionTab = false) {
     if (approvalTabMode(level) === 'multiple' && !ok) { status.textContent = 'Act needs browser site access. Nothing was approved.'; return; }
     const extra = scope ? { scope: ok ? 'domain' : 'origin' } : {};
     const note = asked.domain && !ok ? 'Chrome site access was not allowed: approved for this tab\'s origin only.' : '';
-    return send('start', { requestId: request.requestId, level, tabMode: approvalTabMode(level), automaticPopups: AUTOMATIC_POPUPS_POLICY,
+    return send('start', { requestId: request.requestId, ...(request.currentTab ? { currentTab: true } : {}), level, tabMode: approvalTabMode(level), automaticPopups: AUTOMATIC_POPUPS_POLICY,
       attemptId, ...(onSessionTab ? { onSessionTab: true } : {}), ...extra }, note);
   });
 }
@@ -716,7 +750,11 @@ function render() {
     && !visible.some(request => (request.state === 'pending' || (request.ask && !request.askBundled)) && here(request))) {
     // Approved, denied or expired: nothing left for this window.
     closing = true;
-    window.close();
+    // A worker restart or refused acknowledgement must not turn this automatic close into a user decision.
+    chrome.runtime.sendMessage({ type: 'request_window_auto_close' }).then(result => {
+      if (result?.error) { closing = false; return; }
+      window.close();
+    }, () => { closing = false; });
   }
   // New requests first and apart, then the task in use, then paused tasks to resume, then stale ones folded away: the
   // first button is always the newest request's, never an older task's (issue #13).

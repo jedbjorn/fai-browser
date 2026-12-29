@@ -128,16 +128,17 @@ const OTHER_CODES = {
   not_found: 'The FAI service has no such route or item; the message says which.',
   too_large: 'The call\'s body is over the FAI service\'s limit; send less.',
   too_many_requests: 'Too many pending tab requests: wait for the user, or release one of your own you no longer need.',
+  rate_limited: 'A denied, expired or cancelled current-tab request starts a one-minute cooldown. Do not ask again unless the user asks you to.',
   update_running: 'An FAI Browser update is installing and restarts the service: retry in a minute.',
   shutting_down: 'The FAI service is shutting down: retry once it is back (fai_browser_status).',
   unauthorized: `The FAI service refused the client token: the user checks ${cliCommand()} daemon status, then reruns `
     + 'npm run setup in the FAI checkout. Never read the token.',
-  session_required: 'Joining an invite needs this agent session registered with the FAI service; retry shortly.',
+  session_required: 'Joining an invite or asking for the current tab needs this agent session registered with the FAI service; retry shortly.',
   unknown_invite: 'No such invite, or it expired: ask the user to invite you again from the FAI popup.',
   invite_revoked: 'The invited tab is no longer held: ask the user to invite you again.',
   invite_for_another_session: 'That invite is for another agent session.',
   invite_not_joined: 'An invited tab nobody joined yet: fai_browser_open with its inviteId first.',
-  invite_not_granted: 'The tab beside the FAI chat waits for the user\'s Use or Act: wait for it, then ask for more.',
+  invite_not_granted: 'This tab waits for the user\'s Use or Act: wait for it, then ask for more.',
   chat_token_refused: 'This FAI chat turn\'s token was refused (used, unknown, or its turn ended): no invites or wakes '
     + 'for this session; the user sends the chat its next message.',
 };

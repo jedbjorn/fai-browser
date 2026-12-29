@@ -5,8 +5,8 @@ export const INSTRUCTIONS = [
     + 'fai-browser skill or call fai_browser_guide.',
   '1. fai_browser_open: origins (exact, only those needed), reason (one line for the user), task, the lowest mode: '
     + 'read-only (links), reversible (buttons, fills), interactive (search, filter), full (save, send, submit, delete). '
-    + 'Values the user gave go in suppliedText. A deep URL in allowedUrls opens on approval. It returns the page. '
-    + 'An inviteId from the user\'s FAI popup replaces origins and reason. Use approves read-only/single-tab; Act approves full/multiple-tabs.',
+    + 'suppliedText holds user values; allowedUrls opens a deep URL. currentTab: true replaces origins only when the user asks for their open page. '
+    + 'inviteId joins a user invite. Use approves read-only/single-tab; Act approves full/multiple-tabs.',
   '2. If page.digest answers the task, reply. Else fai_browser_act with one actions[].id (revision: single-use, '
     + 'required only for needsApproval, secrets, point); a fill takes text (submit: true presses Enter; every Enter '
     + 'sends commits: true if it commits the user, else false). Give the '

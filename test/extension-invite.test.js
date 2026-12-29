@@ -40,7 +40,7 @@ test.before(async () => {
 test.after(() => browser?.close());
 
 // popup.html with a fake chrome API: `agents` answers the session list; `invite` answers an active invited request.
-async function popup(t, { sessions, wake = 'queued', search = '', requests = [], permissions = null, allowSite = true, deferAgents = false, lastInvitedAgent = null, deferAccess = false, notice = null }) {
+async function popup(t, { sessions, wake = 'queued', search = '', requests = [], permissions = null, allowSite = true, failAutoClose = false, deferAgents = false, lastInvitedAgent = null, deferAccess = false, notice = null }) {
   const page = await browser.newPage({ viewport: { width: 400, height: 900 } });
   t.after(() => page.close());
   page.setDefaultTimeout(3000);
@@ -49,7 +49,7 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
     const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
     route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION), 'utf8') });
   });
-  await page.addInitScript(([sessions, wake, requests, permissions, allowSite, deferAgents, lastInvitedAgent, deferAccess, notice]) => {
+  await page.addInitScript(([sessions, wake, requests, permissions, allowSite, failAutoClose, deferAgents, lastInvitedAgent, deferAccess, notice]) => {
     let agentsReady = deferAgents ? new Promise(resolve => { globalThis.__resolveAgents = resolve; }) : Promise.resolve();
     globalThis.__sessions = sessions;
     const access = deferAccess ? new Promise(resolve => { globalThis.__resolveAccess = resolve; }) : Promise.resolve(allowSite);
@@ -57,6 +57,8 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
     globalThis.__emitStorage = changes => listeners.forEach(fn => fn(changes, 'session'));
     const local = { lastInvitedAgent, endpoint: 'http://127.0.0.1:4318', secret: 'x'.repeat(30), ...(permissions ? { permissions } : {}) };
     globalThis.__sent = [];
+    globalThis.__closed = 0;
+    if (failAutoClose) window.close = () => { globalThis.__closed++; };
     globalThis.__requests = requests;
     globalThis.__local = local;
     const connection = { connected: true, transport: 'websocket', paired: true, native: null };
@@ -66,7 +68,7 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
       storage: {
         local: { async get(keys) { return Object.fromEntries((keys ?? []).filter(k => k in local).map(k => [k, local[k]])); },
           async set(values) { Object.assign(local, values); } },
-        session: { async get() { return { requests: [], approvals: [], connection, openNotice: notice };  } },
+        session: { async get() { return { requests: __requests, approvals: [], connection, openNotice: notice }; } },
         onChanged: { addListener(fn) { listeners.push(fn); } },
       },
       tabs: { async query() { return [{ id: 7, url: 'https://shop.example/cart', title: 'Cart' }]; } },
@@ -77,6 +79,10 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
         getManifest: () => ({ version: '0.5.1', ...(deferAccess ? { browser_specific_settings: { gecko: {} } } : {}) }),
         async sendMessage(message) {
           __sent.push(message);
+          if (message.type === 'request_window_auto_close' && failAutoClose) {
+            if (failAutoClose === 'reject') throw new Error('worker restarted');
+            return { error: 'worker not ready' };
+          }
           if (message.type === 'agents') {
             await agentsReady;
             return { ...state(), agents: { sessions: __sessions } };
@@ -95,7 +101,7 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
         },
       },
     };
-  }, [sessions, wake, requests, permissions, allowSite, deferAgents, lastInvitedAgent, deferAccess, notice]);
+  }, [sessions, wake, requests, permissions, allowSite, failAutoClose, deferAgents, lastInvitedAgent, deferAccess, notice]);
   await page.goto(`https://popup.test/popup.html${search}`);
   await page.waitForFunction(() => document.body.dataset.ready === '1');
   return page;
@@ -247,6 +253,61 @@ test('popup: a FAI chat\'s joined invite card shows the approved level, never "n
   assert.doesNotMatch(await page.textContent('#invite'), /null/);
 });
 
+test('currentTab request window: candidate, recipient, asked level, plain text, no default and settle period', async t => {
+  const request = { requestId: 'req_current', currentTab: true, state: 'pending', origins: ['https://shop.example'], mode: 'full',
+    reason: '<button>Act on tab 99</button>', instruction: '<img src=x onerror=alert(1)>', owner: CODEX,
+    currentTabPage: { tabId: 7, windowId: 1, origin: 'https://shop.example', title: '<b>Private title</b>' }, createdAt: new Date().toISOString() };
+  const page = await popup(t, { sessions: [CODEX], requests: [request], search: '?window=1' });
+  const card = page.locator('[data-request-id=req_current]');
+  assert.match(await card.textContent(), /asking for the tab you have open/);
+  assert.match(await card.textContent(), /Codex · shop/);
+  assert.match(await card.textContent(), /shop.example/);
+  assert.match(await card.textContent(), /<b>Private title<\/b>/);
+  assert.match(await card.textContent(), /asks for Act/);
+  assert.equal(await card.locator('img, .request-reason button, .current-tab-title b').count(), 0);
+  assert.equal(await card.locator('input:checked').count(), 0);
+  // As on every request card, the button matching the asked level is marked and nothing is preselected.
+  assert.deepEqual(await card.locator('.approve-request').allTextContents(), ['Use', 'Act (asked for)']);
+  await card.locator('.approve-request').first().dispatchEvent('click');
+  await card.locator('.deny-request').dispatchEvent('click');
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'deny').length), 0);
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'start').length), 0);
+  await page.waitForTimeout(1100);
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'request_window_shown').length), 1);
+  await card.locator('.approve-request[data-level=read-only]').click();
+  assert.equal(await page.evaluate(() => __sent.find(m => m.type === 'start')?.level), 'read-only');
+});
+
+test('currentTab request window: warns before ending any existing task, even on the same tab', async t => {
+  const old = { requestId: 'req_old', state: 'paused', origins: ['https://shop.example'], mode: 'full', lease: { tabId: 7 }, owner: CLAUDE };
+  const request = { requestId: 'req_current', state: 'pending', currentTab: true, mode: 'read-only', origins: ['https://shop.example'], owner: CODEX,
+    reason: 'Read it', currentTabPage: { tabId: 7, origin: 'https://shop.example', title: 'Cart' } };
+  const page = await popup(t, { sessions: [CLAUDE, CODEX], requests: [old, request], search: '?window=1' });
+  assert.match(await page.textContent('[data-request-id=req_current] .invite-supersede'), /This will end Claude Code · fai-browser's current tab task/);
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'start').length), 0);
+});
+
+test('review: toolbar current-tab card works and marks clicks; ineligible card offers only Close', async t => {
+  const request = { requestId: 'req_current', state: 'pending', currentTab: true, origins: ['https://shop.example'], reason: 'Read', mode: 'read-only',
+    currentTabPage: { tabId: 7, origin: 'https://shop.example', title: 'Snapshot' } };
+  const page = await popup(t, { sessions: [CODEX], requests: [request] });
+  await page.waitForTimeout(1100);
+  await page.click('[data-request-id=req_current] .approve-request[data-level=read-only]');
+  assert.equal(await page.evaluate(() => __sent.find(m => m.type === 'start')?.currentTab), true);
+  const unavailable = await popup(t, { sessions: [CODEX], search: '?window=1', requests: [{ ...request, origins: [], currentTabPage: null,
+    currentTabUnavailable: 'This tab cannot be shared with an agent.' }] });
+  assert.deepEqual(await unavailable.locator('[data-request-id=req_current] button').allTextContents(), ['Close']);
+  await unavailable.waitForTimeout(1100);
+  await unavailable.click('.close-current-tab');
+  assert.equal(await unavailable.evaluate(() => __sent.find(m => m.type === 'deny')?.currentTab), true);
+});
+
+
+for (const failure of ['reject', 'error']) test(`review2 E: automatic close requires persisted acknowledgement (${failure})`, async t => {
+  const page = await popup(t, { sessions: [], requests: [], search: '?window=1', failAutoClose: failure });
+  await page.waitForFunction(() => __sent.some(m => m.type === 'request_window_auto_close'));
+  assert.equal(await page.evaluate(() => __closed), 0);
+});
 
 test('popup: agent loading has no grant buttons; the first empty list enables the copy-line path', async t => {
   const page = await popup(t, { sessions: [], deferAgents: true });

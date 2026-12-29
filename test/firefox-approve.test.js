@@ -652,3 +652,53 @@ test('Firefox: an ask that adds a site asks for its access inside the approval w
   assert.equal(approved.state, 'active');
   assert.equal(approved.ask, undefined);
 });
+
+for (const decision of ['use', 'deny', 'ineligible-close', 'eligible-close', 'release']) test(`Firefox: current-tab request window ${decision} with a real tab sender`, { skip, timeout: 90_000 }, async t => {
+  const ctx = await setup(t);
+  await ctx.marionette.navigate(decision === 'ineligible-close' ? 'about:config' : ctx.origin + '/portal');
+  const tabsBefore = await ctx.chrome('return browserWindows().reduce((n, win) => n + win.gBrowser.tabs.length, 0);');
+  const session = await ctx.client.request('POST', '/v1/sessions', { host: 'unknown', pid: process.pid, wake: 'none' });
+  ctx.client.sessionAuth = `${session.sessionId}:${session.key}`;
+  const created = await ctx.client.requestTab({ currentTab: true, reason: 'Read the page I have open' });
+  const handle = await until(async () => {
+    for (const h of await ctx.handles()) {
+      await ctx.marionette.send('WebDriver:SwitchToWindow', { handle: h, focus: false });
+      const url = await ctx.marionette.send('WebDriver:GetCurrentURL');
+      if (String(url.value ?? url).includes('/popup.html?window=1')) return h;
+    }
+  });
+  await sleep(1600);
+  await ctx.marionette.send('WebDriver:SwitchToWindow', { handle, focus: true });
+  if (decision === 'eligible-close') {
+    await ctx.marionette.send('WebDriver:CloseWindow');
+    assert.equal((await ctx.client.wait({ requestId: created.requestId, maxMs: 0 })).state, 'pending');
+    return;
+  }
+  const selector = decision === 'ineligible-close' ? '.close-current-tab:not(:disabled)' : ['use', 'release'].includes(decision) ? '.approve-request[data-level=read-only]:not(:disabled)' : '.deny-request:not(:disabled)';
+  const found = await ctx.marionette.send('WebDriver:FindElement', { using: 'css selector', value: selector });
+  await ctx.marionette.send('WebDriver:ElementClick', { id: Object.values(found.value ?? found)[0] });
+  if (['use', 'release'].includes(decision)) {
+    await until(async () => await allowPrompt(ctx) || (await ctx.stateOf(created.requestId))?.state === 'active');
+    assert.equal((await ctx.client.wait({ requestId: created.requestId, maxMs: 15_000 })).state, 'active');
+    const page = await ctx.client.observe({ requestId: created.requestId });
+    assert.equal(new URL(page.page.url).pathname, '/portal');
+    const surviving = (await ctx.handles()).find(h => h !== handle);
+    await ctx.marionette.send('WebDriver:SwitchToWindow', { handle: surviving, focus: false });
+    const countAfter = await ctx.chrome('return browserWindows().flatMap(win => [...win.gBrowser.tabs].map(tab => tab.linkedBrowser.currentURI.spec));');
+    assert.equal(countAfter.filter(url => !(url.startsWith('moz-extension://') && url.includes('/popup.html?window=1'))).length, tabsBefore, JSON.stringify(countAfter));
+    if (decision === 'release') {
+      await ctx.chrome(`const win = browserWindows().find(w => w.gBrowser.tabs.some(t => t.linkedBrowser.currentURI.spec.includes('/portal')));
+        win.gBrowser.selectedTab = win.gBrowser.addTab('about:blank', { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); return true;`);
+      await until(async () => (await ctx.stateOf(created.requestId))?.state === 'paused');
+      await clickIcon(ctx, '/portal');
+      await until(() => popupScript(ctx, 'content.document.querySelector(".deny-request")?.click();'));
+      await until(async () => (await ctx.client.request('GET', '/v1/requests/' + created.requestId)).state === 'released');
+    }
+  } else {
+    assert.equal((await ctx.client.wait({ requestId: created.requestId, maxMs: 15_000 })).state, 'denied');
+    if (decision === 'ineligible-close') {
+      const page = await ctx.client.observe({ requestId: created.requestId });
+      assert.equal(page.result.needs.message, 'The page the user has open cannot be shared. Ask the user to open it in a normal browser window or name the site.');
+    }
+  }
+});
