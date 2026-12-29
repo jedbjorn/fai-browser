@@ -343,8 +343,14 @@ async function main() {
   check('with the opt-in: screenshot after navigation, secrets boxed in the offscreen frame', `${redactions} boxes`);
 
   // --- the local detection fixture, through the same approved observe/act path as any other page -----------------
-  await runDetectionMatrix(client, created.requestId, origin);
+  const detectionSteps = [];
+  await runDetectionMatrix(client, created.requestId, origin, {
+    onStep: process.env.FAI_DETECTION_STEP_TIMING === '1' ? async step => {
+      detectionSteps.push({ step, ...await marionette.execute('return { t: performance.now(), scrollY };') });
+    } : undefined,
+  });
   await until('the local detection report', () => detection);
+  if (process.env.FAI_DETECTION_DIAGNOSTICS) await writeFile(process.env.FAI_DETECTION_DIAGNOSTICS, JSON.stringify({ steps: detectionSteps, detection }, null, 2));
   const capabilityMatrix = evaluateDetection(detection, { webdriver: true, persistentProfile: false });
   console.log(`detection capability matrix ${JSON.stringify(capabilityMatrix)}`);
   check('Firefox detection fixture: legacy assertions pass, native differences are named FINDINGs, and every action works once');

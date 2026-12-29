@@ -35,7 +35,10 @@ test('the matrix uses Reveal, standalone hover, named keys, screenshot point, fr
       return { status: 'acted', did: [did, ...(spec.submit ? [`press Enter in ${label}`] : [])] };
     },
   };
-  await runDetectionMatrix(client, 'request', 'http://fixture.test');
+  const steps = [];
+  await runDetectionMatrix(client, 'request', 'http://fixture.test', { onStep: async step => { steps.push(step); } });
+  assert.ok(steps.includes('reveal Load more results'));
+  assert.ok(steps.includes('point click'));
   assert.equal(revealed, true);
   assert.equal(calls.filter(call => call.hover).length, 1);
   assert.deepEqual(calls.filter(call => call.key).map(call => call.key), ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
@@ -91,4 +94,10 @@ test('ordinary matrix requires each named key on its own case controls', () => {
   keys.report.events = keys.report.events.filter(e => e.code !== 'Escape');
   keys.report.events.push({ type: 'keydown', code: 'Escape', target: 'other' }, { type: 'keyup', code: 'Escape', target: 'other' });
   assert.throws(() => evaluateDetection(keys, { webdriver: false, persistentProfile: true }));
+});
+test('known Reveal findings cannot waive a legacy scroll_without_wheel flag', () => {
+  const detection = detectionSnapshot();
+  detection.report.flags = { scroll_without_wheel: 1 };
+  detection.report.checks = [{ name: 'reveal_far_without_wheel', target: 'far', detail: 'Reveal Load more results' }];
+  assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }), /deep-equal/);
 });

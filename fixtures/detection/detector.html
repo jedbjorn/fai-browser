@@ -88,6 +88,12 @@
     if (!e.isTrusted) untrusted++;
     const rec = {
       type: e.type, target, context, listener, observedTarget: key(e.target), t, x: e.clientX, y: e.clientY, key: e.key,
+      scrollY: view.scrollY, deltaY: e.deltaY, deltaMode: e.deltaMode,
+      scrollDocument: e.type === 'scroll' && e.target === view.document,
+      scrollLanding: e.type === 'scroll' && e.target === document ? ['far', 'section'].find(name => {
+        const rect = document.getElementById(name).getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight;
+      }) : undefined,
       code: e.code, location: e.location, timeStamp: e.timeStamp, movementX: e.movementX, movementY: e.movementY,
       inputType: e.inputType, data: e.data, isComposing: e.isComposing, cancelled: e.defaultPrevented,
       hidden: view.document.hidden, active: key(deepActive(view.document)), detail: e.detail,
@@ -191,9 +197,8 @@
       }
       case 'scroll': {
         if (e.target !== document) break;
-        const key = lastOf('keydown', t - 400);
-        const scrollKey = key && /^(?:PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(key.key);
-        if (!lastOf('wheel', t - 400) && !scrollKey && !lastOf('focus', t - 400) && !lastOf('click', t - 400)) flag('scroll_without_wheel', `${Math.round(scrollY)}`);
+        const verdict = scrollVerdicts(events).find(item => item.eventIndex === events.length - 1);
+        if (verdict?.name === 'scroll_without_wheel') flag(verdict.name, `${Math.round(scrollY)}`);
         break;
       }
       default:
@@ -239,6 +244,45 @@
 
   // These verdicts extend the legacy flags. A named FINDING test owns every accepted current-input gap;
   // keeping them separate preserves the older smoke's assertions while making new regressions visible.
+  function scrollVerdicts(stream) {
+    const verdicts = [];
+    let position = 0, pendingWheel = 0, lastWheel = null, lastClick = null, pointCase = false;
+    for (const [eventIndex, event] of stream.entries()) {
+      if (event.type === 'click') {
+        lastClick = event;
+        if (event.target === 'point') pointCase = true;
+        else if (event.target !== 'far') pointCase = false;
+      }
+      if (event.type === 'wheel' && event.context === 'top') {
+        lastWheel = event;
+        // Pixel wheels bound the displacement they could explain on this plain, non-snapping fixture.
+        // Other wheel units are not evidence of an unexplained jump.
+        pendingWheel += event.deltaMode === 0 ? Math.abs(event.deltaY) : Infinity;
+      }
+      if (!event.scrollDocument || event.context !== 'top') continue;
+      const distance = Math.abs(event.scrollY - position);
+      let name;
+      if (pointCase && lastWheel?.target === 'point' && distance > pendingWheel + 1) {
+        if (lastClick?.target === 'point' && event.scrollLanding === 'far') name = 'reveal_far_without_wheel';
+        if (lastClick?.target === 'far' && event.scrollLanding === 'section') name = 'reveal_section_without_wheel';
+      }
+      if (name) verdicts.push({ name, target: event.scrollLanding, eventIndex,
+        detail: `${name === 'reveal_far_without_wheel' ? 'Reveal Load more results' : 'Reveal Jump to results'}: ${Math.round(distance)} px jump, ${Math.round(pendingWheel)} px unconsumed wheel input` });
+      else {
+        // Keep the original assertion for every other path. A nearby wheel must not hide a proven Reveal jump,
+        // nor may a known Reveal excuse an unrelated legacy scroll.
+        const recent = stream.slice(0, eventIndex).filter(item => item.t >= event.t - 400);
+        const key = recent.findLast(item => item.type === 'keydown');
+        const scrollKey = key && /^(?:PageUp|PageDown|Home|End|ArrowUp|ArrowDown| )$/.test(key.key);
+        if (!scrollKey && !recent.some(item => ['wheel', 'focus', 'click'].includes(item.type)))
+          verdicts.push({ name: 'scroll_without_wheel', target: event.target, eventIndex, detail: `${Math.round(event.scrollY)}` });
+      }
+      position = event.scrollY;
+      pendingWheel = Math.max(0, pendingWheel - distance);
+    }
+    return verdicts;
+  }
+
   function sequenceChecks(stream, baseline = null) {
     const skew = new Map(), locations = new Map(), lastNative = new Map();
     for (const event of baseline?.report.events || []) {
@@ -478,7 +522,7 @@
   window.__detector = {
     ready: baselineReady,
     report() {
-      const result = { flags: { ...flags }, untrusted, counts: JSON.parse(JSON.stringify(counts)), checks: [...sequenceChecks(events, nativeBaseline), ...compareBaseline(events, nativeBaseline)],
+      const result = { flags: { ...flags }, untrusted, counts: JSON.parse(JSON.stringify(counts)), checks: [...sequenceChecks(events, nativeBaseline), ...compareBaseline(events, nativeBaseline), ...scrollVerdicts(events).filter(item => item.name !== 'scroll_without_wheel')],
         baseline: { status: nativeBaseline ? 'loaded' : baselineError ? 'unavailable' : 'pending', firefox: nativeBaseline?.firefox ?? null, error: baselineError },
         events: events.map(event => ({ ...event })),
         inherent: [{ name: 'isTrusted', untrusted }, { name: 'user_activation', active: navigator.userActivation?.isActive ?? null }] };

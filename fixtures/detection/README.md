@@ -82,3 +82,14 @@ other platforms and Firefox versions remain unmeasured; the baseline is not a st
 Run `test/detection-fixture.test.js` for adversarial/replay checks, `test/detection-matrix.test.js` for driver/receipt
 coverage, `test/real-input.test.js` for isolated-world integration and FINDINGs, and `npm run smoke:firefox` for the
 approved extension path in real Firefox. A green suite with todo findings means known gaps remain.
+
+The wider matrix adds two explicit Reveal paths after the point click: **Reveal Load more results** and
+**Reveal Jump to results**. Firefox traces show instant `scrollIntoView` jumps without new wheel input. A preceding
+wheel sometimes falls inside the old 400 ms window, hiding this observable difference. Both steps now have named
+FINDING todos regardless of that timing. Attribution requires the point-case gesture sequence, the matching landing
+control, and displacement exceeding unconsumed pixel-wheel input on this non-snapping fixture. Other paths retain
+the legacy `scroll_without_wheel` assertion, including its original time window; a known finding cannot waive it.
+
+For step/timing diagnostics, set `FAI_DETECTION_DIAGNOSTICS` to a JSON output path when running the isolated Firefox
+smoke. It saves the event trace before verdict assertions. Also set `FAI_DETECTION_STEP_TIMING=1` to record browser
+timestamps before matrix actions; only that optional step-timing mode adds measurement calls.

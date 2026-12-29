@@ -31,7 +31,7 @@ export function assertDetectionReceipt(response, action, { submit = false, text 
 }
 
 /** Drive the local detector through normal agent-direct observe/act calls. The fixture posts the report on Finish. */
-export async function runDetectionMatrix(client, requestId, origin) {
+export async function runDetectionMatrix(client, requestId, origin, { onStep = async () => {} } = {}) {
   const detectorUrl = `${origin}/detector.html`;
   const suppliedText = DETECTION_TEXT;
   const offered = await client.observe({ requestId, allowedUrls: [detectorUrl], suppliedText });
@@ -51,6 +51,7 @@ export async function runDetectionMatrix(client, requestId, origin) {
     for (let remaining = 12; !action && direction && remaining > 0; remaining--) {
       const reveal = actions.find(item => item.type === 'reveal' && item.label === match.label);
       if (reveal) {
+        await onStep(`reveal ${match.label}`);
         const revealed = await client.act({ requestId, revision: page.revision, actionId: reveal.id, waitMs: 20_000 });
         assertDetectionReceipt(revealed, reveal);
         page = await client.observe({ requestId, suppliedText });
@@ -60,6 +61,7 @@ export async function runDetectionMatrix(client, requestId, origin) {
       }
       const scroll = actions.find(item => item.type === 'scroll' && item.direction === direction);
       assert.ok(scroll, `a scroll ${direction} toward ${match.label}`);
+      await onStep(`scroll ${direction} toward ${match.label}`);
       const moved = await client.act({ requestId, revision: page.revision, actionId: scroll.id, waitMs: 20_000 });
       assertDetectionReceipt(moved, scroll);
       page = await client.observe({ requestId, suppliedText });
@@ -69,6 +71,7 @@ export async function runDetectionMatrix(client, requestId, origin) {
     assert.ok(action, `${JSON.stringify(match)} among ${JSON.stringify(actions.map(item => ({
       type: item.type, label: item.label, value: item.value, suppliedName: item.suppliedName,
     })))}`);
+    await onStep(`${extra.hover ? 'hover' : action.type} ${action.label || action.direction || ''}`);
     const result = await client.act({ requestId, revision: page.revision, actionId: action.id, ...extra, waitMs: 20_000 });
     assertDetectionReceipt(result, action, extra);
     page = await client.observe({ requestId, suppliedText });
@@ -83,6 +86,7 @@ export async function runDetectionMatrix(client, requestId, origin) {
   await act({ type: 'click', label: 'Hover sample' }, { hover: true }, 'down');
   await act({ type: 'fill', label: 'Sequence start' }, { text: 'abcd' }, 'down');
   for (const key of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    await onStep(`key ${key}`);
     const response = await client.act({ requestId, revision: page.revision, key, waitMs: 20_000 });
     const receipt = directResult(response?.result ?? response);
     assert.equal(receipt.status, 'acted', `named key ${key}: ${JSON.stringify(receipt)}`);
@@ -95,6 +99,7 @@ export async function runDetectionMatrix(client, requestId, origin) {
   page = await client.observe({ requestId, suppliedText, capture: true });
   const image = page.image ?? page.screenshot;
   assert.ok(image?.width > 0 && image?.height > 0, 'point case has screenshot dimensions');
+  await onStep('point click');
   const pointed = await client.act({ requestId, revision: page.revision,
     point: { x: Math.round(image.width * 0.91), y: Math.round(image.height * 0.06) }, waitMs: 20_000 });
   const pointReceipt = directResult(pointed?.result ?? pointed);

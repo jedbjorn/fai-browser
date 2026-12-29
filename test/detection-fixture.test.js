@@ -129,3 +129,25 @@ test('clicks allow slight movement during the hold but still require an approach
   assert.deepEqual(names(events), []);
   assert.ok(names(events.filter(e => e.type !== 'pointermove' || e.t === 165)).includes('click_target_sequence'));
 });
+
+const scrollSource = html.slice(html.indexOf('  function scrollVerdicts('), html.indexOf('  function sequenceChecks('));
+const scrolls = vm.runInNewContext(`(${scrollSource.trim()})`);
+const scrollTrace = gap => [
+  { type: 'click', target: 'point', t: 0 },
+  { type: 'wheel', context: 'top', target: 'point', deltaY: 100, deltaMode: 0, t: 10 },
+  { type: 'scroll', context: 'top', scrollDocument: true, scrollY: 100, t: 20 },
+  { type: 'scroll', context: 'top', scrollDocument: true, scrollY: 2929, scrollLanding: 'far', t: 20 + gap },
+  { type: 'click', target: 'far', t: 1000 },
+  { type: 'scroll', context: 'top', scrollDocument: true, scrollY: 88, scrollLanding: 'section', t: 1500 },
+];
+test('Reveal jumps are observable findings whether the preceding wheel is recent or older than 400 ms', () => {
+  for (const gap of [100, 600]) assert.deepEqual(Array.from(scrolls(scrollTrace(gap)), item => item.name),
+    ['reveal_far_without_wheel', 'reveal_section_without_wheel']);
+});
+test('Reveal attribution never excuses a legacy scroll or displacement explained by wheels', () => {
+  const legacy = scrollTrace(600).filter(e => e.target !== 'point');
+  assert.ok(Array.from(scrolls(legacy)).some(e => e.name === 'scroll_without_wheel'));
+  const wheel = scrollTrace(600).slice(0, 4);
+  wheel[1].deltaY = 3000;
+  assert.ok(!Array.from(scrolls(wheel)).some(e => e.name.startsWith('reveal_')));
+});

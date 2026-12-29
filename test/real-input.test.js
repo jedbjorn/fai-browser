@@ -27,6 +27,7 @@ let realisticChecks;
 let widerChecks;
 let footprintChecks;
 let hiddenChecks;
+let revealChecks;
 test.before(async () => {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
@@ -905,9 +906,23 @@ test('shadow capture counts a reused composed Event once per dispatch, without l
   assert.ok(events.every(event => event.listener === 'window' && event.observedTarget === 'shadow'));
 });
 
+test('new Reveal steps record programmatic jumps separately from legacy wheel scrolling', async t => {
+  const { page, run } = await open(t, DETECTOR);
+  await act(run, 'Point sample', { type: 'click' });
+  await act(run, null, { type: 'scroll', direction: 'down' });
+  await act(run, 'Load more results', { type: 'click' });
+  await act(run, 'Jump to results', { type: 'click' });
+  const report = await detector(page);
+  revealChecks = report.checks;
+  assert.deepEqual(report.flags, {}, report.details.join('\n'));
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  for (const name of ['reveal_far_without_wheel', 'reveal_section_without_wheel'])
+    assert.ok(report.checks.some(check => check.name === name), name);
+});
+
 for (const [name, finding] of Object.entries(DETECTION_FINDINGS)) {
   test(`FINDING: ${finding.title}`, { todo: finding.observable }, () => {
-    const checks = name === 'submit_beforeinput' ? realisticChecks : name === 'footprint_fai' ? footprintChecks
+    const checks = name.startsWith('reveal_') ? revealChecks : name === 'submit_beforeinput' ? realisticChecks : name === 'footprint_fai' ? footprintChecks
       : name === 'hidden_input' ? hiddenChecks : widerChecks;
     assert.ok(Array.isArray(checks), 'the finding scenario ran');
     assert.deepEqual(checks.filter(check => check.name === name), []);
