@@ -27,11 +27,11 @@ test('captured Claude control initialization reports levels per model, without i
   }
 });
 
-test('captured supported OpenCode verbose framing exposes only the variant keys, including empty variants', async () => {
-  const stdout = await fixture('opencode-1.19.5.txt');
+test('captured supported OpenCode model metadata exposes only the variant ids, including empty variants', async () => {
+  const stdout = await fixture('opencode-2.6.3.json');
   const catalogue = parseModelCatalogue('opencode', stdout);
-  assert.deepEqual(catalogue.efforts['opencode/beam-free'].levels.map(level => level.value), ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.equal(catalogue.efforts['opencode/big-pickle'], undefined, 'reasoning true is not a list of variants');
+  assert.deepEqual(catalogue.efforts['opencode/deepseek-v4.1-flash-free'].levels.map(level => level.value), ['low', 'high', 'max']);
+  assert.equal(catalogue.efforts['opencode/iceman-free'], undefined, 'no variants means no inferred levels');
   assert.ok(catalogue.models.includes('opencode/big-pickle'));
 });
 
@@ -51,11 +51,13 @@ test('future words, no levels, unsafe values, and unknown/hidden models require 
   assert.deepEqual(Object.keys(claude.efforts), ['a']);
   assert.deepEqual(parseModelCatalogue('claude', "  --model <model>  Alias 'a'\n  --effort <level>  Effort (ponder)\n").efforts, {},
     'help is a model-only fallback when per-model control discovery fails');
-  const open = parseModelCatalogue('opencode', 'p/a\n{\n  "variants": {"ponder": {}, "--help": {}}\n}\np/b\n{\n  "capabilities": {"reasoning": true}\n}\n');
+  const open = parseModelCatalogue('opencode', JSON.stringify({ data: [null, {},
+    { providerID: 'p', id: 'a', type: 'chat', variants: [{ id: 'ponder' }, { id: '--help' }, { id: 'hidden', disabled: true }] },
+    { providerID: 'p', id: 'b', capabilities: { reasoning: true } }] }));
   assert.deepEqual(open.models, ['p/a', 'p/b']);
   assert.deepEqual(open.efforts, { 'p/a': { default: null, levels: [{ value: 'ponder', description: '' }] } });
-  assert.deepEqual(parseModelCatalogue('opencode', 'p/a\np/b\n').efforts, {});
-  assert.deepEqual(parseModelCatalogue('opencode', 'p/a\n{\n broken\n}\np/b\n').efforts, {});
+  assert.throws(() => parseModelCatalogue('opencode', '{"data":{}}'));
+
 });
 
 const BASE = { text: '[FAI Browser] hello', model: 'p/model', filesDir: '/chat/files', root: '/chat',
@@ -66,7 +68,8 @@ test('effort arguments use argv on new and resumed turns; omission preserves the
     for (const conversationId of [null, 'conversation']) {
       const args = turnCommand(provider, { ...BASE, conversationId, effort: 'ponder' }).args;
       if (provider === 'codex') assert.ok(args.includes('model_reasoning_effort="ponder"'));
-      else assert.equal(args[args.indexOf(provider === 'claude' ? '--effort' : '--variant') + 1], 'ponder');
+      else if (provider === 'claude') assert.equal(args[args.indexOf('--effort') + 1], 'ponder');
+      else assert.equal(args[args.indexOf('-m') + 1], 'p/model#ponder');
       assert.deepEqual(turnCommand(provider, { ...BASE, conversationId }).args,
         turnCommand(provider, { ...BASE, conversationId, effort: null }).args);
     }
@@ -89,8 +92,9 @@ test('production source never adds a literal model or effort name from the captu
     words.add(model.resolvedModel);
     for (const value of model.supportedEffortLevels ?? []) words.add(value);
   }
-  for (const line of (await fixture('opencode-1.19.5.txt')).split('\n')) {
-    if (/^[^\s/]+\/\S+$/.test(line)) words.add(line);
+  for (const model of JSON.parse(await fixture('opencode-2.6.3.json')).data) {
+    words.add(`${model.providerID}/${model.id}`);
+    for (const variant of model.variants) words.add(variant.id);
   }
   const root = new URL('../', import.meta.url);
   const failures = [];
@@ -117,8 +121,7 @@ test('production source never adds a literal model or effort name from the captu
   assert.deepEqual(failures, [], 'Get model and effort values from the program, not a source literal. Baseline exceptions are documented beside the captures.');
 });
 
-test('OpenCode variant argument forms are decided by version without enabling 2.x chats', () => {
-  assert.deepEqual(opencodeModelArgs('p/model', 'ponder', 1), ['-m', 'p/model', '--variant', 'ponder']);
-  assert.deepEqual(opencodeModelArgs('p/model', 'ponder', 2), ['-m', 'p/model#ponder']);
-  assert.deepEqual(opencodeModelArgs('p/model', null, 2), ['-m', 'p/model']);
+test('OpenCode 2 variant selection is a single argv value', () => {
+  assert.deepEqual(opencodeModelArgs('p/model', 'ponder'), ['-m', 'p/model#ponder']);
+  assert.deepEqual(opencodeModelArgs('p/model', null), ['-m', 'p/model']);
 });

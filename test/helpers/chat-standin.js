@@ -5,10 +5,11 @@
 // `hold: true` a turn waits (its process running) until the test writes STANDIN_DIR/release, which it then removes.
 import { appendFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { join } from 'node:path';
 
 const [provider, ...args] = process.argv.slice(2);
-const DEFAULT_VERSIONS = { claude: '2.1.325 (Claude Code)', codex: '0.169.0', opencode: '1.19.5' };
+const DEFAULT_VERSIONS = { claude: '2.1.325 (Claude Code)', codex: '0.169.0', opencode: '2.6.3' };
 const dir = process.env.STANDIN_DIR;
 let control = {};
 try {
@@ -30,12 +31,50 @@ if ((provider === 'claude' && args[0] === 'auth') || (provider === 'codex' && ar
   process.exit(signedIn ? 0 : 1);
 }
 
-// Model lists and OpenCode's resolved config (spec #84 "Providers and models", decision #43). control.json:
-// `models` (the names listed), `listFail` (the list exits 1), `userServers` (OpenCode MCP servers in the user's
-// config), `configFail` (debug config exits 1). Each call is logged as {listing: args, env: OpenCode's settings}.
+// A disposable OpenCode private server: the runner reads the same API records as the installed CLI's UI.
+if (provider === 'opencode' && args[0] === 'serve') {
+  if (process.env.FAI_CHAT_TURN_TOKEN) {
+    log({ turnServer: process.pid });
+    if (control.detachedServer) {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      log({ grandchild: process.pid }); log({ grandchild: child.pid });
+    }
+  } else log({ listing: args, cwd: process.cwd(), configContent: process.env.OPENCODE_CONFIG_CONTENT });
+  if (control.initHang || control.initDescendants) {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    log({ discoveryPid: process.pid, discoveryChild: child.pid });
+  }
+  let requests = 0;
+  const server = http.createServer(async (req, res) => {
+    if (control.initHang) return;
+    const location = new URL(req.url, 'http://localhost');
+    if (location.searchParams.get('location[directory]') !== process.cwd()) { res.writeHead(400).end(); return; }
+    if (location.pathname === '/api/plugin') {
+      res.end(JSON.stringify({ data: requests++ < (control.emptyPlugins ?? 0) ? [] : [{ id: 'ready' }] }));
+      return;
+    }
+    if (control.listDelay) await new Promise(resolve => setTimeout(resolve, control.listDelay));
+    if (control.listFail) { res.writeHead(500).end(); return; }
+    const names = control.models ?? ['p/m', 'q/n'];
+    const catalogue = control.catalogue ?? JSON.stringify({ data: names.map(name => ({ providerID: name.split('/')[0],
+      id: name.slice(name.indexOf('/') + 1), type: 'chat', variants: [] })) });
+    if (control.splitUnicode) {
+      const bytes = Buffer.from(catalogue);
+      const index = bytes.indexOf(Buffer.from('é')) + 1;
+      res.write(bytes.subarray(0, index));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      res.end(bytes.subarray(index));
+    } else res.end(catalogue);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  out({ url: `http://127.0.0.1:${server.address().port}/` });
+  await new Promise(() => {});
+}
+
+// Model lists for the other programs. Each call is logged with its discovery arguments.
 const listing = (provider === 'codex' && args[0] === 'debug' && args[1] === 'models')
   || (provider === 'claude' && (args[0] === '--help' || args.includes('--input-format')))
-  || (provider === 'opencode' && (args[0] === 'models' || (args[0] === 'debug' && args[1] === 'config')));
+;
 if (listing) {
   if (args.includes('--input-format')) {
     let input = '';
@@ -51,12 +90,6 @@ if (listing) {
   }
   log({ listing: args, cwd: process.cwd(), configContent: process.env.OPENCODE_CONFIG_CONTENT ?? null,
     noProjectConfig: process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? null });
-  if (provider === 'opencode' && args[0] === 'debug') {
-    if (control.configFail) process.exit(1);
-    out({ $schema: 'https://opencode.ai/config.json', provider: { custom: { options: { apiKey: 'never-kept' } } },
-      mcp: Object.fromEntries((control.userServers ?? []).map(name => [name, { type: 'local', command: ['x'] }])) });
-    process.exit(0);
-  }
   if (control.listFail) {
     process.stderr.write('could not list\n');
     process.exit(1);
@@ -97,6 +130,20 @@ const token = process.env.FAI_CHAT_TURN_TOKEN ?? null;
 log({ args, cwd: process.cwd(), token, xdg: process.env.XDG_CONFIG_HOME ?? null,
   configContent: process.env.OPENCODE_CONFIG_CONTENT ?? null,
   faiSecret: Object.keys(process.env).filter(name => /^FAI_/.test(name) && !['FAI_HOME', 'FAI_CHAT_TURN_TOKEN'].includes(name)) });
+if (control.realMcp) {
+  const { spawnMcp } = await import('./mcp-harness.js');
+  const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).mcp.servers.fai;
+  const mcp = spawnMcp({ ...process.env, FAI_MCP_APPROVAL_WAIT_MS: '1000', FAI_DAEMON_PORT: String(control.mcpPort) },
+    { bin: config.command[0], args: config.command.slice(1) });
+  await mcp.request('initialize', { protocolVersion: '2025-11-25', capabilities: {},
+    clientInfo: { name: 'opencode', version: '2.6.3' } });
+  mcp.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const meta = { 'ai.opencode/sessionID': 'ses_disposablechatidentity' };
+  log({ mcpStatus: await mcp.callTool('fai_browser_status', {}, { meta }) });
+  const inviteId = /invite (inv-[a-z0-9]+)\)/.exec(args.at(-1))?.[1];
+  if (inviteId) log({ mcpJoined: await mcp.callTool('fai_browser_open', { inviteId }, { meta }) });
+  await mcp.close();
+}
 if (control.hold) {
   await new Promise(resolve => {
     const timer = setInterval(() => {
@@ -115,11 +162,22 @@ const conversation = control.conversation ?? `conv-${provider}`;
 const turnIndex = args.includes('--resume') || args.includes('resume') || args.includes('--session') ? 2 : 1;
 const answer = `answer ${turnIndex} from ${provider}`;
 
-if (mode === 'hang') {
+if (control.outputFixture) {
+  const bytes = readFileSync(control.outputFixture);
+  for (let offset = 0; offset < bytes.length; offset += control.chunkSize ?? bytes.length) {
+    process.stdout.write(bytes.subarray(offset, offset + (control.chunkSize ?? bytes.length)));
+    if (control.chunkSize) await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  if (control.outputHold) await new Promise(() => {});
+  process.exit(control.outputExit ?? 0);
+}
+if (mode === 'hang' || mode === 'orphan') {
   // A child of its own, like the MCP server a real program starts: Stop must end it too.
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  log({ grandchild: child.pid });
+  const child = control.detachedServer && args.includes('--server') ? null
+    : spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: control.detachedServer === true });
+  if (child) log({ grandchild: child.pid });
   if (provider === 'claude') out({ type: 'system', subtype: 'init', session_id: conversation, model: 'stand-in-model' });
+  if (mode === 'orphan') process.exit(0);
   setInterval(() => {}, 1000);
 } else if (mode === 'stderr') {
   process.stderr.write(control.stderr ?? 'sandbox could not start\n');
@@ -152,7 +210,7 @@ if (mode === 'hang') {
 } else {
   out({ type: 'step_start', sessionID: conversation, part: { type: 'step-start' } });
   if (mode === 'fail') {
-    out({ type: 'error', sessionID: conversation, error: { name: 'APIError', data: { message: control.error } } });
+    out({ type: 'error', sessionID: conversation, error: { type: 'api', message: control.error } });
     process.exit(1);
   }
   out({ type: 'text', sessionID: conversation, part: { type: 'text', text: answer } });

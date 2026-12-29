@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { buildFirefox, GECKO_ID } from '../scripts/build-firefox.mjs';
 import { headlessEnv } from '../scripts/headless-env.mjs';
 import { Marionette } from '../scripts/marionette.mjs';
+import { parseModelCatalogue } from '../src/chat-providers.js';
 import { CLAUDE_AGENT, CONVERSATION, fakeChromeSource, scenarios } from './helpers/chat-panel-fake.js';
 import { contrastFailures, namedControls } from './helpers/panel-checks.js';
 
@@ -239,4 +240,26 @@ test('Firefox: effort capabilities, settings default, next message and stale/abs
   assert.deepEqual(await run(`return (${contrastFailures})();`), []);
   await choose('[data-setting="model-codex"]', 'p/plain');
   await until('return !document.querySelector(\'[data-setting="effort-codex"]\');');
+});
+
+test('Firefox: captured OpenCode 2 models and variants send through the existing panel protocol', { skip }, async () => {
+  const raw = await readFile(new URL('./fixtures/chat-effort/opencode-2.6.3-custom.json', import.meta.url), 'utf8');
+  const catalogue = parseModelCatalogue('opencode', raw);
+  const model = 'fixture/probe';
+  const variant = catalogue.efforts[model].levels[0].value;
+  await panel({ ...scenarios()['first-open'], models: { opencode: catalogue.models },
+    efforts: { opencode: catalogue.efforts }, reply: 'Bonjour café.',
+    settings: { ...SETTINGS, defaultProvider: 'opencode', models: { ...SETTINGS.models, opencode: model } } });
+  await until('return !!document.querySelector(\'[aria-label="Effort for this chat"]\');');
+  assert.equal(await run('return document.querySelector(\'[aria-label="Model for this chat"]\').value;'), model);
+  await run(`const effort = document.querySelector('[aria-label="Effort for this chat"]');
+    effort.value = ${JSON.stringify(variant)}; effort.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('text').value = 'Read this tab'; document.getElementById('composer').requestSubmit();`);
+  await until("return globalThis.__sent.some(message => message.type === 'chat_send');");
+  const sent = await run("return globalThis.__sent.find(message => message.type === 'chat_send');");
+  assert.deepEqual([sent.provider, sent.model, sent.effort], ['opencode', model, variant]);
+  await until("return document.getElementById('messages').textContent.includes('Bonjour café.');");
+  assert.equal(await run("return document.querySelectorAll('#messages code, #messages pre').length;"), 0);
+  await panel(scenarios()['no-provider']);
+  await until("return document.body.textContent.includes('OpenCode 2 or later is needed for FAI chats.');");
 });
