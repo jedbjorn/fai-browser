@@ -926,25 +926,33 @@ async function showApproval() {
 // The tab the per-tab badge text was last set on (cleared when the session ends or moves).
 let badgeTabId = null;
 
-// On the driven tab only (per-tab text, seen while it is the selected tab): ON while its session is active, Ⅱ while
-// paused. Everywhere: ? while a tab request waits for the user, Ⅱ for another paused request, else empty.
+// On the driven tab only: … until an invited agent joins, ON while active after a join (or an ordinary approval),
+// Ⅱ while paused. Everywhere: ? while a tab request waits for the user, Ⅱ for another paused request, else empty.
 function updateBadge() {
   let text = '';
   let title = 'FAI Browser';
   const pendingCount = requests.filter(item => (item.state === 'pending' || (item.ask && item.state !== 'pending' && !askBundled(item)))
     && here(item)).length;
   const live = session && ['active', 'paused'].includes(session.status) ? session : null;
-  const tabText = live ? (live.status === 'active' ? 'ON' : 'Ⅱ') : null;
+  const invite = live ? requests.find(item => item.requestId === live.requestId)?.invite : null;
+  const waiting = (live?.inviteId || invite) && invite?.state !== 'joined';
+  const tabText = live ? (live.status === 'active' ? waiting ? '…' : 'ON' : 'Ⅱ') : null;
+  if (live?.status === 'active' && (live.inviteId || invite)) {
+    const who = invite?.session ? inviteAgentLabel(invite.session) : 'your agent';
+    title = waiting ? `FAI Browser: Waiting for ${who}` : 'FAI Browser: Agent joined';
+  }
   try {
     if (badgeTabId !== null && badgeTabId !== live?.tabId) {
       // null clears the tab's own text, so it shows the global text again.
       ignore(chrome.action.setBadgeText({ tabId: badgeTabId, text: null }));
+      ignore(chrome.action.setTitle?.({ tabId: badgeTabId, title: 'FAI Browser' }));
     }
     // Kept in storage.session too: per-tab text outlives this worker, so the next one clears it (unmarkLeftover).
     if (badgeTabId !== (live ? live.tabId : null)) ignore(chrome.storage.session?.set?.({ badgeTab: live ? live.tabId : null }));
     badgeTabId = live ? live.tabId : null;
     if (live) {
       ignore(chrome.action.setBadgeText({ tabId: live.tabId, text: tabText }));
+      ignore(chrome.action.setTitle?.({ tabId: live.tabId, title }));
     }
   } catch {
     // The action API is unavailable in some test contexts.
@@ -1162,7 +1170,10 @@ async function unmark(target) {
 function unmarkLeftover() {
   markChain = markChain.then(async () => {
     const { markedTab, badgeTab } = (await chrome.storage.session?.get?.(['markedTab', 'badgeTab'])) ?? {};
-    if (Number.isInteger(badgeTab) && badgeTab !== badgeTabId) ignore(chrome.action.setBadgeText({ tabId: badgeTab, text: null }));
+    if (Number.isInteger(badgeTab) && badgeTab !== badgeTabId) {
+      ignore(chrome.action.setBadgeText({ tabId: badgeTab, text: null }));
+      ignore(chrome.action.setTitle?.({ tabId: badgeTab, title: 'FAI Browser' }));
+    }
     if (!chrome.tabGroups || !chrome.tabs.group) return;
     await loadArms();
     const ids = Number.isInteger(markedTab?.tabId) ? new Set([markedTab.tabId, ...(markedTab.tabIds ?? [])]) : new Set();
@@ -1316,7 +1327,7 @@ function reconcileSites() {
       await chrome.storage.local.set({ rememberedSites: remembered });
     }
     const keep = new Set([...remembered.map(entry => sitePattern(entry.root)),
-      ...pendingPatterns, ...[...armed.values()].flatMap(arm => arm.patterns ?? []),
+      ...pendingPatterns, ...[...inviteIntents.values()].map(intent => intent.pattern), ...[...armed.values()].flatMap(arm => arm.patterns ?? []),
       ...[...modalIntents.values()].filter(intent => armed.get(intent.arm.tabId) === intent.arm && Date.now() - intent.arm.at <= ARM_MS)
         .flatMap(intent => [intent.pattern, ...(intent.extraPatterns ?? [])])]);
     for (const [pattern, at] of recentGrants) {
@@ -1344,6 +1355,9 @@ function reconcileSites() {
 }
 
 // The daemon's agent list as the popup may show it: names, repo folder names and states only.
+const WAKE_REASONS = ['ok', 'wakes_off', 'claude_no_messaging', 'claude_channel_unbound',
+  'codex_not_found', 'codex_no_thread', 'codex_no_queue', 'opencode_no_plugin', 'opencode_version',
+  'opencode_channel_unbound', 'pi_no_extension', 'pi_channel_unbound', 'pi_windows', 'unknown_host'];
 const AGENT_HOSTS = ['claude', 'codex', 'opencode', 'pi', 'unknown'];
 function cleanAgents(data) {
   const text = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
@@ -1353,6 +1367,7 @@ function cleanAgents(data) {
       repo: text(item.repo, 60) || 'unknown', lastActiveAt: text(item.lastActiveAt, 40) || null,
       startedAt: text(item.startedAt, 40) || null,
       wake: ['claude-socket', 'codex-queue', 'opencode-plugin', 'pi-socket', 'fai-chat'].includes(item.wake) ? item.wake : 'none',
+      ...(WAKE_REASONS.includes(item.wakeReason) ? { wakeReason: item.wakeReason } : {}),
       ready: item.ready !== false }));
   return { sessions };
 }
@@ -4459,7 +4474,8 @@ async function bindSession(message, given) {
     sites,
     patterns,
     // The invite this session came from (the popup's Invite click), until an agent joins it.
-    ...(invite && typeof data.invite?.inviteId === 'string' ? { inviteId: data.invite.inviteId } : {}),
+    ...((data.invite?.inviteId ?? request?.invite?.inviteId)
+      ? { inviteId: data.invite?.inviteId ?? request.invite.inviteId } : {}),
   };
   if (session.scope !== 'domain') {
     session.sites = [];
@@ -4493,6 +4509,12 @@ async function bindSession(message, given) {
   // A permission granted for this approval that the session does not use (declined scope, narrowed lease) goes now.
   if (askedPatterns.length && session.scope !== 'domain') ignore(reconcileSites());
   await setStatus('active');
+  // Save ordering in the worker too: the site prompt may have destroyed the inviting popup.
+  if (invite?.sessionId && data.invite?.session?.sessionId === invite.sessionId) {
+    const [agent] = cleanAgents({ sessions: [data.invite.session] }).sessions;
+    const { sessionId, host, repo } = agent;
+    ignore(chrome.storage.local.set({ lastInvitedAgent: { sessionId, host, repo } }));
+  }
   // Test site: the dev-log and dialog hook for this session's origins (armDevHooks), never at another level.
   if (cleanLevel(level) === 'testing') ignore(armDevHooks(session));
   else if (previous?.devHooks) ignore(disarmDevHooks());
@@ -4997,20 +5019,139 @@ function fromToolbarPopup(sender) {
     && !sender.url.includes('window=1') && !sender.tab;
 }
 
-// The popup's Invite click: the active tab of the popup's window, under the activeTab grant the toolbar click gave.
-async function inviteAgent(message) {
+// Keep the exact click through popup closure. Other FAI permission clicks cancel overlapping intents before
+// asking; otherwise an exact host addition can finish the click, including access allowed in browser settings.
+const inviteIntents = new Map();
+const usedInviteIntents = new Set();
+const inviteRecords = Object.create(null);
+let inviteSave = Promise.resolve();
+function saveInviteRecords() {
+  const snapshot = JSON.parse(JSON.stringify(inviteRecords));
+  inviteSave = inviteSave.then(() => chrome.storage.session.set({ pendingInvites: snapshot }));
+  return inviteSave;
+}
+const inviteRecovery = Promise.resolve(chrome.storage.session?.get?.(['pendingInvites']) ?? {}).then(saved => {
+  for (const [id, record] of Object.entries(saved.pendingInvites ?? {})) {
+    usedInviteIntents.add(id);
+    inviteRecords[id] = record;
+    if (!record || record.deadline <= Date.now() || !['awaiting', 'granted'].includes(record.state)) continue;
+    if (record.message?.intentId !== id || !Number.isInteger(record.message.tabId)) continue;
+    inviteRecords[id] = record;
+    ignore(inviteAgent(record.message, record));
+  }
+}).catch(() => {});
+
+const INVITE_CHANGED = 'This tab closed or left its origin. Nothing was approved. Open the popup again.';
+
+function cancelOverlappingInvites(patterns, except = null) {
+  const overlaps = (pattern, origin) => {
+    if (['<all_urls>', 'https://*/*', 'http://*/*'].includes(pattern)) return pattern === '<all_urls>' || origin.startsWith(pattern.split('*')[0]);
+    const match = /^(https?):\/\/(\*\.)?([^/]+)\/\*$/.exec(pattern);
+    if (!match) return false;
+    const url = new URL(origin);
+    return url.protocol === `${match[1]}:` && (url.hostname === match[3] || Boolean(match[2] && url.hostname.endsWith(`.${match[3]}`)));
+  };
+  for (const [id, intent] of inviteIntents) if (id !== except && patterns.some(pattern => overlaps(pattern, intent.origin))) {
+    endInviteIntent(intent, 'Another site-access request replaced this invite. Nothing was approved.');
+  }
+}
+
+function inviteAgentLabel(agent) {
+  const host = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }[agent?.host] ?? 'Agent';
+  return `${host} · ${String(agent?.repo ?? 'unknown')}`;
+}
+
+function endInviteIntent(intent, message) {
+  intent.error = new Error(message);
+  if (intent.record) { intent.record.state = 'cancelled'; ignore(saveInviteRecords()); }
+  intent.answer(false);
+}
+
+async function checkInviteAccess(intent) {
+  if (intent.answered && !intent.error && await hasSitePermission([intent.pattern])) intent.answer(true);
+}
+
+// The popup's Invite click: check the shown tab now, and again immediately before and after the lease is bound.
+async function inviteAgent(message, restored = null) {
   const level = cleanLevel(message.level);
   if (!level) throw new Error('Choose Use or Act for the invite.');
-  if (!connected) await waitForAttempt(CONNECT_WAIT_MS);
-  if (!connected) throw new Error('Connect to the FAI service first.');
-  const sessionId = typeof message.sessionId === 'string' && message.sessionId ? message.sessionId.slice(0, 64) : null;
-  const text = typeof message.text === 'string' ? message.text.slice(0, 500) : '';
-  // The tab the user saw in the popup, checked against the active tab before anything is bound (startSession).
   if (!Number.isInteger(message.tabId) || typeof message.origin !== 'string') throw new Error('Open the popup on the tab to invite to.');
-  await startSession({ type: 'start', level,
-    automaticPopups: message.automaticPopups === AUTOMATIC_POPUPS_POLICY ? AUTOMATIC_POPUPS_POLICY : null,
-    invite: { sessionId, text, tabId: message.tabId, origin: message.origin } });
-  return { inviteId: session?.inviteId ?? null, requestId: session?.requestId ?? null };
+  const intentId = typeof message.intentId === 'string' ? message.intentId.slice(0, 100) : null;
+  if (!restored && intentId && (usedInviteIntents.has(intentId) || Object.hasOwn(inviteRecords, intentId))) throw new Error('This invite click was already used.');
+  if (intentId) {
+    usedInviteIntents.add(intentId);
+    if (usedInviteIntents.size > 200) usedInviteIntents.delete(usedInviteIntents.values().next().value);
+  }
+  let answer;
+  const access = new Promise(resolve => { answer = resolve; });
+  const intent = { tabId: message.tabId, origin: message.origin, level,
+    sessionId: typeof message.sessionId === 'string' && message.sessionId ? message.sessionId.slice(0, 64) : null,
+    text: typeof message.text === 'string' ? message.text.slice(0, 500) : '', at: restored?.at ?? Date.now(), answer, error: null,
+    answered: restored?.state === 'granted', record: restored,
+    pattern: taskOriginPattern(message.origin) };
+  intent.record ??= { message: { ...message }, at: intent.at, deadline: intent.at + SITE_ACCESS_WAIT_MS, state: 'awaiting' };
+  if (intentId) {
+    for (const previous of inviteIntents.values()) if (previous.tabId === intent.tabId) {
+      endInviteIntent(previous, 'A newer invite replaced this click. Nothing was approved.');
+    }
+    inviteIntents.set(intentId, intent);
+  }
+  const releaseOrigin = globalThis.faiCompat?.holdOrigin?.(intent.origin);
+  try {
+    const waitMs = restored ? restored.deadline - intent.at : await siteAccessWaitMs();
+    if (intentId) {
+      if (!restored) intent.record.deadline = intent.at + waitMs;
+      inviteRecords[intentId] = intent.record;
+      await saveInviteRecords();
+    }
+    const owns = () => {
+      if (intent.error) throw intent.error;
+      if (intentId && inviteIntents.get(intentId) !== intent) throw new Error('A newer invite replaced this click. Nothing was approved.');
+    };
+    const needsAccess = intentId && (approvalTabMode(level) === 'multiple'
+      || Boolean(chrome.runtime.getManifest?.()?.browser_specific_settings?.gecko));
+    const guard = async (requireAccess = false) => {
+      owns();
+      if (Date.now() - intent.at >= waitMs) throw new Error(POPUP_GAVE_UP);
+      if (requireAccess && needsAccess && !await hasSitePermission([intent.pattern])) {
+        throw new Error('Browser site access was not granted. Nothing was approved.');
+      }
+      const tab = await chrome.tabs.get(intent.tabId).catch(() => null);
+      owns();
+      if (Date.now() - intent.at >= waitMs) throw new Error(POPUP_GAVE_UP);
+      if (!tab || tab.incognito || originOf(tab.url ?? '') !== intent.origin
+        || (tab.pendingUrl && originOf(tab.pendingUrl) !== intent.origin)) throw new Error(INVITE_CHANGED);
+      return tab;
+    };
+    const [active] = restored ? [await chrome.tabs.get(intent.tabId)] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (active?.id !== intent.tabId || originOf(active?.url ?? '') !== intent.origin) {
+      throw new Error('This tab changed since the popup opened. Nothing was shared: open the popup again.');
+    }
+    await guard();
+    if (needsAccess) {
+      await checkInviteAccess(intent);
+      const result = await boundedAccess(access, Math.max(0, waitMs - (Date.now() - intent.at)));
+      if (intent.error) throw intent.error;
+      if (result.timedOut) throw new Error(POPUP_GAVE_UP);
+      if (!result.granted || !await hasSitePermission([intent.pattern])) {
+        throw new Error('Browser site access was not granted. Nothing was approved.');
+      }
+    }
+    if (!connected) await waitForAttempt(CONNECT_WAIT_MS);
+    if (!connected) throw new Error('Connect to the FAI service first.');
+    const tab = await guard(true);
+    if (intent.record) { intent.record.state = 'binding'; await saveInviteRecords(); }
+    owns();
+    await startSession({ type: 'start', level,
+      automaticPopups: message.automaticPopups === AUTOMATIC_POPUPS_POLICY ? AUTOMATIC_POPUPS_POLICY : null,
+      invite: { sessionId: intent.sessionId, text: intent.text, tabId: intent.tabId, origin: intent.origin } },
+    { ...tab, approvalGuard: () => guard(true) });
+    return { inviteId: session?.inviteId ?? null, requestId: session?.requestId ?? null };
+  } finally {
+    if (intentId && inviteIntents.get(intentId) === intent) inviteIntents.delete(intentId);
+    if (intent.record) { intent.record.state = 'done'; ignore(saveInviteRecords()); }
+    releaseOrigin?.();
+  }
 }
 
 // A bounded timer for explicit pointer actions, independent of debugger permission and page visibility. Sender
@@ -5087,7 +5228,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   (async () => {
     let note = null;
-    if (message.type === 'arm_begin') {
+    if (message.type === 'site_access_begin') {
+      await inviteRecovery;
+      cancelOverlappingInvites(Array.isArray(message.patterns) ? message.patterns.filter(item => typeof item === 'string') : [], message.intentId);
+    } else if (message.type === 'arm_begin') {
       modalSender(message, sender);
       const intent = modalIntents.get(message.tabId);
       if (!intent || intent.token !== message.token || armed.get(message.tabId) !== intent.arm) throw new Error(ARM_DECLINED);
@@ -5226,8 +5370,24 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       // "Invite agent": only the toolbar popup's click creates an invite (never a page, a content script or the
       // approval window); the daemon accepts it only over this paired channel.
       if (!fromToolbarPopup(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
+      await inviteRecovery;
       const invited = await inviteAgent(message);
       return { ...popupState(), invited };
+    } else if (message.type === 'invite_access') {
+      if (!fromToolbarPopup(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
+      await inviteRecovery;
+      const intent = inviteIntents.get(message.intentId);
+      if (intent && !intent.error) {
+        if (message.granted === true) {
+          intent.answered = true;
+          if (intent.record.state === 'awaiting') {
+            intent.record.state = 'granted';
+            await saveInviteRecords();
+          }
+          await checkInviteAccess(intent);
+        }
+        else endInviteIntent(intent, 'Browser site access was not granted. Nothing was approved.');
+      }
     } else if (message.type === 'invite_cancel') {
       if (!fromToolbarPopup(sender)) throw new Error('Cancel an invite from the FAI Browser popup.');
       if (typeof message.inviteId !== 'string' && typeof message.requestId !== 'string') throw new Error('No invite to cancel');
@@ -5387,16 +5547,22 @@ chrome.action?.onClicked?.addListener(tab => {
   ignore(chrome.action.openPopup?.());
 });
 
-chrome.tabs.onRemoved?.addListener(tabId => {
+chrome.tabs.onRemoved?.addListener(async tabId => {
+  await inviteRecovery;
   // An invited tab closed before an agent joined: the invite is revoked (the daemon ignores this once joined).
   if (session?.inviteId && tabId === session.homeTabId && connected) {
     ignore(send('invite_cancel', { inviteId: session.inviteId, reason: 'tab_closed' }));
   }
   endChatInvite(tabId, 'tab_closed');
+  for (const intent of inviteIntents.values()) if (intent.tabId === tabId) endInviteIntent(intent, INVITE_CHANGED);
   if (session?.status !== 'active' || !leaseTab(tabId)) return;
   if (!leaseTabClosed(tabId)) endSession('paused', 'tab_changed');
 });
-chrome.tabs.onUpdated?.addListener((tabId, info) => {
+chrome.tabs.onUpdated?.addListener(async (tabId, info) => {
+  await inviteRecovery;
+  for (const intent of inviteIntents.values()) {
+    if (intent.tabId === tabId && info.url && originOf(info.url) !== intent.origin) endInviteIntent(intent, INVITE_CHANGED);
+  }
   if (info.url && chatInvites.has(tabId) && originOf(info.url) !== chatInvites.get(tabId).origin) {
     endChatInvite(tabId, 'origin_changed');
   }
@@ -5495,7 +5661,7 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 });
 
 // A host permission the popup just obtained for an approval in progress (see recentGrants).
-chrome.permissions?.onAdded?.addListener?.(added => {
+chrome.permissions?.onAdded?.addListener?.(async added => {
   for (const pattern of added?.origins ?? []) {
     if (managedPattern(pattern)) recentGrants.set(pattern, Date.now());
     const modal = [...modalIntents.values()].find(intent => intent.owned && intent.started && Date.now() - intent.started < ARM_MS && intent.pattern === pattern);
@@ -5507,6 +5673,14 @@ chrome.permissions?.onAdded?.addListener?.(added => {
     }));
   }
   openFromIntent(added?.origins ?? []);
+  await inviteRecovery;
+  for (const intent of inviteIntents.values()) {
+    if (intent.error || !['awaiting', 'granted'].includes(intent.record.state) || added?.origins?.length !== 1 || added.origins[0] !== intent.pattern) continue;
+    intent.answered = true;
+    intent.record.state = 'granted';
+    await saveInviteRecords();
+    await checkInviteAccess(intent);
+  }
 });
 
 chrome.runtime.onStartup?.addListener(() => connect());

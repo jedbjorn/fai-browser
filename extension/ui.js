@@ -89,15 +89,19 @@ export const TESTING_WARNING = 'For your test sites only. The agent may log in, 
  * a request. It must be called synchronously in the click handler (nothing awaited before it) to count as a user
  * gesture. `scope` is the card's site choice (or null); `intent` also tells the worker to open the page itself when the
  * permission arrives (Chrome's prompt can close the popup first). Resolves `{ blocked }` when a remembered grant is
- * still being ended, else `{ domain, granted: Promise<boolean> }`.
+ * still being ended, else `{ domain, granted: Promise<boolean> }`. `invite` sends the clicked invite before asking,
+ * with `reply` for the worker's eventual outcome. Other prompts announce their patterns before requesting access.
  */
-export function askSiteAccess(scope, { requestId, level, intent = false, approve = false, origins = [], tabMode = 'single' }) {
+export function askSiteAccess(scope, { requestId, level, intent = false, approve = false, origins = [], tabMode = 'single', invite = null }) {
   const domain = scope?.value() === 'domain';
   const kind = scope?.prompt()?.kind;
   let granted = Promise.resolve(false);
   // Firefox build only: the request's exact origins too, in the same prompt (see exactOriginPatterns).
   const exact = exactOriginPatterns(origins, { gecko: GECKO_BUILD || tabMode === 'multiple' });
-  const intentId = intent ? `open-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : null;
+  const intentId = intent || invite ? `${invite ? 'invite' : 'open'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : null;
+  const reply = invite ? chrome.runtime.sendMessage({ type: 'invite', ...invite, intentId }) : null;
+  if (exact.length || domain) chrome.runtime.sendMessage({ type: 'site_access_begin', intentId,
+    patterns: [...(domain ? scope.patterns : []), ...exact] }).catch(() => {});
   if (intent) {
     chrome.runtime.sendMessage({ type: 'intent', intentId, requestId, level, approve,
       scope: domain ? 'domain' : 'origin', patterns: [...(domain ? scope.patterns : []), ...exact] }).catch(() => {});
@@ -113,11 +117,15 @@ export function askSiteAccess(scope, { requestId, level, intent = false, approve
     // The worker tracks what this extension requested (it never removes a site the user allowed by hand).
     if (kind !== 'granted') chrome.runtime.sendMessage({ type: 'track', patterns: scope.patterns }).catch(() => {});
   }
+  if (invite && exact.length) granted = granted.then(ok => {
+    chrome.runtime.sendMessage({ type: 'invite_access', intentId, granted: ok }).catch(() => {});
+    return ok;
+  });
   if (intent) granted = granted.then(ok => {
     if (!ok) chrome.runtime.sendMessage({ type: 'intent_cancel', intentId, requestId }).catch(() => {});
     return ok;
   });
-  return { blocked: false, domain, granted, intentId, requestId };
+  return { blocked: false, domain, granted, intentId, requestId, reply };
 }
 
 // Firefox ends activeTab at a tab's first navigation (Chrome keeps it until the tab leaves the origin), so in the
@@ -163,7 +171,9 @@ export async function allSitesGranted() {
 /** Asks the browser for every-site access (inside a click); resolves whether it is granted. */
 export async function requestAllSites() {
   try {
-    return await chrome.permissions.request(allSitesPermission());
+    const permission = allSitesPermission();
+    chrome.runtime.sendMessage({ type: 'site_access_begin', patterns: permission.origins }).catch(() => {});
+    return await chrome.permissions.request(permission);
   } catch {
     return false;
   }
