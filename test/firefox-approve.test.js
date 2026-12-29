@@ -675,7 +675,9 @@ for (const decision of ['use', 'deny', 'ineligible-close', 'eligible-close', 're
     return;
   }
   const selector = decision === 'ineligible-close' ? '.close-current-tab:not(:disabled)' : ['use', 'release'].includes(decision) ? '.approve-request[data-level=read-only]:not(:disabled)' : '.deny-request:not(:disabled)';
-  const found = await ctx.marionette.send('WebDriver:FindElement', { using: 'css selector', value: selector });
+  // The card enables its buttons after its settle period, which a slow runner can stretch past the sleep above.
+  const found = await until(() => ctx.marionette.send('WebDriver:FindElement', { using: 'css selector', value: selector }));
+  assert.ok(found, `${selector} never became available`);
   await ctx.marionette.send('WebDriver:ElementClick', { id: Object.values(found.value ?? found)[0] });
   if (['use', 'release'].includes(decision)) {
     await until(async () => await allowPrompt(ctx) || (await ctx.stateOf(created.requestId))?.state === 'active');

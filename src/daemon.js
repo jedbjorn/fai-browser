@@ -1,3 +1,6 @@
+import { PrintSpool } from './print-spool.js';
+import { launcherPaths } from './launcher/dirs.js';
+import { finalizeDownload } from './browser-files.js';
 // The FAI Browser daemon: one loopback HTTP server shared by agent clients (/v1/*) and the extension (everything
 // else, handled by the hub). It owns tab requests and leases, acts, traces, retention and the
 // pairing secret. See the Phase 2 design, sections 1 and 2.
@@ -444,6 +447,17 @@ const APPROVAL_REMEDIES = Object.freeze({
 export function createDaemon(options = {}) {
   const env = options.env ?? process.env;
   const paths = homePaths({ home: options.home, env });
+  let printSettings=null, printConnected=false;
+  const refreshPrintSettings=async()=>{
+    printSettings=await readFile(launcherPaths({env}).state,'utf8').then(JSON.parse,()=>null);
+    return printSettings;
+  };
+  const printSpool = new PrintSpool({...env,FAI_HOME:paths.home},{
+    authorize:async()=>printConnected && printSettings?.silentPrint===true,
+    onSave:async({requestId,by,...item})=>{
+      if(printSettings?.browserId)hub?.publishSaves?.(printSettings.browserId,requestId,[{...item,...(by==='page'?{by}: {})}]);
+    },
+  });
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
   const version = options.version ?? DAEMON_VERSION;
@@ -2262,6 +2276,14 @@ export function createDaemon(options = {}) {
   }
 
   function onHelloEvent(event) {
+    if(event.browserId===printSettings?.browserId)printSpool.job=null;
+    // Replayed metadata contains no paths; an event page reconnecting after a user print can still show the save.
+    refreshPrintSettings().then(settings=>{
+      if(settings?.browserId===event.browserId && settings?.silentPrint===true){
+        printConnected=true;printSpool.job=null;
+        for(const {requestId,by,...item} of printSpool.records)hub?.publishSaves?.(event.browserId,requestId,[{...item,...(by==='page'?{by}: {})}]);
+      }
+    }).catch(()=>{});
     if (event.settings !== undefined) applySettings(event.settings, event.browserId);
     const reply = endSession => replyTo(event, {
       mode: 'daemon',
@@ -2334,6 +2356,33 @@ export function createDaemon(options = {}) {
       // An approval event is its own `approval` line (onApprovalEvent).
       if (event?.type !== 'approval') log('hub_event', { type: event?.type });
       switch (event?.type) {
+        case 'file_print': {
+          (async () => {
+            const settings = await refreshPrintSettings();
+            if (!settings?.browserId || settings.browserId !== event.browserId || settings.silentPrint !== true) return replyTo(event,{silent:false});
+            printConnected=true;
+            const record = findByLease(event.leaseId);
+            if (event.op === 'begin') {
+              if (!record || !sameBrowser(record,event.browserId) || !['full','testing'].includes(record.grant?.level)) return replyTo(event,{silent:true});
+              return replyTo(event,{silent:true,token:await printSpool.open(record.requestId,event.tab)});
+            }
+            if (event.op === 'cancel' && printSpool.job?.token===event.token) printSpool.job=null;
+            if (event.op === 'mark') printSpool.mark(event.token);
+            if (event.op === 'page') {printSpool.pageTab = event.tab;printSpool.pageRequestId=record?.requestId;}
+            if (event.op === 'close' && printSpool.job?.token === event.token && !printSpool.job.marked) printSpool.job=null;
+            await printSpool.tick();
+            const saved=event.token && printSpool.completed?.token===event.token ? printSpool.completed.saved : null;
+            const saves=printSpool.records.filter(item=>(item.by==='page' && !item.requestId) || item.requestId===record?.requestId).map(({requestId,by,...item})=>({...item,...(by==='page'?{by}: {})}));
+            replyTo(event,{silent:true,...(saved?{saved}:{}),saves});
+          })().catch(()=>replyTo(event,{silent:false}));
+          return;
+        }
+        case 'download_receipt': {
+          const record = findByLease(event.leaseId);
+          if (!record || !sameBrowser(record, event.browserId) || !['full', 'testing'].includes(record.grant?.level)) return replyTo(event, {});
+          finalizeDownload(event.item, { ...env, FAI_HOME: paths.home }).then(value => replyTo(event, value), () => replyTo(event, {}));
+          return;
+        }
         case 'lease':
           return onLeaseEvent(event);
         case 'lease_level':
@@ -2349,6 +2398,7 @@ export function createDaemon(options = {}) {
         case 'update':
           return onUpdateEvent(event);
         case 'disconnected':
+          if(event.browserId===printSettings?.browserId){printConnected=false;printSpool.job=null;}
           onDisconnected(event);
           return changed();
         case 'connected':
@@ -4000,6 +4050,7 @@ export function createDaemon(options = {}) {
     if (closing) return closing;
     closing = (async () => {
       shuttingDown = true;
+      await printSpool.close();
       updates.stop();
       clearInterval(sweepTimer);
       // Running chat turns stop with the daemon (spec #84).

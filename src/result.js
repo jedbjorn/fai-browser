@@ -7,6 +7,7 @@
 // Two shapes: the full in-memory runtime result (createResult, written to trace.json by writeRun) and the lean
 // agent result (agentResult) that CLI stdout and toAgentResult return and MCP summarizes as readable text. The lean result has
 // no per-step observations, screenshots, probabilities or control bounds; they stay in the trace.
+import { saveEvidence, saveHistory } from './saves.js';
 import { buildDigest, recordsOf, scoreBlocks } from './digest.js';
 import { ratingValue } from './facts.js';
 import { siteRoot } from './origins.js';
@@ -178,6 +179,37 @@ const OUTCOMES = {
     reason: 'The point is outside the screenshot or the viewport',
     message: 'The point is off the image. Coordinates are pixels of the screenshot of that revision (see image: '
       + 'width and height); observe again with returnImages "final" and pick a point inside it.',
+  },
+  save_requires_act: {
+    status: 'needs_user', who: 'user', reason: 'Saving files requires Act',
+    message: 'Ask the user for Act to save a file, then choose the offered save action.',
+  },
+  print_pending: {
+    status: 'needs_host', who: 'host', reason: 'A PDF is still being written',
+    message: 'A PDF is still being written. Observe again for completion; do not start another save.',
+  },
+  page_print: {
+    status: 'needs_host', who: 'host', reason: 'The page started printing for the user',
+    message: 'The page started printing a PDF for the user. Observe again for completion. Ask for Act to save for the agent.',
+  },
+  save_pending: {
+    status: 'needs_user', who: 'user', reason: 'A PDF save dialog is still open',
+    message: 'Ask the user to finish or cancel the PDF save dialog, then observe again. Do not start another save.',
+  },
+  save_cancelled: {
+    status: 'needs_host', who: 'host', reason: 'The user cancelled the PDF save',
+    message: 'No PDF was saved. Observe again; do not repeat the save unless the user asks.',
+  },
+  save_failed: {
+    status: 'needs_user', who: 'user', reason: 'Firefox could not save the PDF',
+    message: 'Firefox did not confirm a PDF save. Ask the user to check the save dialog and destination.',
+  },
+  print_dialog: {
+    status: 'needs_user',
+    who: 'user',
+    reason: 'The page opened Firefox printing',
+    message: 'The page opened Firefox printing. The user can save a PDF from the print dialog or close it. '
+      + 'Ask them to finish there, then observe again; do not click Print again.',
   },
   js_dialog: {
     status: 'needs_user',
@@ -743,7 +775,9 @@ const line = (value, limit) => String(value ?? '').replace(/\s+/g, ' ').trim().s
 
 /** `{ tabs?, dialog?, logs? }` of an observation, each cleaned and bounded; empty when it has none. */
 export function pageExtras(observation) {
-  const out = automaticPopupEvidence(observation);
+  const out = {...automaticPopupEvidence(observation),...saveEvidence(observation)};
+  const saves = saveHistory(observation?.saves);
+  if (saves.length) out.saves = saves;
   if (!observation || typeof observation !== 'object') return out;
   if (Array.isArray(observation.tabs) && observation.tabs.length > 1) {
     out.tabs = observation.tabs.slice(0, MAX_PAGE_TABS)
@@ -931,7 +965,7 @@ const OVERSIGHT_FOR_NEXT = {
 };
 // Codes after which the host observes again and chooses.
 const OBSERVE_CODES = new Set([
-  'time_budget', 'fill_not_kept', 'unsupported', 'stale',
+  'time_budget', 'fill_not_kept', 'unsupported', 'stale', 'print_pending', 'page_print',
   'target_unavailable', 'capture_failed', 'step_complete',
 ]);
 // Lease codes the daemon resumes on the same request once the user acts.
@@ -939,7 +973,7 @@ const RESUME_CODES = new Set([
   'select_tab', 'paused', 'tab_changed', 'origin_changed', 'child_tab', 'session_inactive', 'disconnected',
 ]);
 // needs_user codes the user handles in the tab before the same request runs again.
-const RELAY_CODES = new Set(['login', 'blocked', 'cross_origin', 'js_dialog']);
+const RELAY_CODES = new Set(['login', 'blocked', 'cross_origin', 'js_dialog', 'print_dialog', 'save_requires_act', 'save_pending', 'save_failed']);
 /**
  * The actions a host act() may run next, from the runtime's `offer` on an act result ({revision, actions, listed,
  * cap, dropped}: the listing as `actions` [{id, description}], the rest counted in `moreActions`) or from an already
@@ -1189,7 +1223,7 @@ export function nextFor(result, context = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 
 // Codes after which the page the host saw is out of date or the action could not land: look again, then choose.
-const DIRECT_OBSERVE_CODES = new Set(['stale', 'target_unavailable', 'capture_failed', 'time_budget', 'unsupported',
+const DIRECT_OBSERVE_CODES = new Set(['print_pending', 'page_print', 'stale', 'target_unavailable', 'capture_failed', 'time_budget', 'unsupported',
   'point_outside', 'no_control', 'point_frame']);
 
 function directChooseText(revision) {
@@ -1421,6 +1455,7 @@ export function agentResult(source) {
     code: result.code,
     reason: result.reason,
   };
+  Object.assign(out, saveEvidence(result));
   const needs = leanNeeds(result.needs);
   if (needs) out.needs = needs;
   const verification = result.verification ?? {};
@@ -1503,7 +1538,7 @@ export function agentResult(source) {
   if (typeof result.replacedBy === 'string' && REQUEST_REF.test(result.replacedBy)) out.replacedBy = result.replacedBy;
   // The lease's tabs, a JavaScript dialog and Test-site logs on the page the act ended on (pageExtras; untrusted).
   Object.assign(out, pageExtras({ tabs: result.tabs, dialog: result.dialog, logs: result.logs, logsDropped: result.logsDropped,
-    frames: result.frames, leftOrigin: result.leftOrigin, childOrigin: result.childOrigin }));
+    frames: result.frames, saves: result.saves, leftOrigin: result.leftOrigin, childOrigin: result.childOrigin }));
   // Trusted: an act with a point: the pixels given, the CSS point they map to, the image size assumed and the control
   // under them (ref "point" for one the observation left out; label is page text), also when the act was refused.
   if (result.point && typeof result.point === 'object' && result.point.image) {

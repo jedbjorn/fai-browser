@@ -36,6 +36,11 @@ test('physical key location, timestamp order and clock intervals are checked', (
   assert.ok(names([event('keydown', 10, { code: 'ShiftLeft', location: 0 })]).includes('key_location'));
   assert.ok(names([event('focus', 10), event('blur', 20, { timeStamp: 5 })]).includes('timestamp_order'));
   assert.ok(names([event('focus', 10), event('blur', 20, { timeStamp: 500 })]).includes('timestamp_clock'));
+  // A scroll event carries its frame's time: trailing the input dispatched before it, or arriving late, is native.
+  for (const type of ['scroll', 'scrollend', 'selectionchange']) {
+    const late = names([event('focus', 10), event(type, 20, { timeStamp: 5 }), event('blur', 400, { timeStamp: 30 })]);
+    assert.ok(!late.includes('timestamp_order') && !late.includes('timestamp_clock'), type);
+  }
 });
 test('input pairs by field and properties, and cancellation forbids input', () => {
   const before = event('beforeinput', 10, { editable: true, inputType: 'insertText', data: 'a', cancelled: false });

@@ -90,7 +90,7 @@ export function profileAddonPath(profile) {
 }
 
 /** Creates the profile directory (0700) when missing and writes user.js. Resolves `{ created }`. */
-export async function prepareProfile(profile) {
+export async function prepareProfile(profile, { spool = null, downloads = null } = {}) {
   let created = false;
   try {
     await readFile(join(profile, 'user.js'));
@@ -99,7 +99,30 @@ export async function prepareProfile(profile) {
   }
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const temporary = join(profile, 'user.js.fai-tmp');
-  await writeFile(temporary, userJs(), { mode: 0o600 });
+  const prefs = { ...PROFILE_PREFS };
+  if(downloads){
+    await mkdir(downloads,{recursive:true});
+    Object.assign(prefs,{'browser.download.useDownloadDir':true,'browser.download.folderList':2,
+      'browser.download.dir':downloads,'browser.download.force_save_internally_handled_attachments':true,
+      'browser.download.alwaysOpenPanel':false});
+  }
+  if (spool) {
+    await mkdir(dirname(spool), {recursive:true, mode:0o700});
+    Object.assign(prefs, {
+      'print.always_print_silent': true, 'print_printer': 'Mozilla Save to PDF',
+      'print.printer_Mozilla_Save_to_PDF.print_to_file': true,
+      'print.printer_Mozilla_Save_to_PDF.print_to_filename': spool,
+      ...Object.fromEntries(['headerleft','headercenter','headerright','footerleft','footercenter','footerright'].map(key=>['print.print_'+key,''])),
+    });
+  } else {
+    // user.js omissions alone do not clear values Firefox already persisted in prefs.js.
+    const file = join(profile, 'prefs.js');
+    const prior = await readFile(file, 'utf8').catch(()=>null);
+    const written=await readFile(join(profile,'user.js'),'utf8').catch(()=> '');
+    const owned=written.includes('print.printer_Mozilla_Save_to_PDF.print_to_filename') && prior?.split('\n').some(line=>/print_printer|print_to_filename/.test(line) && written.includes(line));
+    if (prior !== null && owned) await writeFile(file, prior.split('\n').filter(line => !(written.includes(line) && /^user_pref\("(?:print\.always_print_silent|print_printer|print\.printer_Mozilla_Save_to_PDF\.print_to_(?:file|filename)|print\.print_(?:header|footer)(?:left|center|right))"/.test(line))).join('\n'));
+  }
+  await writeFile(temporary, userJs(prefs), { mode: 0o600 });
   await rename(temporary, join(profile, 'user.js'));
   return { created };
 }

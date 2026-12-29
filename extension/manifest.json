@@ -52,5 +52,8 @@
       "description": "Open FAI Browser controls"
     }
   },
-  "minimum_chrome_version": "116"
+  "minimum_chrome_version": "116",
+  "optional_permissions": [
+    "downloads"
+  ]
 }

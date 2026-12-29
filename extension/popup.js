@@ -1,3 +1,4 @@
+import { requestDownloadReceipts } from './download-permission.js';
 // Popup: pending tab requests from agents (level and, for a domain root, site scope), the active session's Pause and
 // Stop (right under the header, before every card, while an agent holds a tab), setup state (pairing is automatic
 // through the native host; Pair retries it), and an Advanced section (approvals, test sites, budget, connection with
@@ -372,6 +373,11 @@ function requestCard(request, { serving }) {
   if (serving) card.append(element('p', 'field-help tab-access', tabs === 'multiple'
     ? 'Multiple task tabs: up to eight tabs on the approved site. Browser site access required.'
     : 'One task tab: a new tab or popup pauses the task.'));
+  if (request.requestId === view.session?.requestId) {
+    for (const save of (view.session.saves ?? []).slice(0, 20)) {
+      card.append(element('p', 'level-help task-save', `${save.by === 'page' ? 'Page saved' : 'Saved'} ${save.name} · ${save.bytes === null ? 'size unknown' : `${save.bytes} bytes`}`));
+    }
+  }
   if (serving) {
     const granted = view.session?.level;
     if (LEVEL_TEXT[granted]) {
@@ -734,6 +740,9 @@ function sectionLabel(text, className) {
 
 function render() {
   if (holdRender(render)) return;
+  const userSaveLines=(view.userSaves ?? []).filter(save=>!(view.session?.saves ?? []).some(item=>item.id===save.id))
+    .map(save=>element('p','level-help task-save',`Page saved ${save.name} · ${save.bytes} bytes`));
+  document.getElementById('user-saves').replaceChildren(...userSaveLines);
   const active = view.status === 'active';
   const servingId = active ? view.session?.requestId ?? null : null;
   const visible = (view.requests ?? []).filter(request => {
@@ -806,6 +815,7 @@ function render() {
 function applyState(state) {
   if (!state || state.error) return;
   if (state.session !== undefined) view.session = state.session;
+  if(Array.isArray(state.userSaves))view.userSaves=state.userSaves;
   if (state.connection) view.connection = state.connection;
   if (Array.isArray(state.requests)) view.requests = state.requests;
   if (state.status) showState(state.status);
@@ -890,6 +900,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     return;
   }
   if (area !== 'session') return;
+  if (changes.savedFiles) refreshState();
   applyState({
     requests: changes.requests ? changes.requests.newValue ?? [] : undefined,
     connection: changes.connection?.newValue,
@@ -1129,3 +1140,14 @@ chrome.runtime.sendMessage({ type: 'connect' }).then(state => {
 }, () => {});
 // Initialized (handlers wired): test harnesses wait for this.
 document.body.dataset.ready = '1';
+
+const downloadReceipts = document.getElementById('download-receipts');
+async function refreshDownloadReceipts() {
+  const allowed = await chrome.permissions.contains({ permissions: ['downloads'] });
+  downloadReceipts.textContent = `Download receipts: ${allowed ? 'Allowed' : 'Allow'}`;
+  downloadReceipts.disabled = allowed;
+}
+downloadReceipts.addEventListener('click', () => {
+  requestDownloadReceipts().then(refreshDownloadReceipts, refreshDownloadReceipts);
+});
+refreshDownloadReceipts().catch(() => {});

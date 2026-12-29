@@ -245,7 +245,7 @@ function approveChoice(level) {
   let access;
   let threw = false;
   chrome.runtime.sendMessage({ type: 'site_access_begin', patterns: asked }).catch(() => {});
-  try { access = chrome.permissions.request({ origins: asked }); }
+  try { access = asked.every(item=>before.get(item) === true) ? Promise.resolve(true) : chrome.permissions.request({ origins: asked }); }
   catch { access = Promise.resolve(false); threw = true; }
   report(arm, 'attempt', threw ? 'site_access_request_threw' : null);
   // Firefox shows the prompt only in the active window: when this window does not have focus, ask for it too (a desktop

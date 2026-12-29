@@ -49,4 +49,4 @@ jobs:
           test "$("$FIREFOX_PATH" --version)" = "Mozilla Firefox $FIREFOX_VERSION"
       # Each harness creates its own HOME, FAI_HOME and profile and closes its browser before the next starts.
       - run: npm run smoke:firefox
-      - run: node --test --test-concurrency=1 --test-timeout=300000 test/firefox-approve.test.js test/firefox-panel.test.js
+      - run: node --test --test-concurrency=1 --test-timeout=300000 test/firefox-approve.test.js test/firefox-panel.test.js test/firefox-files.test.js

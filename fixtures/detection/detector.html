@@ -284,6 +284,7 @@
   }
 
   function sequenceChecks(stream, baseline = null) {
+    const FRAME_TIMED = new Set(['scroll', 'scrollend', 'selectionchange']);
     const skew = new Map(), locations = new Map(), lastNative = new Map();
     for (const event of baseline?.report.events || []) {
       const previous = lastNative.get(event.context);
@@ -310,9 +311,13 @@
       const history = targets.get(event.target) || [];
       const previous = previousByContext.get(event.context);
       const keyCode = `${event.context}/${event.code}`;
-      if (previous && event.timeStamp < previous.timeStamp - (skew.get(`${previous.type}/${event.type}`) || 0)) fail('timestamp_order', event, 'event timeStamp went backwards in dispatch order');
-      if (previous && Math.abs((event.timeStamp - previous.timeStamp) - (event.t - previous.t)) > 100)
-        fail('timestamp_clock', event, 'event timeStamp intervals disagree with listener arrival intervals');
+      // Scroll and selection events carry the time of the frame or task that produced them, not of their dispatch,
+      // so natively too they can trail an input event dispatched in between, and arrive late on a busy page.
+      const frameTimed = FRAME_TIMED.has(event.type) || FRAME_TIMED.has(previous?.type);
+      if (previous && !frameTimed && event.timeStamp < previous.timeStamp - (skew.get(`${previous.type}/${event.type}`) || 0))
+        fail('timestamp_order', event, `event timeStamp went backwards in dispatch order (${previous.type} then ${event.type})`);
+      if (previous && !frameTimed && Math.abs((event.timeStamp - previous.timeStamp) - (event.t - previous.t)) > 100)
+        fail('timestamp_clock', event, `event timeStamp intervals disagree with listener arrival intervals (${previous.type} then ${event.type})`);
       if (event.hidden && !['blur', 'scroll'].includes(event.type)) fail('hidden_input', event, 'input arrived while the document was hidden');
       // Firefox resets movement at boundaries and a parent cannot see all motion inside a child document.
       // Only a continuous run on the same target has enough samples to assert a coordinate delta.

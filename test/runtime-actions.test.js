@@ -159,3 +159,21 @@ test('expectations guard missing text and verifyExpectation never throws', async
   assert.equal(verifyExpectation(observation, {}), false);
   assert.equal(verifyExpectation(observation, { titleEquals: 'Home' }), true);
 });
+
+test('PDF observations have no scroll actions or viewer controls', () => {
+  const actions = legalActions({ ...page(), pdf: true }, { mode: 'full' });
+  assert.equal(actions.some(action => action.type === 'scroll'), false);
+});
+
+test('Save this page as PDF is offered only with browser support at Act or above', () => {
+  const pdfPage = { ...page(), canSavePDF: true };
+  for (const mode of ['read-only', 'reversible', 'interactive']) {
+    assert.equal(legalActions(pdfPage, { mode }).some(a => a.type === 'save_page_pdf'), false);
+  }
+  for (const mode of ['full', 'testing']) {
+    const action = legalActions(pdfPage, { mode }).find(a => a.type === 'save_page_pdf');
+    assert.ok(action);
+    assert.equal(action.needsApproval, undefined);
+  }
+  assert.equal(legalActions(page(), { mode: 'full' }).some(a => a.type === 'save_page_pdf'), false);
+});

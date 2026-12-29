@@ -1,3 +1,4 @@
+import { faiDownloadFolder } from '../browser-files.js';
 // `fai-browser launch`: official Firefox with the dedicated FAI profile, the signed add-on installed and paired.
 // `fai-browser uninstall-launcher`: removes what launch created (asks first).
 //
@@ -355,6 +356,7 @@ export async function launch(options = {}, deps = defaultDeps()) {
 
   // A running FAI profile is left alone: no user.js or add-on file changes under a running Firefox, no second copy.
   if (profileInUse(paths.profile, { platform })) {
+    if(options.noSilentPrint || options.silentPrint){const settings=await readJson(paths.state) ?? {};settings.noSilentPrint=Boolean(options.noSilentPrint);await writeFile(paths.state,JSON.stringify(settings));}
     out('FAI Browser is already open (the FAI profile is running); switch to its window.');
     if (options.fromDesktop && platform === 'win32') {
       await (deps.notify ?? notify)({ message: 'FAI Browser is already open: switch to its window (Firefox with the FAI profile).' },
@@ -364,7 +366,11 @@ export async function launch(options = {}, deps = defaultDeps()) {
   }
 
   // 3-4. Add-on (obtained first, above) and profile.
-  const profileState = await prepareProfile(paths.profile);
+  const previousSettings = await readJson(paths.state);
+  const wantSilentPrint=options.silentPrint || !(options.noSilentPrint || previousSettings?.noSilentPrint);
+  const silentPrint=wantSilentPrint && Boolean(previousSettings?.browserId) && await exists(join(paths.profile,'user.js'));
+  const spool = join(homePaths({env}).home, 'print-spool', 'spool.pdf');
+  const profileState = await prepareProfile(paths.profile, {spool: silentPrint ? spool : null, downloads:await faiDownloadFolder({...env,FAI_HOME:homePaths({env}).home})});
   const installed = await installAddonInProfile(paths.profile, addon.path);
   if (isPrivateCopy(firefox, paths)) await writePolicies(firefox.binary, addon.path, platform);
   out(`${profileState.created ? 'Created' : 'Updated'} the FAI profile in ${paths.profile}; add-on ${installed.version} ${installed.installed ? 'installed' : 'already there'}.`);
@@ -382,7 +388,7 @@ export async function launch(options = {}, deps = defaultDeps()) {
 
   const previous = await readJson(paths.state);
   const stateFile = { firefox: firefox.binary, firefoxVersion: firefox.version?.version ?? null, source: firefox.source,
-    addonId: GECKO_ID, addonVersion: installed.version, profile: paths.profile, browserId: profileState.created ? null : previous?.browserId ?? null };
+    silentPrint, noSilentPrint: !wantSilentPrint, addonId: GECKO_ID, addonVersion: installed.version, profile: paths.profile, browserId: profileState.created ? null : previous?.browserId ?? null };
   await writeFile(paths.state, `${JSON.stringify(stateFile, null, 2)}\n`, { mode: 0o600 });
 
   // 6. Start Firefox.
@@ -454,6 +460,8 @@ const LAUNCH_OPTIONS = {
   'require-signature': { type: 'boolean' },
   desktop: { type: 'boolean' },
   'no-desktop': { type: 'boolean' },
+  'no-silent-print': { type: 'boolean' },
+  'silent-print': { type: 'boolean' },
   'no-welcome': { type: 'boolean' },
   'no-wait': { type: 'boolean' },
   'from-desktop': { type: 'boolean' },
@@ -463,7 +471,7 @@ const LAUNCH_OPTIONS = {
 
 export const LAUNCH_USAGE = `Usage:
   fai-browser launch [--print [--json]] [--firefox PATH] [--xpi SIGNED.xpi] [--download] [--lang ab-CD]
-                     [--require-signature] [--desktop | --no-desktop] [--no-welcome] [--no-wait]
+                     [--require-signature] [--desktop | --no-desktop] [--no-welcome] [--no-wait] [--no-silent-print | --silent-print]
       Official Firefox with a separate FAI profile and the signed FAI Browser add-on, paired with the FAI service.
       --print shows what it would do and changes nothing.
   fai-browser uninstall-launcher [--yes]
@@ -483,7 +491,7 @@ export async function main(command, argv, deps = defaultDeps()) {
     return 0;
   }
   const options = {
-    print: values.print, json: values.json, firefox: values.firefox, xpi: values.xpi, download: values.download,
+    silentPrint: values['silent-print'], noSilentPrint: values['no-silent-print'], print: values.print, json: values.json, firefox: values.firefox, xpi: values.xpi, download: values.download,
     lang: values.lang ?? 'en-US', requireSignature: values['require-signature'],
     desktop: values['no-desktop'] ? false : values.desktop ? true : undefined,
     welcome: !values['no-welcome'], wait: !values['no-wait'], fromDesktop: values['from-desktop'], yes: values.yes,

@@ -167,3 +167,5 @@ body.arm-page[data-level="testing"] .level-select { border-color: var(--danger);
 .invite-copy-text { flex: 1; min-width: 0; margin: 0; font-size: 12px; }
 .invite-join { user-select: all; overflow-wrap: anywhere; }
 .invite-copy-button { min-width: 72px; min-height: 32px; }
+
+.task-save { margin: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }

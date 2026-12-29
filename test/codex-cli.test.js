@@ -12,6 +12,8 @@ test('codex: every BridgeError code has the expected result status', () => {
     disconnected: 'needs_user', paused: 'needs_user',
     no_control: 'needs_host', point_outside: 'needs_host', point_frame: 'needs_host',
     js_dialog: 'needs_user', line_break_input: 'needs_host',
+    save_requires_act: 'needs_user', save_pending: 'needs_user', print_dialog: 'needs_user',
+    print_pending: 'needs_host', page_print: 'needs_host',
   };
   assert.deepEqual(Object.keys(expected).sort(), [...BRIDGE_ERROR_CODES].sort());
   for (const [bridgeCode, status] of Object.entries(expected)) {

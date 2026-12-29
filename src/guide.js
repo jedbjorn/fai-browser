@@ -18,9 +18,9 @@ export const GUIDE_NEXT_KINDS = Object.freeze([...NEXT_KINDS, 'wait']);
 
 // One line per next kind: what to do. Order as NEXT_KINDS, then wait.
 const NEXT_LINES = {
-  choose: 'answer from page.digest if it answers the task; else fai_browser_act with one offered action.',
+  choose: 'answer from page.digest if it answers; else fai_browser_act with one offered action.',
   observe: 'the page changed or the act could not land: fai_browser_observe, then choose.',
-  answer: 'verified (verification.passed true): report it; no call needed.',
+  answer: 'verification.passed true: report it; no call needed.',
   relay: 'the user must act: tell them needs.message, then do what next.text says (end your turn when it says FAI wakes '
     + 'you; a subagent: fai_browser_wait).',
   approve: 'an action waits for the user\'s Approve once: relay next.text, then end your turn.',
@@ -31,12 +31,12 @@ const NEXT_LINES = {
 
 // The statuses a direct result shows: the receipt statuses (result.js STATUSES) plus `observed` and `acted`.
 const STATUS_LINES = {
-  observed: 'a page from open or observe',
-  acted: 'the act ran; its page follows',
-  completed: 'expectation passed: verified',
+  observed: 'a page',
+  acted: 'ran; its page follows',
+  completed: 'verified',
   unverified: 'expectation not met',
-  checkpoint: 'ran, nothing checked',
-  budget_exhausted: 'calls or time used up',
+  checkpoint: 'ran, unchecked',
+  budget_exhausted: 'budget used',
   needs_user: 'the user acts; code says what',
   needs_host: 'you decide, usually observe',
   stopped: 'Stop, denial or cancel',
@@ -49,11 +49,13 @@ const CODE_GROUPS = [
   ['Paused: after the user\'s Use or Act, observe the same requestId',
     ['paused', 'tab_changed', 'child_tab', 'origin_changed', 'session_inactive', 'disconnected']],
   ['The user approves in FAI Browser', ['select_tab', 'ask_pending', 'approval_pending', 'approval_open']],
-  ['The user handles it in the tab; then observe', ['login', 'blocked', 'js_dialog', 'blocked_risky']],
-  ['Ask on the same request, or as next says (topics origins, levels)', ['cross_origin', 'refused_action']],
+  ['The user handles it in the tab; then observe', ['login', 'blocked', 'js_dialog', 'blocked_risky',
+    'print_dialog', 'save_pending', 'save_failed']],
+  ['Ask on the same request, or as next says (topics origins, levels)', ['cross_origin', 'refused_action',
+    'save_requires_act']],
   ['Observe again and choose', ['stale', 'target_unavailable', 'capture_failed', 'unsupported', 'no_control',
     'point_outside', 'point_frame', 'tab_not_ready', 'fill_not_kept', 'line_break_input', 'ask_declined',
-    'time_budget', 'expectation_failed', 'step_complete']],
+    'time_budget', 'expectation_failed', 'step_complete', 'print_pending', 'page_print', 'save_cancelled']],
   ['Report and stop', ['task_budget', 'error_page', 'stopped', 'denied', 'request_closed', 'cancelled', 'interrupted',
     'config', 'timeout', 'invalid_observation', 'failed']],
   ['Verified', ['expectation_passed']],

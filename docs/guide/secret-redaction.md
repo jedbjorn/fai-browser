@@ -85,3 +85,6 @@ Be aware of these; they are also in [SECURITY.md](../../SECURITY.md).
 Audit your own pages: `node scripts/secret-sweep.mjs [--strict]` observes every fixture page and lists every placeholder.
 Found a miss? Report a live credential privately ([SECURITY.md](../../SECURITY.md)); a missed format with a fake value goes in a
 **Site compatibility** issue or a pull request adding a rule and a fake to `fixtures/secrets/fakes.js`.
+
+A saved file is the page as the site renders it. Secret redaction does not apply to the saved file, and an agent
+that can read its path can read the file, including information that FAI redacts from observations and screenshots.
