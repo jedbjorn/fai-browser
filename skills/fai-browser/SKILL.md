@@ -5,7 +5,7 @@ description: Drive user-approved browser tabs for live tasks, never research/scr
 
 # FAI Browser
 
-Tools: `mcp__fai-browser__fai_browser_open` (or `mcp__fai_browser__…`).
+Tools: `mcp__fai-browser__fai_browser_open` (pi: `mcp__fai_browser__fai_browser_open`, etc.).
 Flights/hotels: read `tasks/<name>/SKILL.md` beside this file first (`tasks/flights/SKILL.md`, `tasks/hotels/SKILL.md`).
 
 ## A. Open the task
@@ -45,7 +45,7 @@ Results: `next`, `revision`, `page.digest`, `actions` (`a3  click "About"`).
 
 Never repeat refused actions or invent ids. Calls are budgeted (`callsLeft`). `fai_browser_guide {code}` explains any state. Do not call `fai_browser_release` at the end; only when asked or `fai_browser_status` marks it `stale`.
 
-**Wakes (Linux/macOS/Windows):** Claude CLI/Code tab; Codex CLI/ChatGPT needs standalone `codex queue`; OpenCode CLI/Desktop 1.19–1.x needs FAI's plugin. Plain chat excluded. Codex/OpenCode: call `fai_browser_status` early. Check `wakeReason`; `ok` means ready, not received. Windows 11 unchecked.
+**Wakes (Linux/macOS/Windows):** Claude CLI/Code tab; Codex CLI/ChatGPT needs standalone `codex queue`; OpenCode CLI/Desktop 1.19–2.x needs FAI's plugin. Plain chat excluded. Codex/OpenCode: call `fai_browser_status` early. Check `wakeReason`; `ok` means ready, not received. Windows 11 unchecked.
 
 **Chat panel:** `[FAI Browser] The user sent you a message from the FAI chat panel` carries the user's own words: answer in plain text. Started from the panel (FAI chat): only FAI's tools and attached files (by path); join a turn's `inviteId` only if the message needs that page.
 

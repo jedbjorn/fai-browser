@@ -7,18 +7,18 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ## Unreleased
 
+### Added
+
+- **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
+- **Program-reported effort metadata for chats.** Model-list replies now include per-model reasoning levels from Codex's catalogue, Claude Code's prompt-free control initialization (help remains a model-only fallback), and variants from OpenCode 1.x verbose output. No model or effort lists are embedded in FAI. Settings/store persistence and the internal runner support an optional effort; the runner sends only a choice in its latest fetched catalogue, otherwise records a plain fallback notice and uses the program's default. No model discovery runs while sending a message. Settings offers a provider default and the chat header offers a compact next-message choice, hidden without reported capabilities. Stale choices display Program default with a notice. Claude discovery falls back to help on older/malformed responses and terminates its process tree on timeout. OpenCode 2.x remains unsupported; pi is not added.
+
 ### Fixed
 
-- Second review: share HTML submitter resolution and final activation validation across Enter, Space and click; preserve ordinary footer forms, reject stale ownership before creating requests, close fallback upgrade sockets, and keep descriptive prefixed identifiers readable.
+- Stop and await model discovery during daemon shutdown, clean descendants on completed Claude initialization, preserve valid effort choices during capability refresh, apply per-message effort independently of pending header saves, and decode discovery output across UTF-8 chunk boundaries. Regression tests cover each case.
 
-- Review follow-up: recheck Enter's actual submitter after input delays, classify buttonless checkout submissions with search/filter exemptions, contain socket errors throughout upgrades, accept valid alphabetic-only typed credentials, and restore session ownership before retrying an open after restart.
+### Fixed
 
-- Malformed WebSocket upgrades close their connection without interrupting the local service.
-- Fill read-backs keep `kept`, `empty` and `corrected` through the worker and bridge, including secret fills; a nonempty field that reverted is reported as `fill_not_kept`.
-- Enter checks the form's default button for purchase and credential gates; Space checks a focused control's credential gate. Both direct the agent to click the button for its existing Approve once.
-- The MCP server drops failed connections, reconnects once for a refused status, open or observe request, and never replays an act or a call interrupted after sending. Recovery names status, observe and opening again when a restart forgot the request.
-- Firefox lint and signing use separately locked `web-ext@8.10.0`; signing installs nothing, and the release job installs dependencies with scripts disabled.
-- Distinctive Slack app, GitLab runner and other typed tokens, Vault, Databricks, Notion, Cloudflare, Azure storage, Telegram and Discord bot formats, and Twilio key identifiers are redacted without context, including on Relaxed origins. Unprefixed Twilio secrets and legacy Cloudflare keys still need context.
+- **Request windows say what is being approved.** The task page's small request modal names the requested Use/Act level and every site on a multi-site request, including sites the browser already permits. It explains that the agent may move between them. The matching button says **asked for** in the modal and toolbar popup without taking focus or selecting a choice. Long descriptions scroll above the buttons. A failed attempt returns keyboard focus to the button pressed, so Enter retries the same approval.
 
 ## 0.13.0 (2026-11-23)
 

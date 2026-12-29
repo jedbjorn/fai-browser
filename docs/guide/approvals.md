@@ -25,6 +25,10 @@ it is never selected automatically and adds no third normal approval button.
 
 The task page can open automatically when that setting is enabled. Opening a page grants nothing: choose
 Use or Act in its request modal or the FAI Browser popup. The browser may then ask for site access.
+The modal names the level the agent asks for; its matching button and the popup's matching button say **asked for**,
+without being focused or selected. When several sites are requested, the modal lists every site and says the agent
+may move between them. Long descriptions scroll above the buttons. After a failed approval, keyboard focus returns
+to the button you pressed so Enter retries that choice.
 
 The modal's browser permission covers the exact scheme and host across all ports; the agent remains restricted to
 the approved origins and task tab(s). Access acquired for this approval is removed when no live task needs it;
@@ -71,7 +75,7 @@ Neither button has focus, so a stray keypress cannot approve it.
 - **No answer:** the act returns `needs_user` / `approval_pending` after the wait (at most 60 s per call, so hosts that time
   a tool call out at 120 s never cut it off) and the agent ends its turn. Until you answer, the agent is **paused**: any
   other FAI call it makes does nothing and tells it to end its turn (`approval_open`). Your Approve once or Deny wakes it
-  (Claude Code, Codex, OpenCode and FAI chats): it gets a fixed FAI line with the action's id, never the page's text, and
+  (Claude Code, Codex, OpenCode, pi and FAI chats): it gets a fixed FAI line with the action's id, never the page's text, and
   runs the action, or stops and tells you after a Deny. An approval given this way stays usable for 5 minutes, for this
   page only: if the page changed, the agent looks again and asks again. An agent FAI cannot wake waits for you to tell it.
 - **A committing Enter** asks once: every Enter the agent sends says whether it commits you (`commits`). With `true` (a

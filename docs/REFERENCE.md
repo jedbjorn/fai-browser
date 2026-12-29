@@ -743,15 +743,37 @@ check stay on releases. `--main` takes neither `--tag` nor `--check`.
 node src/cli.js install --host claude     # ./.mcp.json + ./.claude/skills/fai-browser/
 node src/cli.js install --host codex      # ~/.codex/config.toml + ./.agents/skills/fai-browser/
 node src/cli.js install --host opencode   # ./opencode.json + ./.opencode/plugins/fai-browser.js + ./.agents/skills/fai-browser/
+node src/cli.js install --host pi         # ./.pi/extensions/fai-browser.js + ./.agents/skills/fai-browser/
 ```
 
 Options: `--scope user` (Claude: prints `claude mcp remove --scope user fai-browser 2>/dev/null; claude mcp add-json --scope user fai-browser '<entry>'`, since `claude mcp add` has no flag for `alwaysLoad` and `add-json` refuses an existing entry, and installs the skill in `~/.claude/skills/`; OpenCode: `~/.config/opencode/opencode.json` and `~/.config/opencode/plugins/fai-browser.js`, always under `~/.config`: `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR` are not honoured; skills in `~/.agents/skills/`), `--link` (symlink the skill), `--dry-run` (print the planned writes as JSON), `--force` (replace a Codex entry FAI did not write, a foreign skill directory or a foreign `plugins/fai-browser.js`; FAI's own managed Codex block is replaced without it, for example when the node or checkout path changed), `--command-name` (write the bare `fai-browser-mcp`) and `--always-load` (Claude only, see below). It writes absolute `node` and `src/mcp-main.js` paths because the package is not on `PATH`, and adds `FAI_HOME` as server env when set. JSON configs are merged (only the `fai-browser` entry) after a `<file>.bak-<timestamp>` copy; running it twice changes nothing. A JSONC file or a hand-written Codex entry is left alone: the snippet is printed and the command exits 2. Restart the host afterwards.
 
-`node src/cli.js uninstall --host claude|codex|opencode|all` undoes a user-scope registration: Claude Code's entry (`claude mcp remove --scope user`) and `~/.claude/skills/fai-browser`, FAI's managed Codex block (after a `.bak-<timestamp>` copy) and `~/.agents/skills/fai-browser`, OpenCode's `fai-browser` entry, plugin and skill. Skill directories and plugins without FAI's marker, and entries FAI did not write, are left alone and listed under `kept`; it prints `{"uninstalled":[...]}`. On Windows an npm-installed Claude Code (`claude.cmd`) is run through `cmd.exe` for `install` and `uninstall`.
+`node src/cli.js uninstall --host claude|codex|opencode|pi|all` undoes a user-scope registration: Claude Code's entry (`claude mcp remove --scope user`) and `~/.claude/skills/fai-browser`, FAI's managed Codex block (after a `.bak-<timestamp>` copy) and `~/.agents/skills/fai-browser`, OpenCode's `fai-browser` entry, plugin and skill; pi's stamped user loader and shared skill. Skill directories and plugins without FAI's marker, and entries FAI did not write, are left alone and listed under `kept`; it prints `{"uninstalled":[...]}`. On Windows an npm-installed Claude Code (`claude.cmd`) is run through `cmd.exe` for `install` and `uninstall`.
 
 The Claude Code entry is `{"mcpServers":{"fai-browser":{"type":"stdio","command":"/abs/node","args":["/abs/src/mcp-main.js"]}}}`. Claude Code defers MCP tools behind tool search by default, which costs one extra model round trip the first time a session uses them. The server marks the tools of its loop with `_meta: {"anthropic/alwaysLoad": true}`, which Claude Code honours per tool (`fai_browser_open`, `fai_browser_act` and `fai_browser_observe`), so the loop is in the first request without any config and the rarely used tools stay behind tool search. `--always-load` adds `"alwaysLoad": true` to the entry: all eight schemas (about 2.8k tokens, cached, of which about 0.6k are the five rarely used tools) go into every request, and Claude Code waits for such a server at startup (up to about 5 s) instead of connecting it in the background. Use it only when choose/wait/observe paths are frequent enough that their tool-search turn matters. Both were checked against Claude Code 2.1.289: its stdio server schema accepts `alwaysLoad` ("all tools from this server are always included in the prompt and never deferred behind tool search"; `"alwaysLoad": false` defers all eight, overriding the `_meta`) and `claude mcp add-json` keeps it. In project scope a rerun with or without `--always-load` updates the entry, with a backup; in user scope the printed command removes and re-adds it. Codex (0.160) and OpenCode (1.18) have no per-server loading option, so their entries are unchanged and `--always-load` is refused for them; Codex's first-use schema load stays. The Codex block also sets `startup_timeout_sec = 20`, `tool_timeout_sec = 120` and `default_tools_approval_mode = "approve"`, which `codex exec` needs because it cannot answer approval prompts.
 
 `fai-browser-mcp` (`src/mcp-main.js`) is a stdio MCP server (spec 2025-11-25; also answers 2025-06-18 and 2025-03-26 clients) with eight tools: `fai_browser_open`, `fai_browser_act`, `fai_browser_observe`, `fai_browser_wait`, `fai_browser_status`, `fai_browser_release`, `fai_browser_evidence` and `fai_browser_guide`, described in [Agent direct](#agent-direct); its server instructions (about 1.95k chars, bounded by `test/agent-direct.test.js`) cover that loop, the navigation rule (follow the page's links, never a guessed address), asking for more on the same request and pauses, and point at the skill ([skills/fai-browser/SKILL.md](../skills/fai-browser/SKILL.md), the full guide) or `fai_browser_guide` for anything beyond a single read ([The guide tool](#the-guide-tool)).
+
+**pi.** `@earendil-works/pi-coding-agent` 1.2.0 or newer; verified with 1.4.0 on Linux. `install --host pi`
+writes a small stamped loader importing `integrations/pi/fai-browser.js`; `--scope user` puts it in
+`$PI_CODING_AGENT_DIR/extensions/` (default `~/.pi/agent/extensions/`; tilde and file URLs accepted), with the skill in `~/.agents/skills/`.
+Project extensions load after pi trusts the project. Restart pi or run `/reload`. The loader passes pi's exported
+`VERSION` explicitly: a native-loaded JavaScript extension cannot rely on pi resolving its dynamic package import.
+It registers `fai-browser` through `pi.registerMcpServer` with exposure `direct` and a 130 s request timeout, and
+copies the server instructions into `before_agent_start`'s `systemPromptOptions.sections['fai-browser']`.
+Pi's tools are `mcp__fai_browser__fai_browser_<tool>`; instructions and wakes name them that way.
+An `mcp.json` `fai-browser` entry overrides the extension registration; pi reports it once. Two installed loaders
+are reported once and only the first serves the session. A foreign loader needs `--force` and is backed up; a
+stamped loader is regenerated without a backup. `update --finish` refreshes a stamped user loader, preserving
+`--command-name` and `FAI_HOME`. `--always-load` is Claude-only. Setup offers pi only when both `pi` is on PATH and
+its agent directory exists (Debian has an unrelated `pi` command); it never executes that binary to detect it.
+
+
+**Pi first prompts and delivery.** Before tools connect, pi uses the same shipped instruction constants as the MCP
+server, so the first prompt gets the loop and safety rules. After matching idle input, a slow start is reported as
+`delivered` / `handed` (Sent, soft copy line), then upgraded to `turn` when confirmed. It is not a failure or a
+promise of provider completion. Pi extensions can still intercept input.
+
 
 **Task guides.** The skill is installed with the task sub-skills' guides, `tasks/<name>/SKILL.md` under the skill directory (today `tasks/flights/SKILL.md`: flight search, and `tasks/hotels/SKILL.md`: hotel search; in the repository `skills/fai-browser/tasks` links to [tasks/](../tasks/)), and its first lines point a host at them for such a task. A task's code, `tasks/<name>/index.js` (its question vocabulary), is reviewed code listed statically in `tasks/index.js`; it is never loaded from `FAI_HOME` or any user path.
 
@@ -763,20 +785,20 @@ Loop stoppers: each `requestId` has a call budget (`maxCalls` act/observe calls 
 
 The user can bring a connected coding agent to a tab they already have open, and FAI wakes an idle agent when the user
 approves or resumes its tab, or decides an action it asked about after its act stopped waiting
-([action approvals](#action-approvals)), or answers a [combined approval](#combined-approvals) or lets it expire. Claude Code, Codex and OpenCode (1.19 to 1.x, through FAI's plugin) can be woken; any
+([action approvals](#action-approvals)), or answers a [combined approval](#combined-approvals) or lets it expire. Claude Code, Codex, pi (Linux/macOS) and OpenCode (1.19+, including 2.x, through FAI's plugin) can be woken; any
 other host gets the copy-text fallback. The channels work on Linux, macOS and native Windows. Windows channel tests
 run in CI. In live acceptance on Windows 10, the Claude desktop app's Code tab and Codex in the ChatGPT app each
 started a new turn by themselves for an invite, an Approve and a Resume. OpenCode Desktop 1.19.5 could not be
-checked: its provider no longer serves free models to that version, and OpenCode 2.x is unsupported. The same plugin
-wake passed with the OpenCode CLI 1.19.5, so OpenCode Desktop's live wake is unverified. Windows 11 is not yet
-checked.
+checked: its provider no longer serves free models to that version. The same plugin wake passed with the OpenCode CLI
+1.19.5 and 2.6.3 locally, so OpenCode Desktop's live wake is unverified. Windows 11 is not yet checked.
 
 | App or CLI | Wake channel and setup |
 |---|---|
 | Claude Code CLI and Claude desktop app's **Code tab** | Claude messaging socket on POSIX, named pipe on Windows; messaging must be enabled and Claude must start FAI directly |
 | Codex CLI and Codex in the ChatGPT app | `codex queue` after the first FAI call supplies a thread id; the standalone Codex CLI is required even for the app |
-| OpenCode CLI and OpenCode Desktop, 1.19 to 1.x | FAI's plugin, loaded on restart, then a FAI tool call; supports Desktop's sidecar without `OPENCODE_PID` |
-| Ordinary Claude or ChatGPT chat, other MCP hosts, OpenCode 2.x | These coding-agent channels do not wake plain chat; use the copy line where available. OpenCode 2.x is unsupported |
+| OpenCode CLI and OpenCode Desktop, 1.19+ (including 2.x) | FAI's plugin, loaded on restart, then a FAI tool call; supports Desktop's sidecar without `OPENCODE_PID` |
+| pi 1.2.0+, Linux and macOS | FAI's extension (`install --host pi`), loaded on restart or `/reload`; Windows uses the copy line |
+| Ordinary Claude or ChatGPT chat, other MCP hosts | These coding-agent channels do not wake plain chat; use the copy line where available. |
 
 Windows setup also detects desktop apps without standalone agent commands on PATH. Restart the apps named in its
 closing line. Claude registration uses a PATH or downloaded Code CLI, never the Electron launcher; if neither can
@@ -788,14 +810,15 @@ one manual step, and does not claim it registered that app. See [Windows setup](
 **Wake reasons.** Status (`fai-browser status` or `fai_browser_status`) includes `wakeReason`, and the popup displays a
 fixed sentence for it. `ok` means the channel is ready, not proof that a host took a turn. The other fixed codes are
 `wakes_off`, `claude_no_messaging`, `claude_channel_unbound`, `codex_not_found`, `codex_no_thread`, `codex_no_queue`,
-`opencode_no_plugin`, `opencode_version`, `opencode_channel_unbound` and `unknown_host`. They contain no host text,
+`opencode_no_plugin`, `opencode_version`, `opencode_channel_unbound`, `pi_no_extension`, `pi_channel_unbound`,
+`pi_windows` and `unknown_host`. They contain no host text,
 paths, tokens or variable values. [Troubleshooting](guide/troubleshooting.md#invites-and-wakes) explains the fixes.
 
 **Agent sessions.** Every `fai-browser-mcp` process registers with the daemon right after `initialize` (it never starts
 the daemon: while none answers it retries every 2 to 30 s, and it registers again when a restarted daemon no longer
-knows it). It reports the host (`claude`, `codex`, `opencode` or `unknown`, from the MCP client's `clientInfo.name`
+knows it). It reports the host (`claude`, `codex`, `opencode`, `pi` or `unknown`, from the MCP client's `clientInfo.name`
 first, then the environment), the host's session id when known (Claude Code's `CLAUDE_CODE_SESSION_ID`; Codex's thread
-id from its first tool call; OpenCode's newest session that made a FAI call, from the plugin's tag), the repository's folder name only (`CLAUDE_PROJECT_DIR`, else the working directory;
+id from its first tool call; OpenCode's newest session that made a FAI call, from the plugin's tag; pi's `FAI_PI_SESSION_ID` from the extension), the repository's folder name only (`CLAUDE_PROJECT_DIR`, else the working directory;
 never the path), its pid, start time, last tool call and its wake capability. The daemon answers with a session id and
 a random key only that process holds; it then holds one long-poll for wakes (`POST /v1/sessions/:id/poll`, at most 25 s,
 which is also its heartbeat) and leaves on stdio close (`DELETE /v1/sessions/:id`). Entries whose pid is gone or that
@@ -809,9 +832,10 @@ listed but never wakes it.
 |---|---|---|
 | `claude-socket` | Claude Code 2.1.224+ (the token since 2.1.228) gives the server `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` (`--bare` sessions have none), and on POSIX the socket is `<dir>/<pid>.sock` with the MCP server's parent pid; on Windows it is a named pipe (`\\.\pipe\…` or `\\?\pipe\…`) and binding also requires Claude Code's client name, `CLAUDE_CODE_SESSION_ID`, and a live parent image of `claude.exe` (looked up directly with `tasklist.exe`, 3 s timeout): the variables are inherited by everything Claude Code starts, so a server started through a wrapper (npx, a shell) or by a Bash command fails closed to `none` | the MCP server writes `{"type":"auth","token":…}` and `{"type":"user","message":{"role":"user","content":<text>}}`, one line each, to that socket; an idle session takes a new turn |
 | `codex-queue` | Codex 0.149+, once a tool call named the thread (`_meta["x-codex-turn-metadata"].thread_id`, a UUID) and `codex queue --help` works (`codex` from an absolute `PATH` entry or `FAI_CODEX_BIN`; on Windows a real `codex.exe`, never a `.cmd`, `.bat`, `.ps1` or WindowsApps binary) | `codex queue --thread <id> --message <text>`, argv only (no shell), 15 s timeout, `codex` from `PATH` or `FAI_CODEX_BIN`, no `FAI_*` variable passed on; a busy session runs it as its next turn with its own permissions |
-| `opencode-plugin` | OpenCode 1.19 to 1.x (`clientInfo.version`; 2.x has another plugin API and is refused), FAI's plugin installed (`install --host opencode`; not with `opencode --pure`), the MCP server started by OpenCode itself (`FAI_OPENCODE_PID` equals the parent pid, and `FAI_OPENCODE_WAKE_SOCKET` names `oc-<parent pid>.sock` on POSIX or `\\.\pipe\fai-browser-oc-<parent pid>-<random>` on Windows: a server started through a wrapper or by a bash tool fails closed), and after a FAI tool call the plugin tagged with its (root) session | the MCP server connects to the plugin's private socket and writes `{"type":"auth","token":…}` and `{"type":"wake","sessionID":"ses_…","text":<text>}`; the plugin checks the token, that the session called a FAI tool and that the text matches one of FAI's wake templates exactly, reads the session's last user message and calls OpenCode's `client.session.promptAsync` with that one text part and that message's `agent` and `model` (with its variant; a session without one is refused, `prompt_failed`), then answers `{"ok":true}` once OpenCode accepted the prompt and reported no error before the turn started (it watches OpenCode's events for at most 2 s; a session already running a turn is not watched, since an error then belongs to that turn); a busy session runs it as its next turn |
+| `opencode-plugin` | OpenCode 1.19+ (including 2.x; `clientInfo.version`), FAI's plugin installed (`install --host opencode`; not with `opencode --pure`), the MCP server started by OpenCode itself (`FAI_OPENCODE_PID` equals the parent pid, and `FAI_OPENCODE_WAKE_SOCKET` names `oc-<parent pid>.sock` on POSIX or `\\.\pipe\fai-browser-oc-<parent pid>-<random>` on Windows: a server started through a wrapper or by a bash tool fails closed), and after a FAI tool call the plugin recorded its (root) session (V1 tags the call with `_faiHostSession`; V2 sends the session in `_meta["ai.opencode/sessionID"]` and the plugin maps it to its root) | the MCP server connects to the plugin's private socket and writes `{"type":"auth","token":…}` and `{"type":"wake","sessionID":"ses_…","text":<text>}`; the plugin checks the token, that the session called a FAI tool and that the text matches one of FAI's wake templates exactly, reads the session's last user message and calls OpenCode's prompt (`client.session.promptAsync` on V1 with that message's `agent` and `model` and variant; `ctx.session.prompt` on V2 with the session's selected agent and model; a session without one is refused, `prompt_failed`), then answers `{"ok":true}` once OpenCode accepted the prompt and reported no error before the turn started (it watches OpenCode's events for at most 2 s; a session already running a turn is not watched, since an error then belongs to that turn); a busy session runs it as its next turn |
+| `pi-socket` | pi 1.2.0+ on Linux/macOS with FAI's extension; `FAI_PI_WAKE_SOCKET` is a short absolute Unix path ending in `<MCP parent pid>.sock`, with `FAI_PI_WAKE_TOKEN`; a wrapper fails closed | FAI writes auth and wake JSON lines to that private socket; the extension calls `pi.sendUserMessage` with `deliverAs: 'followUp'` and no template expansion. Idle starts a turn; busy queues a follow-up. It confirms pi's matching `before_agent_start` (idle) or follow-up `input` (busy). After 2 s, matching idle input without a turn is `handed` (Sent, soft copy line), then upgraded to `turn` when confirmed; FAI waits 3 s for the initial report. A queue acknowledgement is not proof of a later provider response |
 | `fai-chat` | the MCP server runs inside a [FAI chat](#fai-chats) turn and the daemon accepted its turn token | the daemon starts a new turn in that chat with the wake's text ([Wakes become turns](#wakes-become-turns)); nothing is written to a host |
-| `none` | anything else (an unknown host, Claude Code without the socket, Codex or OpenCode before its first FAI call, OpenCode without the plugin or outside 1.19 to 1.x) | none: the popup shows the copy line |
+| `none` | anything else (an unknown host, Claude Code without the socket, Codex or OpenCode before its first FAI call, OpenCode without the plugin or below 1.19, pi without the extension or on Windows) | none: the popup shows the copy line |
 
 The socket format is the one Claude Code's own debug output prints; it is undocumented and may change. Claude Code's
 `crossSessionInbound` setting (`accept`, `hold`, `refuse`, also set by a repository or managed settings) decides what
@@ -819,6 +843,19 @@ an inbound message does: `hold` keeps it for the user to accept, `refuse` drops 
 `bypassPermissions` may refuse senders that are not its own children. FAI only ever writes from the MCP server, the
 session's own child, and never to another session's socket. A Codex session is listed as "not ready: ask it to run any
 FAI command" until its first tool call; the server instructions ask Codex to call `fai_browser_status` once early.
+The pi socket lives in `$XDG_RUNTIME_DIR` when that is a private directory, else the temp directory or `/tmp` (the
+path must stay under 100 bytes); its directory is `0700`, it is removed when the pi session ends, and a session start
+sweeps directories left by pi processes that no longer run. On a new, resumed or forked pi session pi restarts the
+server, which registers again with the new session's socket. Session starts are serialized and idempotent: real
+pi 1.4.0 emits two starts after RPC `new_session` too (the old PR observed this on 1.5.0). RPC checks with pi's faux
+model cover installed-loader discovery, direct tool calls, idle and busy wakes, session replacement and shutdown
+(`test/pi-host.test.js`; `FAI_PI_CLI` opts in, `FAI_PI_INSTALL_E2E=1` also runs install and the busy case).
+The interactive TUI and its dialogs are unverified. Unknown versions and versions below 1.2.0 do not register.
+On Windows the extension registers MCP tools without a wake socket and FAI reports `pi_windows`. Windows wakes
+would need an authenticated random named pipe bound to the pi parent pid, pipe validation on FAI's side and cleanup
+without Unix chmod/unlink assumptions, as OpenCode uses; no Windows wake is implemented here.
+Pi conversations are not read by the chat panel; its existing send path can deliver a message through `pi-socket`.
+Pi is not a provider for FAI chats.
 
 **Codex on Windows.** Install the CLI with `npm install -g @openai/codex` (ask your agent to help), then restart the
 app. Lookup checks `FAI_CODEX_BIN`, a `codex.exe` on PATH, then npm's `@openai/codex-win32-<arch>` platform package
@@ -1028,7 +1065,7 @@ turn"; without a wake capability it keeps the `wait --until active` command ([Wa
 The chat panel sits beside the page on Windows, macOS and Linux, as Firefox's sidebar (`sidebar_action`, titled
 **FAI Chat**; it does not open at install). The **Chat** button in the toolbar popup opens it in the current window. It has two modes, which share one layout:
 
-- **Open agents**: talk to a Claude Code, Codex or OpenCode session you already run in a terminal or desktop app
+- **Open agents**: talk to a Claude Code, Codex, OpenCode or pi session you already run in a terminal or desktop app
   ([below](#open-agents)).
 - **FAI chats**: start an agent from the panel itself, with no coding app open ([FAI chats](#fai-chats)).
 
@@ -1079,7 +1116,7 @@ file, or OpenCode's message id). A first read starts at most 4 MB from the end o
 |---|---|---|---|---|
 | Claude Code | `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<sessionId>.jsonl`; `%USERPROFILE%\.claude\projects\…` | `type: user` text that is not a tool result, `isMeta`, `isSidechain`, or Claude Code's injected wrappers (`<system-reminder>`, `<command-name>`, `<local-command-…>` and the like) | `type: assistant` `text` blocks | From the user's message until an assistant stop other than a tool call, the turn's duration record, or an interruption |
 | Codex | `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-*-<threadId>.jsonl`; `%USERPROFILE%\.codex\sessions\…` | `response_item` `message` role `user`, minus the environment, `AGENTS.md` and instruction items Codex injects | role `assistant` (commentary and final answer) | `task_started` until `task_complete` or `turn_aborted` |
-| OpenCode 1.19 to 1.x | FAI's plugin answers a `read` on its private socket (POSIX) or named pipe (Windows), from `client.session.messages` | `text` parts of user messages that are not `synthetic` | `text` parts of assistant messages | The session is busy, or its last assistant message has no completed time |
+| OpenCode 1.19+ (including 2.x) | FAI's plugin answers a `read` on its private socket (POSIX) or named pipe (Windows), from `client.session.messages` (V1) or `ctx.session.context` (V2) | `text` parts of user messages that are not `synthetic` | `text` parts of assistant messages | The session is busy, or its last assistant message has no completed time |
 
 None of these formats is documented by its host; they were read from Claude Code 2.1.325, Codex 0.169.0 and OpenCode
 1.19.5, with recorded fixtures under `test/fixtures/chat/`. A record the reader does not recognise is skipped, never
@@ -1194,13 +1231,40 @@ settings are unchanged.
 |---|---|---|
 | Default provider | The available providers | First available of Codex, Claude, OpenCode |
 | Codex model | The visible entries of `codex debug models`, read live, or a typed name | Codex's own default |
-| Claude model | The aliases Claude's `--help` names for `--model` (`opus`, `sonnet`, `fable` and so on), read live, or a typed full name | Claude's own default |
-| OpenCode model | `opencode models`, read live under the same settings a turn uses (`provider/model`) | None |
+| Claude model | The model values from Claude's prompt-free stream-json initialization, or its `--help` aliases when initialization is unavailable; a typed full name also works | Claude's own default |
+| OpenCode model | `opencode models --pure --verbose` (1.x), read live under the same settings a turn uses (`provider/model`) | None |
 | Appearance | System, Light, Dark | System |
 
 The model picker reads each list when Settings opens. When a list cannot be read the picker takes a typed name
 (`models_unavailable`). A model name is a plain name of at most 200 characters (no leading `-`, no control
 characters). A name the program refuses fails the turn with the program's own message.
+
+The model-list response also includes `efforts`, keyed by each listed model: `{default: string|null,
+levels: [{value, description}]}`. Codex supplies `default_reasoning_level` and `supported_reasoning_levels`;
+Claude's stream-json `initialize` control response supplies `supportsEffort` and `supportedEffortLevels`;
+OpenCode 1.x verbose records supply `variants` keys. Values and descriptions retain the program's words. A model
+without levels has no entry. Claude's help fallback supplies names only, without guessed model capabilities. An
+unlisted typed name has no effort choices. OpenCode 2.x is still unsupported for chats; pi is not a chat provider.
+
+The settings file accepts `efforts: {codex, claude, opencode}`, each a plain name or null, alongside `models`.
+The internal chat store and runner also accept a chat's `effort`, with null/absence meaning the program's default.
+Only a choice in the runner's latest explicitly fetched model catalogue is passed: Codex uses a
+`model_reasoning_effort` configuration override, Claude `--effort`, OpenCode 1.x `--variant`, on fresh and resumed
+turns. A stale choice or unavailable catalogue adds a plain FAI line (`effort_unavailable`) and sends no option.
+Sending a message or waking a chat never fetches a model list. A restart needs the panel's usual model fetch before
+an explicit choice can be used again.
+
+Settings offers a default effort for each provider alongside its selected model. The chat header offers the same
+compact choice for that chat, effective from the next message. Both controls disappear when the selected model has
+no reported levels. An unavailable saved choice displays Program default with a plain notice; the saved value is
+not sent. Program default sends no effort option. Descriptions, when reported, appear alongside the program's values.
+Claude discovery is prompt-free, bounded to 15 seconds, and terminates its process tree on timeout before falling
+back to help. A response without models also falls back to help without effort capabilities.
+Daemon shutdown terminates and awaits in-flight model discovery. Completed initialization also cleans descendants;
+on Windows FAI keeps input open until the reply so tree cleanup runs while the parent is alive. Output uses
+streaming UTF-8 decoding. Refresh keeps the previous completed catalogue until success or failure; a failed refresh
+invalidates it. An existing-chat send may carry effort (including explicit null), which is captured for that turn
+and persisted before launch. The panel includes its selected effort even if its separate header write is pending.
 
 #### A turn
 
@@ -1373,14 +1437,14 @@ The panel talks to the daemon over the extension's paired connection (HTTP fallb
 | `chat_providers {}` (`/chat-providers`) | `{providers: [{provider, name, available, code, line?, version}], defaultProvider}` |
 | `chat_list {offset, limit ≤ 50}` (`/chat-list`) | `{chats: [chat view + lastActiveAt], next}` |
 | `chat_history {chatId, after}` (`/chat-history`) | `{chat, messages, cursor}` |
-| `chat_send {provider, model?, text, files?}` or `{chatId, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
+| `chat_send {provider, model?, effort?, text, files?}` or `{chatId, effort?, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
 | `chat_stop {chatId}` (`/chat-stop`), `chat_delete {chatId}` (`/chat-delete`) | `{stopped}`, `{deleted}` |
-| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, appearance}}` |
-| `chat_models {provider}` (`/chat-models`) | `{models: [name]}`, or `models_unavailable` |
+| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, efforts: {codex, claude, opencode}, appearance}}` |
+| `chat_models {provider}` (`/chat-models`) | `{models: [name], efforts: {model: {default, levels: [{value, description}]}}}`, or `models_unavailable` |
 | `chat_file {chatId or null, name, mime, size, data}` (`/chat-file`, up to 36 MB) | `{fileId}`; `file_too_large`, `too_many_files` |
-| `chat_model {chatId, model}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
+| `chat_model {chatId, model, effort?}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
 
-A chat view is `{chatId, title, provider, model, reportedModel, startedAt, running}`. Other refusal codes:
+A chat view is `{chatId, title, provider, model, effort, reportedModel, startedAt, running}`. Other refusal codes:
 `unknown_chat`, `unknown_file` (attach it again), `bad_request`, `too_long`, and the reason codes above.
 
 ## Running a task from the shell
@@ -1485,7 +1549,7 @@ Each run (and each observe) writes `artifacts/<id>/trace.json` plus one image fi
 
 After each write the daemon prunes the oldest runs (observes count too) until at most **50 runs, 500 MB and 7 days** remain. It never deletes the run it just wrote, and it only touches directories that contain a `trace.json`. Change the limits with `"retention": {"maxRuns", "maxBytes", "maxAgeMs"}` in `config.json` or `FAI_RETENTION_MAX_RUNS|BYTES|AGE_MS`, or skip pruning per run with `--no-prune`.
 
-The extension's Pause pauses the lease and ends the current run as `needs_user`/`paused`; the user presses **Resume on this tab** and the agent continues (FAI wakes a Claude Code, Codex or OpenCode session on the click, see [Invites and wakes](#invites-and-wakes); otherwise its `next.text` names the background `wait --until active` command that does). Stop ends the run as `stopped` and releases the tab.
+The extension's Pause pauses the lease and ends the current run as `needs_user`/`paused`; the user presses **Resume on this tab** and the agent continues (FAI wakes a Claude Code, Codex, OpenCode or pi session on the click, see [Invites and wakes](#invites-and-wakes); otherwise its `next.text` names the background `wait --until active` command that does). Stop ends the run as `stopped` and releases the tab.
 
 ## SDK
 
@@ -1625,8 +1689,13 @@ before the user's click.
 - **Open and arm.** The popup sends `open` (`requestId`, `level`, `scope`). The worker opens the start URL in a new active tab in the most recently focused normal, non-private window (`chrome.tabs.create`) and *arms* that tab: `{ tabId, requestId, level, scope, patterns, client, at }`, kept in memory and in `chrome.storage.session.armedTabs`, so a restarted worker keeps it. If that window is unavailable, another normal, non-private window is used; if none is available or it closes during creation, a normal window is created. The task tab joins its window's one FAI group when the browser supports groups ([Tab mark](#approval-window-and-tab-mark)), titled `FAI ?` while any tab in it waits for approval. Switching to another tab in the same window pauses the session, since screenshots and the active-tab check require the leased tab to be active. The task tab is not closed when the session ends. No lease is made and the agent gets nothing yet.
 - **Armed tab.** The waiting task tab has a `?` badge and sits in its window's FAI group (`FAI ?`). Opening the page does not lease it. The toolbar exposes Use and Act just like the request modal; choosing one checks the current request, tab and site before granting access. A page still loading or outside the request’s origins is not approved.
 - **Prompt window.** Each opened task tab gets `arm.html?tab=<tabId>` in a 440×430 popup next to its normal window.
-  It names the client, host and reason and offers direct **Use** and **Act** approval buttons
+  It names the client, start host, reason and requested level and offers direct **Use** and **Act** approval buttons
   and **Deny this request**. Use means one tab and reading/navigation; Act means multiple task tabs and actions.
+  The matching button says **asked for**, as in the toolbar popup; neither choice is focused or selected automatically.
+  A request for several sites lists every origin using the card's site descriptions and says the agent may move between
+  them, even when the browser already holds access. These lines belong to the window's accessible description.
+  Long descriptions and site lists wrap and scroll above the buttons, which stay in view. A failed approval returns
+  keyboard focus to the button pressed, including after the worker prepares a fresh approval, so Enter retries that choice.
   Testing requires the explicit test-only checkbox, a testing request and listed test origins.
   Before enabling Approve, the worker prepares a tab/request/timestamp-bound permission intent. The click calls
   `permissions.request` synchronously for the task tab's host and, in the same prompt, up to 10 other exact origins of
@@ -1877,6 +1946,23 @@ Agents act in the user's own browser profile, so a site that flags the input as 
 
 Trade-offs: Chrome shows "FAI Browser started debugging this browser" on every window while attached, so the bar appears and disappears with each action; the user can cancel it, which ends that action's trusted input. `debugger` cannot be an optional permission in Chrome, and as a required one it adds install warnings ("Access the page debugger backend", "Read and change all your data on all websites"). So the regular extension never carries it and never offers the setting: `npm run build:trusted` ([scripts/build-trusted.mjs](../scripts/build-trusted.mjs)) copies `extension/` to `dist/trusted/` with the permission added (same key, same extension ID); load that instead, then turn the setting on. Firefox has no `chrome.debugger`: unsupported there (its build leaves `trusted-input.js` out; `input.js` ships there).
 
+## Contributor checks and CI
+
+Run `npm run test:prepush` before every push: the browserless suite (`--test-timeout=300000`), then
+`node scripts/secret-scan.mjs --baseline`, which fails on new or growing file-and-rule counts against the reviewed
+`scripts/secret-scan-baseline.json`. Update it with `--update-baseline` only after reviewing new findings. Unflagged
+`node scripts/secret-scan.mjs` remains the full publication audit. Run the affected browser tests too.
+
+CI and Release call the same mandatory Firefox job (`.github/workflows/firefox.yml`): Mozilla Firefox **162.0.1**, a
+pinned archive download checked against SHA-512, then the headless smoke and real-Firefox approval and panel tests on
+isolated profiles and homes. `FAI_REQUIRE_FIREFOX=1` makes an absent binary fail those tests. Release signing depends
+on this job succeeding. Public PR checks remain on free hosted runners, with no local runner registration.
+
+A separate workflow retries a CI attempt only when every failed/cancelled job has the runner-not-acquired annotation,
+no runner and no steps. It allows two retries (attempts 2 and 3), reads annotations with `checks: read`, requests the
+retry with `actions: write`, and never checks out PR code. See [CI maintenance](guide/ci.md) for the guards and the
+exact post-merge verification: `workflow_run` activation and real retry requests cannot be tested locally.
+
 ## Benchmarks
 
 ```sh
@@ -1921,7 +2007,7 @@ One active tab lease per browser; approving another request in the same browser 
 
 **No automation traces** (below Test site; there the [dev hook](#dev-logs-and-javascript-dialogs) runs in the page's world). The Firefox path adds nothing a site can see beyond the Chromium one: `page.js` runs as an isolated content script injected with `scripting.executeScript` (no DOM nodes, no page-world globals; the tab group and badge are browser UI), the offscreen frame lives in the add-on's own background page, and the user's Firefox runs with no remote protocol (`navigator.webdriver` stays false). Marionette and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS` are used only by `npm run smoke:firefox`, on a throwaway profile under a temporary `HOME`. The separate `dev:firefox` loop does use web-ext's development remote control for loading and reloading; use a normally started browser for detection measurements.
 
-**The smoke.** `npm run smoke:firefox` ([scripts/firefox-smoke.mjs](../scripts/firefox-smoke.mjs); Marionette through [scripts/marionette.mjs](../scripts/marionette.mjs), no geckodriver) builds the add-on, starts its own FAI service on a free port with a temporary `FAI_HOME`, writes the native host manifest under a temporary `HOME` (XDG layout), starts headless Firefox on a temporary profile and installs the add-on as a temporary add-on. It checks: pairing through native messaging, then the WebSocket; an agent request opens its page in a new tab and arms it; Firefox's own toolbar-button path (`triggerAction`, which grants `activeTab`) approves it, and the exact-origin prompt is allowed through its doorhanger; observe, an annotated screenshot, one `act` and its effect; a same-origin navigation keeps the session; no screenshot without the all-sites opt-in; with it, a screenshot of a page of fake keys with every secret boxed (`redactions` in the trace). It also runs the local detection fixture through normal observe/act calls and prints a capability matrix: event-sequence flags, exactly-once action effects, page-world globals, DOM mutations, untrusted events, user activation and `navigator.webdriver`. Marionette makes the last value `true` in this throwaway harness; the matrix reports that separately instead of treating it as an extension signal. On a small machine run it capped: `systemd-run --user --scope -p MemoryMax=2500M timeout 300 npm run smoke:firefox`.
+**The smoke.** `npm run smoke:firefox` ([scripts/firefox-smoke.mjs](../scripts/firefox-smoke.mjs); Marionette through [scripts/marionette.mjs](../scripts/marionette.mjs), no geckodriver) builds the add-on, starts its own FAI service on a free port with a temporary `FAI_HOME`, writes the native host manifest under a temporary `HOME` (XDG layout), starts headless Firefox on a temporary profile and installs the add-on as a temporary add-on. It checks: pairing through native messaging, then the WebSocket; an agent request opens its page in a new tab and arms it; Firefox's own toolbar-button path (`triggerAction`) grants `activeTab`, an explicit **Act** click in the request window approves it, and the exact-origin prompt is allowed through its doorhanger; observe, an annotated screenshot, one `act` and its effect; a same-origin navigation keeps the session; no screenshot without the all-sites opt-in; with it, a screenshot of a page of fake keys with every secret boxed (`redactions` in the trace). It also runs the local detection fixture through normal observe/act calls and prints a capability matrix: event-sequence flags, exactly-once action effects, page-world globals, DOM mutations, untrusted events, user activation and `navigator.webdriver`. Marionette makes the last value `true` in this throwaway harness; the matrix reports that separately instead of treating it as an extension signal. On a small machine run it capped: `systemd-run --user --scope -p MemoryMax=2500M timeout 300 npm run smoke:firefox`.
 
 **Detection in a dedicated profile.** This is separate from `npm run dev:firefox`: web-ext uses a development remote-control session to load and reload the add-on, so that browser is not valid for the no-remote-protocol measurement. Stop the development loop, build with `npm run build:firefox`, and start the dedicated development/test profile normally without Marionette or another remote protocol. Load `dist/firefox/manifest.json` from `about:debugging#/runtime/this-firefox` (or install the signed add-on), and pair it as above. Then run `npm run detect:firefox` ([scripts/manual-firefox-detection.mjs](../scripts/manual-firefox-detection.mjs)). It serves only `fixtures/detection/detector.html` on loopback, opens that page, waits for the user's interactive approval, drives the same shared matrix as the headless smoke and reads the fixture's loopback-posted report. A pass requires `navigator.webdriver: false`, no avoidable event flags, no FAI page-world globals or DOM mutations, and exactly-once actions. Content-script events remain `isTrusted: false` and user activation remains false; the runner reports those inherent limits rather than trying to hide them. No model, credential, testing mode, third-party site or remote debugging protocol is used.
 

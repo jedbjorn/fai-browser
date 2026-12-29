@@ -86,3 +86,15 @@ test('an unreachable daemon is a tool error', async t => {
   assert.match(mcpError(unreachable).code, /daemon_unreachable|port_in_use|timeout/);
   await lonely.close();
 });
+
+test('pi initialize includes the tool-name mapping without changing other hosts', async t => {
+  const { instructionsFor, INSTRUCTIONS, PI_INSTRUCTIONS } = await import('../src/mcp.js');
+  assert.equal(instructionsFor(), INSTRUCTIONS);
+  assert.equal(instructionsFor('pi'), `${INSTRUCTIONS}\n${PI_INSTRUCTIONS}`);
+  const stub = await startStubDaemon();
+  const mcp = spawnMcp(stub.env());
+  t.after(async () => { mcp.child.kill('SIGKILL'); await stub.close(); });
+  const response = await mcp.request('initialize', { protocolVersion: '2025-11-25', capabilities: {},
+    clientInfo: { name: 'pi', version: '1.4.0' } });
+  assert.match(response.result.instructions, /mcp__fai_browser__fai_browser_open/);
+});

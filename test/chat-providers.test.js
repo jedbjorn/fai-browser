@@ -280,7 +280,7 @@ test('model lists (decision #30): Codex\'s visible catalogue in its order, Claud
   assert.deepEqual(modelsCommand('codex', { server: SERVER }), { args: ['debug', 'models'], env: {} });
   assert.deepEqual(modelsCommand('claude', { server: SERVER }), { args: ['--help'], env: {} });
   const opencode = modelsCommand('opencode', { server: SERVER });
-  assert.deepEqual(opencode.args, ['models', '--pure'], 'listed under the settings a turn uses');
+  assert.deepEqual(opencode.args, ['models', '--pure', '--verbose'], 'listed under the settings a turn uses');
   assert.equal(JSON.parse(opencode.env.OPENCODE_CONFIG_CONTENT).agent['fai-browser-chat'].permission['*'], 'deny');
 
   assert.deepEqual(parseModels('codex', JSON.stringify({ models: [

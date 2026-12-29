@@ -7,7 +7,7 @@
 import { askSiteAccess, element, TESTING_WARNING } from './ui.js';
 import { approvalTabMode, AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT } from './permissions.js';
 
-export const HOST_NAMES = Object.freeze({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', unknown: 'Agent' });
+export const HOST_NAMES = Object.freeze({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', pi: 'pi', unknown: 'Agent' });
 export const WAKE_REASON_TEXT = Object.freeze({
   ok: 'FAI can wake this agent.',
   wakes_off: 'Automatic wakes are turned off (FAI_WAKE=0).',
@@ -17,8 +17,11 @@ export const WAKE_REASON_TEXT = Object.freeze({
   codex_no_thread: 'Ask Codex to run any FAI command so FAI knows which conversation to wake.',
   codex_no_queue: 'Update the Codex command to a version with queue support so FAI can wake it.',
   opencode_no_plugin: 'Install the FAI OpenCode plugin and run any FAI command so FAI can wake this session.',
-  opencode_version: 'Use OpenCode 1.19 or later in the 1.x series so FAI can wake it.',
+  opencode_version: 'Use OpenCode 1.19 or later (2.x included) so FAI can wake it.',
   opencode_channel_unbound: 'Let OpenCode start FAI directly so FAI can wake this session.',
+  pi_no_extension: 'Install the FAI pi extension (install --host pi), then restart pi or run /reload.',
+  pi_channel_unbound: 'Let pi start FAI directly through its FAI extension so FAI can wake this session.',
+  pi_windows: 'Automatic pi wakes are supported on Linux and macOS; paste the invite line on Windows.',
   unknown_host: 'FAI cannot wake this agent host; paste the invite line into your agent.',
 });
 export const INVITE_LEVELS = Object.freeze([
@@ -61,6 +64,9 @@ export function wakeLine(invite) {
   if (wake === 'queued' || wake === 'sent') return { text: `Waking ${who}…`, fallback: false };
   // "Sent", not "received": Claude Code's socket answers nothing, not even to a refused or held message (checked on
   // 2.1.319), so a delivered wake only means the message was written. The copy line stays one tap away.
+  if (wake === 'delivered' && invite.wake.detail === 'handed') {
+    return { text: `Sent to ${who}. Pi has the input; its turn is not confirmed yet.`, fallback: 'soft' };
+  }
   if (wake === 'delivered' || wake === 'skipped') return { text: `Sent to ${who}. It should start in a moment.`, fallback: 'soft' };
   if (wake === 'failed') {
     const why = invite.wake.error?.message ? ` (${String(invite.wake.error.message).slice(0, 120)})` : '';
