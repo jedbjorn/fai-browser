@@ -348,11 +348,11 @@ test('opencode installs FAI\'s wake plugin beside its config (project and user),
   assert.equal(user.code, 0, user.stderr);
   assert.equal(read(userPlugin), source);
   await writeFile(userPlugin, '// fai-browser-opencode-plugin v0\n');
-  const refreshed = await refreshUserSkills({ home });
+  const refreshed = await refreshUserSkills({ home, env: {} });
   assert.deepEqual(refreshed.find(item => item.path === userPlugin), { host: 'opencode', path: userPlugin, writes: 1 });
   assert.equal(read(userPlugin), source);
   await writeFile(userPlugin, '// mine\n');
-  await refreshUserSkills({ home });
+  await refreshUserSkills({ home, env: {} });
   assert.equal(read(userPlugin), '// mine\n', 'a foreign plugin file is never refreshed');
 });
 
@@ -562,4 +562,30 @@ test('pi agent directory follows pi 1.4 defaults, tilde expansion and file URLs'
   assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~' }, home), home);
   assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~/pi-agent' }, home), join(home, 'pi-agent'));
   assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: pathToFileURL(root).href }, home), root);
+});
+
+test('review 2: an explicit home never refreshes an inherited custom pi directory', async t => {
+  const { root, home } = await sandbox(t);
+  const { piLoader } = await import('../src/install.js');
+  const dir = join(root, 'other-agent', 'extensions');
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, 'fai-browser.js');
+  const original = piLoader({ command: '/old/node', args: [] });
+  await writeFile(path, original);
+  const before = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'other-agent');
+  try { await refreshUserSkills({ home }); }
+  finally {
+    if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = before;
+  }
+  assert.equal(read(path), original);
+});
+test('review 6: a foreign extension in the other scope is not called a managed loader', async t => {
+  const { home, project } = await sandbox(t);
+  const dir = join(home, '.pi', 'agent', 'extensions');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'fai-browser.js'), 'export default () => {};');
+  const plan = planInstall({ host: 'pi', cwd: project, home, env: {} });
+  assert.ok(!plan.notes.some(note => note.includes('loader too')));
 });

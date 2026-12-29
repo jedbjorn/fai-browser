@@ -442,7 +442,7 @@ export function planInstall({ host, scope = 'project', link = false, force = fal
     // Both scopes loaded means two FAI extensions in one pi: the first serves, the other stands down, but say so.
     const other = scope === 'project' ? join(piAgentDir(env, home), 'extensions', 'fai-browser.js')
       : join(cwd, '.pi', 'extensions', 'fai-browser.js');
-    if (existsSync(other)) {
+    if (lstatOrNull(other)?.isFile() && PI_MARKER.test(readText(other) ?? '')) {
       plan.notes.push(`${other} is a fai-browser loader too: pi would load both (only the first serves); remove one.`);
     }
     if (scope === 'project') {
@@ -760,7 +760,8 @@ export function commandRunner({ env = process.env, platform = process.platform, 
  * host never registered are left alone; project-level installs are not discovered (their version marker says to re-run
  * install). Resolves `[{ host, path, writes }]` for the directories it refreshed.
  */
-export async function refreshUserSkills({ home = homedir(), env = process.env, execPath = process.execPath } = {}) {
+export async function refreshUserSkills(options = {}) {
+  const { home = homedir(), env = Object.hasOwn(options, 'home') ? {} : process.env, execPath = process.execPath } = options;
   const targets = new Map([
     [join(home, '.claude', 'skills', 'fai-browser'), 'claude'],
     [join(home, '.agents', 'skills', 'fai-browser'), 'codex/opencode'],
