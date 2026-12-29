@@ -7,14 +7,18 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ## Unreleased
 
+### Added
+
+- **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
+- **Program-reported effort metadata for chats.** Model-list replies now include per-model reasoning levels from Codex's catalogue, Claude Code's prompt-free control initialization (help remains a model-only fallback), and variants from OpenCode 1.x verbose output. No model or effort lists are embedded in FAI. Settings/store persistence and the internal runner support an optional effort; the runner sends only a choice in its latest fetched catalogue, otherwise records a plain fallback notice and uses the program's default. No model discovery runs while sending a message. Settings offers a provider default and the chat header offers a compact next-message choice, hidden without reported capabilities. Stale choices display Program default with a notice. Claude discovery falls back to help on older/malformed responses and terminates its process tree on timeout. OpenCode 2.x remains unsupported; pi is not added.
+
 ### Fixed
 
-- **Toolbar invites survive Firefox popup closure.** The worker holds the exact clicked tab, origin, level, session and user text for up to 45 seconds. An exact permission-addition event completes the click even after the popup closes. Other FAI prompts for overlapping access cancel it first. An open popup reports denial immediately; an unobservable denial after closure expires at the original deadline. Matching manual site access in Firefox settings is accepted. Pending operations and original deadlines survive event-page restarts, and a newer click for the tab supersedes the older one. Timeout, closing the tab or leaving the origin ends the click; late access cannot revive a terminated intent.
-- **Invite progress waits for a join.** The popup and badge distinguish a sent wake from an agent joining; after about 10 seconds without a join, the copy line becomes prominent. Fixed wake-reason sentences reach the popup and panel. The agent list loads before grant buttons appear and stays live while open. Unjoined invites keep their waiting badge across resume. Keyboard controls retain their exact session/action focus through list refreshes. The task field takes focus when appropriate, and the last invited agent sorts first without remembering a level or Test site.
+- Stop and await model discovery during daemon shutdown, clean descendants on completed Claude initialization, preserve valid effort choices during capability refresh, apply per-message effort independently of pending header saves, and decode discovery output across UTF-8 chunk boundaries. Regression tests cover each case.
 
-### Verification
+### Fixed
 
-- Worker tests cover held intents, exact grant values, cancellation, timeout, tab changes, single use, fixed wake reasons and the waiting/joined badge. Headless popup tests cover loading, live sessions, focus, agent ordering and progress; Firefox keeper tests cover temporary access through the intent. Disposable Firefox 162.0.1 profiles verify native Allow, popup closure before Allow, and Deny through Marionette; the closed-popup case grants Act once. Live host wakes are not exercised.
+- **Request windows say what is being approved.** The task page's small request modal names the requested Use/Act level and every site on a multi-site request, including sites the browser already permits. It explains that the agent may move between them. The matching button says **asked for** in the modal and toolbar popup without taking focus or selecting a choice. Long descriptions scroll above the buttons. A failed attempt returns keyboard focus to the button pressed, so Enter retries the same approval.
 
 ## 0.13.0 (2026-11-23)
 

@@ -197,3 +197,12 @@ export function unmatchedPending(pending, messages) {
     return false;
   });
 }
+
+/** Choices from this exact listed model, never from a family or a resolved alias. */
+export function effortChoice(catalogue, model, saved) {
+  const levels = model && catalogue?.models?.includes(model) && Object.hasOwn(catalogue.efforts ?? {}, model)
+    ? catalogue.efforts[model].levels ?? [] : [];
+  const value = levels.some(level => level.value === saved) ? saved : '';
+  return { levels, value, stale: Boolean(saved) && !value && !catalogue?.loading,
+    notice: "This program no longer lists the saved effort for this model. Using the program's default." };
+}

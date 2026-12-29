@@ -34,9 +34,21 @@ if ((provider === 'claude' && args[0] === 'auth') || (provider === 'codex' && ar
 // `models` (the names listed), `listFail` (the list exits 1), `userServers` (OpenCode MCP servers in the user's
 // config), `configFail` (debug config exits 1). Each call is logged as {listing: args, env: OpenCode's settings}.
 const listing = (provider === 'codex' && args[0] === 'debug' && args[1] === 'models')
-  || (provider === 'claude' && args[0] === '--help')
+  || (provider === 'claude' && (args[0] === '--help' || args.includes('--input-format')))
   || (provider === 'opencode' && (args[0] === 'models' || (args[0] === 'debug' && args[1] === 'config')));
 if (listing) {
+  if (args.includes('--input-format')) {
+    let input = '';
+    await new Promise(resolve => process.stdin.on('data', chunk => { input += chunk; if (input.includes('\n')) resolve(); }));
+    log({ discoveryInput: input });
+    if (control.initHang) {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+      log({ discoveryPid: process.pid, discoveryChild: child.pid });
+      await new Promise(() => {});
+    }
+    if (control.initMissingModels) { out({ type: 'control_response', response: { subtype: 'success', response: {} } }); process.exit(0); }
+    if (control.initFail) process.exit(1);
+  }
   log({ listing: args, cwd: process.cwd(), configContent: process.env.OPENCODE_CONFIG_CONTENT ?? null,
     noProjectConfig: process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? null });
   if (provider === 'opencode' && args[0] === 'debug') {
@@ -48,6 +60,24 @@ if (listing) {
   if (control.listFail) {
     process.stderr.write('could not list\n');
     process.exit(1);
+  }
+  if (control.listDelay) await new Promise(resolve => setTimeout(resolve, control.listDelay));
+  if (control.initDescendants && args.includes('--input-format')) {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    log({ discoveryPid: process.pid, discoveryChild: child.pid });
+  }
+  if (typeof control.catalogue === 'string') {
+    if (control.splitUnicode) {
+      const bytes = Buffer.from(control.catalogue);
+      const index = bytes.indexOf(Buffer.from('é')) + 1;
+      process.stdout.write(bytes.subarray(0, index));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      process.stdout.write(bytes.subarray(index));
+      process.exit(0);
+    }
+    process.stdout.write(control.catalogue + (control.initDescendants ? '\n' : ''));
+    if (control.initDescendants === true) await new Promise(() => {});
+    process.exit(0);
   }
   const names = control.models ?? { codex: ['gpt-a', 'gpt-b'], claude: ['fable', 'opus', 'sonnet'], opencode: ['p/m', 'q/n'] }[provider];
   if (provider === 'codex') {

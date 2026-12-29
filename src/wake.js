@@ -8,7 +8,7 @@
 //   crossSessionInbound (accept, hold, refuse) can hold or drop the message on the host's side.
 // - Codex (0.149+) queues a message for a thread: `codex queue --thread <id> --message <text>`. The thread id arrives on
 //   every tools/call as _meta["x-codex-turn-metadata"].thread_id (also _meta.threadId).
-// - OpenCode (1.19+, below 2) runs FAI's own plugin (src/opencode-plugin.js, installed by `install --host opencode`).
+// - OpenCode (1.19+ and 2.x) runs FAI's own plugin (src/opencode-plugin.js, installed by `install --host opencode`).
 //   It listens on a private unix socket or Windows pipe named after OpenCode's pid and tags each FAI tool call with the calling session
 //   (`_faiHostSession`); the MCP server asks it, with the token it minted, to prompt that session
 //   (client.session.promptAsync, with the session's own agent and model). The plugin answers once OpenCode accepted the
@@ -114,12 +114,12 @@ export function opencodeChannel(env = process.env, { ppid = process.ppid, platfo
   return { path, token };
 }
 
-/** Whether the OpenCode that named itself in initialize is one the plugin was tested on: 1.19 or later, below 2. */
+/** Whether the OpenCode that named itself in initialize is one the plugin supports: 1.19 or later, including 2.x. */
 export function opencodeVersionOk(clientInfo) {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(clientInfo?.version ?? ''));
   if (!match) return false;
   const [major, minor] = [Number(match[1]), Number(match[2])];
-  return major === 1 && minor >= 19;
+  return major > 1 || (major === 1 && minor >= 19);
 }
 
 /** The OpenCode session id FAI's plugin added to a call's arguments, or null. */
@@ -543,7 +543,7 @@ export function chatInviteText(inviteId) {
 
 /**
  * The wake capability of a session: claude-socket (Claude Code with its socket), codex-queue (Codex with a known
- * thread and a `codex queue`), opencode-plugin (OpenCode 1.19+ below 2 with FAI's plugin channel, once a session tagged
+ * thread and a `codex queue`), opencode-plugin (OpenCode 1.19+ and 2.x with FAI's plugin channel, once a session tagged
  * a FAI call: `opencodeSession`), else none. `codexReady` is the cached `codex queue --help` answer.
  */
 export function wakeCapability({ host, env = process.env, threadId = null, codexReady = false, ppid = process.ppid,

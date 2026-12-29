@@ -72,7 +72,7 @@ The extension should now say it is paired. If not, click **Pair with the FAI ser
 
 ## 3. Restart your agent
 
-Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19 to 1.x; ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
+Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
 
 ```sh
 node src/cli.js install --host claude     # or codex, opencode; add --scope user for all projects
@@ -90,11 +90,12 @@ Ask your agent: *"Use FAI Browser to open http://127.0.0.1:8080/ and tell me wha
 
 What happens:
 
-1. The agent calls `fai_browser_open` with the origin, a reason and the lowest level that works (Read for a plain look).
-2. The page opens in a new task tab in your existing browser window, with a request modal next to it. Click **Approve**
-   there (allow the browser's site access if it asks), or click the FAI Browser icon on that tab. You can lower the level
-   before approving. (A request for **Act** or **Test site** shows the FAI Browser window first, where you confirm the
-   level and click **Open**.)
+1. The agent calls `fai_browser_open` with the origin, a reason and the lowest level that works (Use for a plain look).
+2. The page opens in a new task tab in your existing browser window, with a request modal next to it. The modal names
+   the requested level and, for several sites, lists them all and says the agent may move between them. The matching
+   **Use** or **Act** button says **asked for** without being focused or selected. Choose **Use** for reading and
+   navigation in one task tab, or **Act** for actions and multiple task tabs; allow the browser's site access if it asks.
+   You can also approve with these buttons in the FAI Browser popup on that tab. Testing needs its explicit test-only checkbox.
 3. The agent receives the page: a digest, the actions you allowed, a revision.
 4. It answers, or acts (`fai_browser_act`) and gets the next page.
 

@@ -761,20 +761,19 @@ Loop stoppers: each `requestId` has a call budget (`maxCalls` act/observe calls 
 
 The user can bring a connected coding agent to a tab they already have open, and FAI wakes an idle agent when the user
 approves or resumes its tab, or decides an action it asked about after its act stopped waiting
-([action approvals](#action-approvals)), or answers a [combined approval](#combined-approvals) or lets it expire. Claude Code, Codex and OpenCode (1.19 to 1.x, through FAI's plugin) can be woken; any
+([action approvals](#action-approvals)), or answers a [combined approval](#combined-approvals) or lets it expire. Claude Code, Codex and OpenCode (1.19+, including 2.x, through FAI's plugin) can be woken; any
 other host gets the copy-text fallback. The channels work on Linux, macOS and native Windows. Windows channel tests
 run in CI. In live acceptance on Windows 10, the Claude desktop app's Code tab and Codex in the ChatGPT app each
 started a new turn by themselves for an invite, an Approve and a Resume. OpenCode Desktop 1.19.5 could not be
-checked: its provider no longer serves free models to that version, and OpenCode 2.x is unsupported. The same plugin
-wake passed with the OpenCode CLI 1.19.5, so OpenCode Desktop's live wake is unverified. Windows 11 is not yet
-checked.
+checked: its provider no longer serves free models to that version. The same plugin wake passed with the OpenCode CLI
+1.19.5 and 2.6.3 locally, so OpenCode Desktop's live wake is unverified. Windows 11 is not yet checked.
 
 | App or CLI | Wake channel and setup |
 |---|---|
 | Claude Code CLI and Claude desktop app's **Code tab** | Claude messaging socket on POSIX, named pipe on Windows; messaging must be enabled and Claude must start FAI directly |
 | Codex CLI and Codex in the ChatGPT app | `codex queue` after the first FAI call supplies a thread id; the standalone Codex CLI is required even for the app |
-| OpenCode CLI and OpenCode Desktop, 1.19 to 1.x | FAI's plugin, loaded on restart, then a FAI tool call; supports Desktop's sidecar without `OPENCODE_PID` |
-| Ordinary Claude or ChatGPT chat, other MCP hosts, OpenCode 2.x | These coding-agent channels do not wake plain chat; use the copy line where available. OpenCode 2.x is unsupported |
+| OpenCode CLI and OpenCode Desktop, 1.19+ (including 2.x) | FAI's plugin, loaded on restart, then a FAI tool call; supports Desktop's sidecar without `OPENCODE_PID` |
+| Ordinary Claude or ChatGPT chat, other MCP hosts | These coding-agent channels do not wake plain chat; use the copy line where available. |
 
 Windows setup also detects desktop apps without standalone agent commands on PATH. Restart the apps named in its
 closing line. Claude registration uses a PATH or downloaded Code CLI, never the Electron launcher; if neither can
@@ -807,9 +806,9 @@ listed but never wakes it.
 |---|---|---|
 | `claude-socket` | Claude Code 2.1.224+ (the token since 2.1.228) gives the server `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` (`--bare` sessions have none), and on POSIX the socket is `<dir>/<pid>.sock` with the MCP server's parent pid; on Windows it is a named pipe (`\\.\pipe\…` or `\\?\pipe\…`) and binding also requires Claude Code's client name, `CLAUDE_CODE_SESSION_ID`, and a live parent image of `claude.exe` (looked up directly with `tasklist.exe`, 3 s timeout): the variables are inherited by everything Claude Code starts, so a server started through a wrapper (npx, a shell) or by a Bash command fails closed to `none` | the MCP server writes `{"type":"auth","token":…}` and `{"type":"user","message":{"role":"user","content":<text>}}`, one line each, to that socket; an idle session takes a new turn |
 | `codex-queue` | Codex 0.149+, once a tool call named the thread (`_meta["x-codex-turn-metadata"].thread_id`, a UUID) and `codex queue --help` works (`codex` from an absolute `PATH` entry or `FAI_CODEX_BIN`; on Windows a real `codex.exe`, never a `.cmd`, `.bat`, `.ps1` or WindowsApps binary) | `codex queue --thread <id> --message <text>`, argv only (no shell), 15 s timeout, `codex` from `PATH` or `FAI_CODEX_BIN`, no `FAI_*` variable passed on; a busy session runs it as its next turn with its own permissions |
-| `opencode-plugin` | OpenCode 1.19 to 1.x (`clientInfo.version`; 2.x has another plugin API and is refused), FAI's plugin installed (`install --host opencode`; not with `opencode --pure`), the MCP server started by OpenCode itself (`FAI_OPENCODE_PID` equals the parent pid, and `FAI_OPENCODE_WAKE_SOCKET` names `oc-<parent pid>.sock` on POSIX or `\\.\pipe\fai-browser-oc-<parent pid>-<random>` on Windows: a server started through a wrapper or by a bash tool fails closed), and after a FAI tool call the plugin tagged with its (root) session | the MCP server connects to the plugin's private socket and writes `{"type":"auth","token":…}` and `{"type":"wake","sessionID":"ses_…","text":<text>}`; the plugin checks the token, that the session called a FAI tool and that the text matches one of FAI's wake templates exactly, reads the session's last user message and calls OpenCode's `client.session.promptAsync` with that one text part and that message's `agent` and `model` (with its variant; a session without one is refused, `prompt_failed`), then answers `{"ok":true}` once OpenCode accepted the prompt and reported no error before the turn started (it watches OpenCode's events for at most 2 s; a session already running a turn is not watched, since an error then belongs to that turn); a busy session runs it as its next turn |
+| `opencode-plugin` | OpenCode 1.19+ (including 2.x; `clientInfo.version`), FAI's plugin installed (`install --host opencode`; not with `opencode --pure`), the MCP server started by OpenCode itself (`FAI_OPENCODE_PID` equals the parent pid, and `FAI_OPENCODE_WAKE_SOCKET` names `oc-<parent pid>.sock` on POSIX or `\\.\pipe\fai-browser-oc-<parent pid>-<random>` on Windows: a server started through a wrapper or by a bash tool fails closed), and after a FAI tool call the plugin recorded its (root) session (V1 tags the call with `_faiHostSession`; V2 sends the session in `_meta["ai.opencode/sessionID"]` and the plugin maps it to its root) | the MCP server connects to the plugin's private socket and writes `{"type":"auth","token":…}` and `{"type":"wake","sessionID":"ses_…","text":<text>}`; the plugin checks the token, that the session called a FAI tool and that the text matches one of FAI's wake templates exactly, reads the session's last user message and calls OpenCode's prompt (`client.session.promptAsync` on V1 with that message's `agent` and `model` and variant; `ctx.session.prompt` on V2 with the session's selected agent and model; a session without one is refused, `prompt_failed`), then answers `{"ok":true}` once OpenCode accepted the prompt and reported no error before the turn started (it watches OpenCode's events for at most 2 s; a session already running a turn is not watched, since an error then belongs to that turn); a busy session runs it as its next turn |
 | `fai-chat` | the MCP server runs inside a [FAI chat](#fai-chats) turn and the daemon accepted its turn token | the daemon starts a new turn in that chat with the wake's text ([Wakes become turns](#wakes-become-turns)); nothing is written to a host |
-| `none` | anything else (an unknown host, Claude Code without the socket, Codex or OpenCode before its first FAI call, OpenCode without the plugin or outside 1.19 to 1.x) | none: the popup shows the copy line |
+| `none` | anything else (an unknown host, Claude Code without the socket, Codex or OpenCode before its first FAI call, OpenCode without the plugin or below 1.19) | none: the popup shows the copy line |
 
 The socket format is the one Claude Code's own debug output prints; it is undocumented and may change. Claude Code's
 `crossSessionInbound` setting (`accept`, `hold`, `refuse`, also set by a repository or managed settings) decides what
@@ -1096,7 +1095,7 @@ file, or OpenCode's message id). A first read starts at most 4 MB from the end o
 |---|---|---|---|---|
 | Claude Code | `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<sessionId>.jsonl`; `%USERPROFILE%\.claude\projects\…` | `type: user` text that is not a tool result, `isMeta`, `isSidechain`, or Claude Code's injected wrappers (`<system-reminder>`, `<command-name>`, `<local-command-…>` and the like) | `type: assistant` `text` blocks | From the user's message until an assistant stop other than a tool call, the turn's duration record, or an interruption |
 | Codex | `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-*-<threadId>.jsonl`; `%USERPROFILE%\.codex\sessions\…` | `response_item` `message` role `user`, minus the environment, `AGENTS.md` and instruction items Codex injects | role `assistant` (commentary and final answer) | `task_started` until `task_complete` or `turn_aborted` |
-| OpenCode 1.19 to 1.x | FAI's plugin answers a `read` on its private socket (POSIX) or named pipe (Windows), from `client.session.messages` | `text` parts of user messages that are not `synthetic` | `text` parts of assistant messages | The session is busy, or its last assistant message has no completed time |
+| OpenCode 1.19+ (including 2.x) | FAI's plugin answers a `read` on its private socket (POSIX) or named pipe (Windows), from `client.session.messages` (V1) or `ctx.session.context` (V2) | `text` parts of user messages that are not `synthetic` | `text` parts of assistant messages | The session is busy, or its last assistant message has no completed time |
 
 None of these formats is documented by its host; they were read from Claude Code 2.1.325, Codex 0.169.0 and OpenCode
 1.19.5, with recorded fixtures under `test/fixtures/chat/`. A record the reader does not recognise is skipped, never
@@ -1211,13 +1210,40 @@ settings are unchanged.
 |---|---|---|
 | Default provider | The available providers | First available of Codex, Claude, OpenCode |
 | Codex model | The visible entries of `codex debug models`, read live, or a typed name | Codex's own default |
-| Claude model | The aliases Claude's `--help` names for `--model` (`opus`, `sonnet`, `fable` and so on), read live, or a typed full name | Claude's own default |
-| OpenCode model | `opencode models`, read live under the same settings a turn uses (`provider/model`) | None |
+| Claude model | The model values from Claude's prompt-free stream-json initialization, or its `--help` aliases when initialization is unavailable; a typed full name also works | Claude's own default |
+| OpenCode model | `opencode models --pure --verbose` (1.x), read live under the same settings a turn uses (`provider/model`) | None |
 | Appearance | System, Light, Dark | System |
 
 The model picker reads each list when Settings opens. When a list cannot be read the picker takes a typed name
 (`models_unavailable`). A model name is a plain name of at most 200 characters (no leading `-`, no control
 characters). A name the program refuses fails the turn with the program's own message.
+
+The model-list response also includes `efforts`, keyed by each listed model: `{default: string|null,
+levels: [{value, description}]}`. Codex supplies `default_reasoning_level` and `supported_reasoning_levels`;
+Claude's stream-json `initialize` control response supplies `supportsEffort` and `supportedEffortLevels`;
+OpenCode 1.x verbose records supply `variants` keys. Values and descriptions retain the program's words. A model
+without levels has no entry. Claude's help fallback supplies names only, without guessed model capabilities. An
+unlisted typed name has no effort choices. OpenCode 2.x is still unsupported for chats; pi is not a chat provider.
+
+The settings file accepts `efforts: {codex, claude, opencode}`, each a plain name or null, alongside `models`.
+The internal chat store and runner also accept a chat's `effort`, with null/absence meaning the program's default.
+Only a choice in the runner's latest explicitly fetched model catalogue is passed: Codex uses a
+`model_reasoning_effort` configuration override, Claude `--effort`, OpenCode 1.x `--variant`, on fresh and resumed
+turns. A stale choice or unavailable catalogue adds a plain FAI line (`effort_unavailable`) and sends no option.
+Sending a message or waking a chat never fetches a model list. A restart needs the panel's usual model fetch before
+an explicit choice can be used again.
+
+Settings offers a default effort for each provider alongside its selected model. The chat header offers the same
+compact choice for that chat, effective from the next message. Both controls disappear when the selected model has
+no reported levels. An unavailable saved choice displays Program default with a plain notice; the saved value is
+not sent. Program default sends no effort option. Descriptions, when reported, appear alongside the program's values.
+Claude discovery is prompt-free, bounded to 15 seconds, and terminates its process tree on timeout before falling
+back to help. A response without models also falls back to help without effort capabilities.
+Daemon shutdown terminates and awaits in-flight model discovery. Completed initialization also cleans descendants;
+on Windows FAI keeps input open until the reply so tree cleanup runs while the parent is alive. Output uses
+streaming UTF-8 decoding. Refresh keeps the previous completed catalogue until success or failure; a failed refresh
+invalidates it. An existing-chat send may carry effort (including explicit null), which is captured for that turn
+and persisted before launch. The panel includes its selected effort even if its separate header write is pending.
 
 #### A turn
 
@@ -1390,14 +1416,14 @@ The panel talks to the daemon over the extension's paired connection (HTTP fallb
 | `chat_providers {}` (`/chat-providers`) | `{providers: [{provider, name, available, code, line?, version}], defaultProvider}` |
 | `chat_list {offset, limit ≤ 50}` (`/chat-list`) | `{chats: [chat view + lastActiveAt], next}` |
 | `chat_history {chatId, after}` (`/chat-history`) | `{chat, messages, cursor}` |
-| `chat_send {provider, model?, text, files?}` or `{chatId, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
+| `chat_send {provider, model?, effort?, text, files?}` or `{chatId, effort?, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
 | `chat_stop {chatId}` (`/chat-stop`), `chat_delete {chatId}` (`/chat-delete`) | `{stopped}`, `{deleted}` |
-| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, appearance}}` |
-| `chat_models {provider}` (`/chat-models`) | `{models: [name]}`, or `models_unavailable` |
+| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, efforts: {codex, claude, opencode}, appearance}}` |
+| `chat_models {provider}` (`/chat-models`) | `{models: [name], efforts: {model: {default, levels: [{value, description}]}}}`, or `models_unavailable` |
 | `chat_file {chatId or null, name, mime, size, data}` (`/chat-file`, up to 36 MB) | `{fileId}`; `file_too_large`, `too_many_files` |
-| `chat_model {chatId, model}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
+| `chat_model {chatId, model, effort?}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
 
-A chat view is `{chatId, title, provider, model, reportedModel, startedAt, running}`. Other refusal codes:
+A chat view is `{chatId, title, provider, model, effort, reportedModel, startedAt, running}`. Other refusal codes:
 `unknown_chat`, `unknown_file` (attach it again), `bad_request`, `too_long`, and the reason codes above.
 
 ## Running a task from the shell
@@ -1642,8 +1668,13 @@ before the user's click.
 - **Open and arm.** The popup sends `open` (`requestId`, `level`, `scope`). The worker opens the start URL in a new active tab in the most recently focused normal, non-private window (`chrome.tabs.create`) and *arms* that tab: `{ tabId, requestId, level, scope, patterns, client, at }`, kept in memory and in `chrome.storage.session.armedTabs`, so a restarted worker keeps it. If that window is unavailable, another normal, non-private window is used; if none is available or it closes during creation, a normal window is created. The task tab joins its window's one FAI group when the browser supports groups ([Tab mark](#approval-window-and-tab-mark)), titled `FAI ?` while any tab in it waits for approval. Switching to another tab in the same window pauses the session, since screenshots and the active-tab check require the leased tab to be active. The task tab is not closed when the session ends. No lease is made and the agent gets nothing yet.
 - **Armed tab.** The waiting task tab has a `?` badge and sits in its window's FAI group (`FAI ?`). Opening the page does not lease it. The toolbar exposes Use and Act just like the request modal; choosing one checks the current request, tab and site before granting access. A page still loading or outside the request’s origins is not approved.
 - **Prompt window.** Each opened task tab gets `arm.html?tab=<tabId>` in a 440×430 popup next to its normal window.
-  It names the client, host and reason and offers direct **Use** and **Act** approval buttons
+  It names the client, start host, reason and requested level and offers direct **Use** and **Act** approval buttons
   and **Deny this request**. Use means one tab and reading/navigation; Act means multiple task tabs and actions.
+  The matching button says **asked for**, as in the toolbar popup; neither choice is focused or selected automatically.
+  A request for several sites lists every origin using the card's site descriptions and says the agent may move between
+  them, even when the browser already holds access. These lines belong to the window's accessible description.
+  Long descriptions and site lists wrap and scroll above the buttons, which stay in view. A failed approval returns
+  keyboard focus to the button pressed, including after the worker prepares a fresh approval, so Enter retries that choice.
   Testing requires the explicit test-only checkbox, a testing request and listed test origins.
   Before enabling Approve, the worker prepares a tab/request/timestamp-bound permission intent. The click calls
   `permissions.request` synchronously for the task tab's host and, in the same prompt, up to 10 other exact origins of

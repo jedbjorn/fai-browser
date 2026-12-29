@@ -100,6 +100,7 @@ export function createChatStore({ root, now = Date.now }) {
   }
 
   const headerView = (chatId, header) => ({ chatId, provider: header.provider, model: header.model ?? null,
+    effort: header.effort ?? null,
     reportedModel: header.reportedModel ?? null, conversationId: header.conversationId ?? null,
     title: header.title ?? '', startedAt: header.startedAt ?? null });
 
@@ -108,8 +109,8 @@ export function createChatStore({ root, now = Date.now }) {
     filesDir: chatId => join(dirOf(chatId), 'files'),
 
     /** A new chat's folder, files folder and header. Resolves the header view. */
-    async create({ chatId = newChatId(), provider, model = null, title }) {
-      const header = { type: 'header', v: 1, provider, model, reportedModel: null, conversationId: null,
+    async create({ chatId = newChatId(), provider, model = null, effort = null, title }) {
+      const header = { type: 'header', v: 1, provider, model, effort, reportedModel: null, conversationId: null,
         title: String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_LIMIT), startedAt: at() };
       await mkdir(join(dirOf(chatId), 'files'), { recursive: true });
       await writeFile(fileOf(chatId), `${JSON.stringify(header)}\n`, { flag: 'wx' });

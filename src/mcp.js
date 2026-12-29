@@ -1591,12 +1591,18 @@ class McpServer {
     let args = params.arguments ?? {};
     // FAI's OpenCode plugin tags each FAI call with the calling session (`_faiHostSession`). It is removed here for every
     // host, before the schema (additionalProperties: false) sees it, and honoured only from OpenCode with the plugin's
-    // channel: anything else (a model copying it, another host) is dropped.
+    // channel: anything else (a model copying it, another host) is dropped. OpenCode 2 sends the calling session in
+    // the MCP call's `_meta["ai.opencode/sessionID"]` (and validates tool arguments against the MCP schema, so the V2
+    // plugin records the session without adding the tag); accept that too, only with the plugin's channel.
     let opencodeSession = null;
-    if (args && typeof args === 'object' && !Array.isArray(args) && Object.hasOwn(args, '_faiHostSession')) {
+    const tagged = args && typeof args === 'object' && !Array.isArray(args) && Object.hasOwn(args, '_faiHostSession');
+    if (tagged) {
       const { _faiHostSession: tag, ...rest } = args;
       args = rest;
       if (this.host === 'opencode' && opencodeChannel(this.env)) opencodeSession = opencodeSessionId(tag);
+    }
+    if (!opencodeSession && this.host === 'opencode' && opencodeChannel(this.env)) {
+      opencodeSession = opencodeSessionId(params._meta?.['ai.opencode/sessionID']);
     }
     // The last activity this session reports, a Codex thread id (its wake address) the first time one is named, and the
     // OpenCode session that made this call.

@@ -124,16 +124,18 @@ input::placeholder { color: var(--muted); }
 .scope-domain { font-weight: 650; }
 .remembered-until { flex: 1; color: var(--muted); font-size: 10px; }
 /* arm.html: the waiting prompt for a page that opened by itself (a small window of its own). */
-body.arm-page { width: auto; min-height: 100vh; }
-.arm { padding: 14px 18px 16px; }
+body.arm-page { width: auto; height: 100vh; }
+.arm { display: flex; flex-direction: column; height: 100vh; padding: 14px 18px 16px; }
+.arm-description { flex: 1; min-height: 0; overflow-y: auto; }
+.asked-note { display: block; font-size: 10px; font-weight: 500; }
 .arm-topline { display: flex; align-items: center; gap: 9px; }
 .arm-topline .brand-mark { width: 26px; height: 26px; border-radius: 7px; }
 .arm .pin-hint { margin: 0 0 10px; }
 .arm-headline { margin: 9px 0 6px; font-size: 16px; line-height: 1.2; font-weight: 650; color: var(--amber-dark); }
 .arm-detail { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .arm-level label { margin: 0 0 4px; font-size: 11px; }
-.arm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
-.arm-actions .status { flex-basis: 100%; min-height: 0; margin: 0; }
+.arm-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
+.arm-actions .status { flex-basis: 100%; min-height: 0; max-height: 7em; overflow-y: auto; margin: 0; }
 body.arm-page[data-level="testing"] .level-select { border-color: var(--danger); color: var(--danger); font-weight: 650; }
 /* Update card (extension/update-card.js): only while a newer release is out or an install just ran. */
 .update-notes { display: inline-block; margin: -4px 0 10px; color: var(--amber-dark); font-size: 12px; }
