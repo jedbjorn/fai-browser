@@ -6,7 +6,7 @@
 // fake hub. Browserless.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDaemon } from '../src/daemon.js';
@@ -525,7 +525,8 @@ test('OpenCode 2 canonical MCP config carries the chat identity and joins the pa
   const sent = await ctx.chat('send', { provider: 'opencode', model: 'p/m', text: 'Read this tab',
     currentTab: { tabId: 7, origin: ORIGIN } });
   const first = await ctx.turn(1);
-  assert.equal(first.cwd, join(ctx.home, 'FAI-Local-Chats', 'chats', sent.chatId, 'files'));
+  // The child reports its folder resolved (macOS temp folders sit behind a symlink).
+  assert.equal(await realpath(first.cwd), await realpath(join(ctx.home, 'FAI-Local-Chats', 'chats', sent.chatId, 'files')));
   assert.ok(first.token);
   let joined;
   await ctx.until(async () => {
