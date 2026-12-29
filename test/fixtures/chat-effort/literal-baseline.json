@@ -47,6 +47,9 @@
   "scripts/demo/export.mjs": {
     "medium": 1
   },
+  "scripts/detection-findings.mjs": {
+    "medium": 7
+  },
   "scripts/firefox-invite-prompt.mjs": {
     "none": 1
   },
