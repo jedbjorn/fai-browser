@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Offline publication audit. Never reads ignored files or follows symlinks.
-import { readFileSync, readdirSync, lstatSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -185,6 +185,9 @@ function main() {
   console.log(`${result.findings.length} findings; ${result.binary} binary files require manual review. Ignored files were not opened.`);
   process.exitCode = result.findings.length ? 1 : 0;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { main(); } catch { console.error('Publication scan failed; review the ignore rules and file access. No file contents printed.'); process.exitCode = 2; }
+if (process.argv[1] && existsSync(process.argv[1])) {
+  try {
+    // Node resolves the module's symlinks but keeps argv's spelling (including macOS's /var temp-directory alias).
+    if (realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
+  } catch { console.error('Publication scan failed; review the ignore rules and file access. No file contents printed.'); process.exitCode = 2; }
 }

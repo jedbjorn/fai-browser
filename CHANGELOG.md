@@ -16,6 +16,7 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ### Fixed
 
+- **The secret scan runs through a symlinked path.** Its command-line entry check now compares canonical paths, so macOS's temporary-directory alias no longer makes fixture scans exit successfully without running. The pre-push regression fixtures use a directory link on every platform.
 - **The unattended Firefox smoke.** It now clicks Act in the request window, preserves the task tab while checking the screenshot gap, and follows the detection fixture's offered scroll actions and current action receipts.
 
 ## 0.13.0 (2026-11-23)

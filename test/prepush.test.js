@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -18,8 +18,14 @@ function scan(root, ...args) {
   return { status: result.status, output: result.stdout + result.stderr };
 }
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'fai-scan-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const scratch = await mkdtemp(join(tmpdir(), 'fai-scan-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const real = join(scratch, 'real');
+  const root = join(scratch, 'linked');
+  await mkdir(real);
+  // Node resolves the module's path but keeps argv's spelling. Exercise the macOS temp-path case on every OS;
+  // a junction also lets Windows run this regression without symlink privileges.
+  await symlink(real, root, 'junction');
   await mkdir(join(root, 'scripts'));
   await copyFile(join(ROOT, 'scripts/secret-scan.mjs'), join(root, 'scripts/secret-scan.mjs'));
   await writeFile(join(root, '.gitignore'), '');
