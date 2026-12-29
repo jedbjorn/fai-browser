@@ -155,12 +155,11 @@ for (const framed of [false, true]) {
 }
 
 const ORDINARY_FORMS = [
-  ...['Subscribe', 'Sign up', 'Continue'].map(label => ['newsletter ' + label, 'footer', 'id="newsletter"',
+  ...['Sign up', 'Continue'].map(label => ['newsletter ' + label, 'footer', 'id="newsletter"',
     '<label>Email <input type="email" value="example"></label><input type="checkbox"><input type="hidden">', label, 'Email']),
   ['newsletter text', 'footer', '', '<p>Join our newsletter</p><label>Email <input type="email" value="example"></label>', 'Continue', 'Email'],
-  ...['footer', 'aside'].map(region => ['contact ' + region, region, 'id="contact"',
+  ...['footer'].map(region => ['contact ' + region, region, 'id="contact"',
     NAME + '<label>Email <input type="email"></label><label>Message <textarea></textarea></label>', 'Continue', 'Name']),
-  ['contact text', 'aside', '', '<p>Send a message</p>' + NAME + '<textarea aria-label="Message"></textarea>', 'Continue', 'Name'],
   ...['main', 'footer', 'aside'].flatMap(region => [
     ['search ' + region, region, 'role="search"', '<label>Query <input type="search" value="example"></label>', 'Search', 'Query'],
     ['filter ' + region, region, 'id="filter"', '<label>Category <input value="example"></label><select aria-label="Sort"><option>Recent</option></select>', 'Filter', 'Category'],
@@ -337,7 +336,7 @@ test('purchaseContext includes direct shadow text at observation and final activ
   }
 });
 
-test('a newsletter Subscribe exemption preserves other names and credential gates', async t => {
+test('a newsletter Subscribe control preserves other names and credential gates', async t => {
   for (const title of ['Sign in', 'Delete account', 'Create API key']) {
     const page = await load(t, '/checkout', `<footer><form id="newsletter"><label>Email <input type="email" value="Example"></label><button title="${title}">Subscribe</button></form></footer>`);
     const o = await observe(page, REVERSIBLE);
@@ -712,4 +711,45 @@ test('credential-field Enter checks the resolved submitter before the field clas
     assert.equal(result.code, 'blocked_risky');
     assert.equal(await page.evaluate(() => window.sent === true), false);
   }
+});
+
+const REVIEW_FORMS = [
+  ['paid Subscribe', '/plans', '<aside><form><h2>Subscribe to Pro</h2><p>$9/month</p><input type="hidden" name="plan" value="pro"><label>Name <input type="email" value="Example"></label><iframe src="about:blank"></iframe><button>Subscribe</button></form></aside>', 'Subscribe', 'purchase'],
+  ['aside order note', '/checkout', '<aside><h2>Order summary</h2><p>Total $42</p><form><label>Name <input value="Example"></label><label>Order note <textarea></textarea></label><p>Questions? Contact us</p><button>Confirm</button></form></aside>', 'Confirm', 'purchase'],
+  ['aside newsletter email step', '/checkout', '<aside><form><label>Name <input type="email" value="Example"></label><label><input type="checkbox">Sign up for our newsletter</label><button>Continue</button></form></aside>', 'Continue', 'purchase'],
+  ['page-wide form with footer', '/checkout', '<form><label>Name <input value="Example"></label><input autocomplete="cc-number"><footer><p>Newsletter</p><input type="email"></footer><button>Confirm</button></form>', 'Confirm', 'purchase'],
+  ...['iframe', 'object', 'embed', 'payment-widget'].map(tag => ['embedded ' + tag, '/checkout', `<footer><form id="newsletter"><label>Name <input type="email" value="Example"></label><${tag}></${tag}><button>Continue</button></form></footer>`, 'Continue', 'purchase']),
+  ['customized input', '/checkout', '<footer><form id="newsletter"><label>Name <input type="email" is="payment-field" value="Example"></label><button>Continue</button></form></footer>', 'Continue', 'purchase'],
+  ...['plan', 'price', 'amount', 'subscription', 'sku', 'product'].map(name => ['hidden ' + name, '/checkout', `<footer><form id="newsletter"><label>Name <input type="email" value="Example"></label><input type="hidden" name="${name}"><button>Continue</button></form></footer>`, 'Continue', 'purchase']),
+  ...['<p>Total $42</p>', '<h2>Order summary</h2>', '<p>$9/month</p>'].map(text => ['checkout footer ' + text, '/checkout', `<footer>${text}<form id="contact"><label>Name <input value="Example"></label><button>Confirm</button></form></footer>`, 'Confirm', 'purchase']),
+  ['named checkout footer', '/checkout', '<footer id="checkout"><form id="contact"><label>Name <input value="Example"></label><button>Confirm</button></form></footer>', 'Confirm', 'purchase'],
+  ['Add to cart', '/product', '<form action="/cart/add"><label>Name <input value="Example"></label><button>Add to cart</button></form>', 'Add to cart', 'submit'],
+  ...['Update', 'Remove'].map(label => [label + ' cart', '/product', `<form action="/cart/add"><label>Name <input value="Example"></label><button>${label}</button><button>Checkout</button></form>`, label, label === 'Remove' ? 'delete' : 'submit']),
+  ['footer contact Send', '/checkout', '<footer><form id="contact"><label>Name <input value="Example"></label><textarea></textarea><button>Send</button></form></footer>', 'Send', 'submit'],
+];
+for (const [name, path, body, label, expected] of REVIEW_FORMS) {
+  test(`review regression: ${name}`, async t => {
+    const page = await load(t, path, body.replaceAll('<form', '<form novalidate onsubmit="event.preventDefault();window.sent=true"'));
+    const o = await observe(page);
+    assert.equal(byLabel(o, label).risk, expected);
+    assert.equal(byLabel(o, 'Name').enter, expected);
+    const click = await execute(page, byLabel(o, label).id, o.revision);
+    assert.equal(click.code, expected === 'purchase' ? 'blocked_risky' : undefined);
+    const next = await observe(page);
+    const enter = await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Name').id }, next.revision);
+    assert.equal(enter.code, expected === 'purchase' ? 'blocked_risky' : undefined);
+    assert.equal(await page.evaluate(() => window.sent === true), expected !== 'purchase');
+  });
+}
+
+test('footer Subscribe keeps its purchase class and accepts the matching approval', async t => {
+  const page = await load(t, '/checkout', '<footer><form id="newsletter" novalidate onsubmit="event.preventDefault();window.sent=true"><label>Email <input type="email" value="Example"></label><button>Subscribe</button></form></footer>');
+  const o = await observe(page);
+  const button = byLabel(o, 'Subscribe');
+  assert.equal(button.risk, 'purchase');
+  assert.equal(byLabel(o, 'Email').enter, 'purchase');
+  const info = await page.evaluate(([id, revision]) => __faiPage.approvalInfo(id, revision), [button.id, o.revision]);
+  assert.equal(info.cls, 'purchase');
+  assert.deepEqual(await execute(page, button.id, o.revision, { approval: { target: button.id, cls: info.cls, labelHash: info.labelHash } }), { ok: true });
+  assert.equal(await page.evaluate(() => window.sent), true);
 });

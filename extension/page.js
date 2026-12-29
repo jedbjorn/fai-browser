@@ -2094,49 +2094,48 @@
       && fields.every(field => ['email', 'checkbox', 'hidden', 'submit', 'button', 'reset'].includes(field.type));
   }
 
-  function peripheralForm(form) {
-    return Boolean(form.closest('footer,header,nav,aside,[role="contentinfo"],[role="banner"],[role="navigation"],[role="complementary"]'));
+  // These are the form's purchase signals, independent of any ordinary-form exemption.
+  function purchaseFormSignals(form) {
+    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''} ${form.getAttribute('action') ?? ''}`;
+    return (form.hasAttribute('action') && purchasePage({ path: new URL(form.action, location.href).pathname }))
+      || /checkout|payment|billing|order/i.test(names)
+      || Array.from(form.elements ?? []).some(field => paymentField(field)
+        || /(?:^|[\s_.-])(?:order|cart)[_.-]?(?:id|number|total)(?:$|[\s_.-])/i.test(`${field.name ?? ''} ${field.id ?? ''}`))
+      || /order summary|place order|confirm purchase|payment details/i.test(form.textContent ?? '');
   }
 
   function ordinaryForm(form) {
-    if (!form || purchaseForm(form)) return false;
-    // Whitespace separates names; punctuation inside an identifier does not turn it into an exemption.
-    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''}`;
+    if (!form || purchaseFormSignals(form)) return false;
+    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''} ${form.getAttribute('action') ?? ''}`;
+    const elements = Array.from(form.elements ?? []);
+    const submitters = [...elements, ...Array.from(form.getRootNode().querySelectorAll('input[type="image"]'))
+      .filter(field => field.form === form)].filter(field => ['submit', 'image'].includes(field.type));
+    // These signals veto an exemption without turning every other control in a cart form into a purchase.
+    if (/cart|order/i.test(names) || elements.some(field => field.type === 'hidden'
+      && /plan|price|amount|subscription|sku|product/i.test(`${field.name ?? ''} ${field.id ?? ''}`))
+      || submitters.some(field => gateNames(field, labelOf(field)).some(label => labelClass(label) === 'purchase')
+        || field.hasAttribute('formaction') && purchasePage({ path: new URL(field.formAction, location.href).pathname }))) return false;
+    if (form.querySelector('iframe,frame,object,embed,[is]')
+      || Array.from(form.querySelectorAll('*')).some(node => node.localName.includes('-'))) return false;
     const named = kind => new RegExp(`(?:^|\\s)${kind}(?:$|\\s)`, 'i').test(names)
       || new RegExp(`^/${kind}/?$`, 'i').test(form.getAttribute('action') ?? '');
-    const fields = Array.from(form.elements ?? []).filter(field => ['INPUT', 'SELECT', 'TEXTAREA'].includes(field.tagName)
-      && !['hidden', 'submit', 'button', 'reset', 'image'].includes(field.type));
-    const search = named('search') || form.matches('[role="search"]') || form.closest('search')
-      || fields.some(field => field.type === 'search' || field.getAttribute('role') === 'searchbox'
-        || /^(?:q|query|search)$/i.test(field.name ?? ''));
-    if ((search || named('filter')) && fields.length && fields.every(field =>
-      !['email', 'tel', 'password', 'file'].includes(field.type) && field.tagName !== 'TEXTAREA')) return true;
-    // Contact and signup names in the checkout's main region are still uncertain. Landmarks add independent
-    // evidence, and text only counts when the fields have the corresponding form's shape.
-    if (!peripheralForm(form)) return false;
-    const text = form.textContent ?? '';
-    if (newsletterForm(form) && (named('newsletter') || /newsletter|subscribe|sign up/i.test(text))) return true;
-    const contact = named('contact') || /contact us|send (?:a )?(?:message|feedback)/i.test(text);
-    const message = fields.some(field => field.tagName === 'TEXTAREA');
-    return contact && fields.length > 0 && fields.length <= 4 && (message || fields.length === 1 && fields[0].type !== 'checkbox')
-      && fields.every(field => field.tagName === 'TEXTAREA' || ['text', 'email', 'tel', 'checkbox'].includes(field.type));
+    const search = named('search') || named('filter') || form.matches('[role="search"]') || form.closest('search')
+      || form.querySelector('input[type="search"],[role="searchbox"],input[name="q"],input[name="query"],input[name="search"]');
+    if (search) return true;
+    const footer = form.closest('footer,[role="contentinfo"]');
+    if (!footer) return false;
+    // A footer containing checkout content is not independent evidence of a separate signup or contact form.
+    if (/\btotal\b|order summary|[$€£¥₹]\s*\d|\b(?:usd|eur|gbp)\s*\d|\b\d[\d.,]*\s*(?:[$€£¥₹]|(?:usd|eur|gbp)\b)/i.test(footer.textContent ?? '')) return false;
+    for (let node = form; node; node = node.parentElement) {
+      if (/checkout|payment|billing|cart|order/i.test(`${node.id} ${node.getAttribute('name') ?? ''} ${node.getAttribute('class') ?? ''} ${node.getAttribute('aria-label') ?? ''}`)) return false;
+      if (node === footer) break;
+    }
+    return named('newsletter') || named('contact') || newsletterForm(form) && /newsletter/i.test(form.textContent ?? '');
   }
 
   function purchaseForm(form) {
-    if (!form) return false;
-    const names = `${form.id} ${form.getAttribute('name') ?? ''} ${form.getAttribute('aria-label') ?? ''} ${form.getAttribute('action') ?? ''}`;
-    const submitters = [...Array.from(form.elements ?? []), ...Array.from(form.getRootNode().querySelectorAll('input[type="image"]'))
-      .filter(field => field.form === form)].filter(field => ['submit', 'image'].includes(field.type));
-    return (form.hasAttribute('action') && purchasePage({ path: new URL(form.action, location.href).pathname }))
-      || /checkout|payment|billing|order|cart|purchase/i.test(names)
-      || Array.from(form.elements ?? []).some(field => paymentField(field)
-        || /(?:^|[\s_.-])(?:order|cart)[_.-]?(?:id|number|total)(?:$|[\s_.-])/i.test(`${field.name ?? ''} ${field.id ?? ''}`))
-      || /order summary|place order|confirm purchase|payment details/i.test(form.textContent ?? '')
-      || purchasePage({ text: form.innerText ?? form.textContent })
-      || submitters.some(field => (field.hasAttribute('formaction') && purchasePage({ path: new URL(field.formAction, location.href).pathname }))
-        || gateNames(field, labelOf(field)).some(label => labelClass(label) === 'purchase'
-          // Subscribe has a non-payment meaning only for an entire email signup outside the checkout region.
-          && !(peripheralForm(form) && newsletterForm(form) && /^subscribe[.!]*$/i.test(normalizeLabel(label)))));
+    if (!form || ordinaryForm(form)) return false;
+    return purchaseFormSignals(form);
   }
 
   function activationRisk(el) {
@@ -2205,8 +2204,7 @@
     }
     if (fieldClass) return fieldClass;
     // The submit button's own label classes count as they do for a click on it (a "Delete" button stays delete).
-    const fromLabel = submitLabel && !(ordinaryForm(form) && newsletterForm(form)
-      && /^subscribe[.!]*$/i.test(normalizeLabel(submitLabel))) ? labelClass(submitLabel) : null;
+    const fromLabel = submitLabel ? labelClass(submitLabel) : null;
     const cls = formClass(form, search && !fromLabel ? 'Search' : submitLabel);
     if (!submitter && !ordinaryForm(form) && (purchase || purchaseForm(form))) return severer(cls, 'purchase');
     return fromLabel ? severer(fromLabel, cls) : cls;
@@ -2895,11 +2893,6 @@
     const names = gateNames(el, label);
     const exempt = names.some(name => purchaseExempt(name));
     let next = risk;
-    if (next.cls === 'purchase' && ordinaryForm(el.form) && newsletterForm(el.form)
-      && names.every(name => !labelClass(name) || labelClass(name) === 'submit'
-        || /^subscribe[.!]*$/i.test(normalizeLabel(name)))) {
-      next = { ...next, cls: formClass(el.form, label) };
-    }
     if (risk.cls !== 'sign_in' && purchase && !exempt && next.cls !== 'purchase') {
       const form = el.form ?? el.closest('form');
       const navigation = form ? ordinaryForm(form) : navigationRegion(el);
