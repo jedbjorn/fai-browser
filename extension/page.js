@@ -7163,7 +7163,12 @@
           if (!form || submitEvent) return;
           if (el.form !== form) throw new PageError('stale', 'The form changed before submission');
           const resolved = finalActivation(el, { submit: true, focused: true, initialRisk: checkedSubmit });
-          if (resolved) form.requestSubmit(resolved.submitter ?? undefined);
+          if (!resolved) return;
+          // As the browser does it: a click on the checked default button (its own handlers run, and that click
+          // submits with the button's own formaction), else the form's submit. Pages that listen for the button's
+          // click rather than the form's submit depend on it.
+          if (resolved.submitter && realInput()) realInput().keyboardClick(resolved.submitter);
+          else form.requestSubmit(resolved.submitter ?? undefined);
         };
         let navigateEvent = null;
         let submitEvent = null;
@@ -7173,8 +7178,8 @@
         form?.addEventListener('submit', onSubmit);
         try {
           if (realInput()) {
-            // Implicit submission is guarded here, unless the page handled the key or already submitted. Binding
-            // requestSubmit to the checked default keeps its formaction and the activation check together.
+            // Implicit submission is guarded here, unless the page handled the key or already submitted. Activating
+            // the checked default itself keeps its formaction and the activation check together.
             const validateField = activationGuard(el);
             await realInput().enter(el, submit, async () => {
               await validateField();

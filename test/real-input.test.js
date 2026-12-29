@@ -143,8 +143,9 @@ test('realistic input trips none of the detector heuristics, once per action, wi
   const report = await detector(page);
   assert.deepEqual(report.flags, {}, report.details.join('\n'));
   assert.ok(report.untrusted > 0, 'isTrusted stays false: the one signal a content script cannot change');
-  // Each explicit click and one bound form submission; Enter uses requestSubmit with its checked submitter.
-  assert.deepEqual(report.counts.click, { show: 1, name: 1, notes: 1, q: 1, sort: 1, far: 1, section: 1 });
+  // Exactly once: each control's click (Enter clicks the form's default button, as a browser does), the one submit,
+  // one change per typed field.
+  assert.deepEqual(report.counts.click, { show: 1, name: 1, notes: 1, q: 1, go: 1, sort: 1, far: 1, section: 1 });
   assert.equal(report.counts.submit, 1);
   assert.deepEqual(report.counts.change, { name: 1, notes: 1, q: 1, sort: 1 });
   const values = await page.evaluate(() => ({

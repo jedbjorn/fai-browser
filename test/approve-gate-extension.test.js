@@ -364,7 +364,8 @@ test('a replacement ordinary submitter remains usable after input delay', async 
     if (event.key === 'Enter') document.querySelector('button').outerHTML = '<button>Save</button>';
   }));
   assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(observation, 'Name').id }, observation.revision), { ok: true });
-  assert.deepEqual(await page.evaluate(() => clicked), []);
+  // As in a browser, implicit submission clicks the form's default button: the replacement, checked just before.
+  assert.deepEqual(await page.evaluate(() => clicked), ['Save']);
 });
 
 test('Enter retains the field identity binding across the input delay', async t => {
