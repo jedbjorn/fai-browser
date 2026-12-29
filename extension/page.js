@@ -1259,7 +1259,7 @@
     const started = performance.now();
     let previous = '';
     let assessment = assessActionability(el);
-    for (let attempt = 0; attempt < 3 && performance.now() - started < 1500 && Date.now() < preparationDeadline; attempt++) {
+    for (let attempt = 0; attempt < 3 && performance.now() - started < 1500; attempt++) {
       if (!el.isConnected || doc.location.href !== href || targetIdentity(el) !== identity) throw new PageError('stale', 'The reveal target changed');
       if (assessment.state === 'ready') return { revealed: true };
       if (assessment.state !== 'reveal' && attempt === 0) return { revealed: false, reason: assessment.reason };
@@ -1277,6 +1277,13 @@
       }
       // A synchronous layout read makes this bounded even when hidden-document timers are throttled.
       void el.getBoundingClientRect();
+      assessment = assessActionability(el);
+    }
+    // The shared frame deadline limits wheel work, never the final native reveal that worked before pacing.
+    if (assessment.state !== 'ready') {
+      if (!el.isConnected || doc.location.href !== href || targetIdentity(el) !== identity) throw new PageError('stale', 'The reveal target changed');
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      frameByDoc.get(doc)?.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       assessment = assessActionability(el);
     }
     return { revealed: assessment.state === 'ready', ...(assessment.state !== 'ready' ? { reason: assessment.reason } : {}) };

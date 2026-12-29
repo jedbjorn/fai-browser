@@ -136,3 +136,84 @@ test('trusted wheel replay and synthetic wheel fallback use the same exact delta
   assert.deepEqual(result.steps.map(step => step.deltaY), result.wheels.map(event => event.dy));
   assert.equal(result.wheels.reduce((sum, event) => sum + event.dy, 0), result.distance);
 });
+
+test('explicit Scroll reaches custom wheel handlers and loaders at native limits', async t => {
+  const page = await open(t);
+  const result = await page.evaluate(async () => {
+    document.body.replaceChildren();
+    document.body.style.minHeight = '0';
+    let received = 0;
+    document.addEventListener('wheel', event => { received += event.deltaY; event.preventDefault(); }, { passive: false });
+    await __faiInput.scroll(null, 560);
+    const custom = received;
+    document.body.style.minHeight = '3000px';
+    scrollTo(0, 100000);
+    await __faiInput.scroll(null, 560);
+    return { custom, limit: received - custom };
+  });
+  assert.deepEqual(result, { custom: 560, limit: 560 });
+});
+
+// Real document/frame geometry: success includes both the child's hit point and its projection through parents.
+async function nested(page, sticky = false) {
+  await page.evaluate(sticky => {
+    document.body.innerHTML = '<iframe style="position:absolute;top:650px;left:0;width:500px;height:600px;border:0"></iframe>';
+    const outer = document.querySelector('iframe');
+    outer.contentDocument.body.innerHTML = '<style>body{margin:0}</style><iframe style="width:450px;height:550px;border:0"></iframe>';
+    const inner = outer.contentDocument.querySelector('iframe');
+    const doc = inner.contentDocument;
+    doc.body.innerHTML = sticky
+      ? '<style>body{margin:0}#pane{height:200px;overflow:auto;scroll-padding-top:120px}header{position:sticky;top:0;height:120px;background:white;z-index:2}button{scroll-margin-top:12px}</style><div id="pane"><header>Toolbar</header><div style="height:2000px"></div><button id="target">Target</button><div style="height:500px"></div></div>'
+      : '<style>body{margin:0}</style><div style="height:2000px"></div><button id="target">Target</button><div style="height:1000px"></div>';
+    window.target = doc.getElementById('target');
+    window.reachable = () => {
+      let node = target;
+      let rect = target.getBoundingClientRect();
+      let x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      for (;;) {
+        const doc = node.ownerDocument;
+        if (x < 0 || y < 0 || x >= doc.defaultView.innerWidth || y >= doc.defaultView.innerHeight) return false;
+        const hit = doc.elementFromPoint(x, y);
+        if (!hit || !(node === hit || node.contains(hit))) return false;
+        const frame = doc.defaultView.frameElement;
+        if (!frame) return true;
+        const box = frame.getBoundingClientRect();
+        x += box.left + frame.clientLeft; y += box.top + frame.clientTop;
+        node = frame;
+      }
+    };
+  }, sticky);
+}
+
+test('Reveal exposes a child target through partially visible nested frames', async t => {
+  const page = await open(t);
+  await nested(page);
+  assert.equal(await page.evaluate(async () => { await __faiInput.reveal(target); return reachable(); }), true);
+});
+
+test('Reveal honours sticky pane padding and target margins in nested frames', async t => {
+  const page = await open(t);
+  await nested(page, true);
+  const result = await page.evaluate(async () => {
+    // First expose the containing frames so the toolbar case is independent of ancestor preparation.
+    document.querySelector('iframe').scrollIntoView({ block: 'center' });
+    await __faiInput.reveal(target);
+    const pane = target.closest('#pane');
+    return { reachable: reachable(), inset: target.getBoundingClientRect().top - pane.getBoundingClientRect().top };
+  });
+  assert.equal(result.reachable, true);
+  assert.ok(result.inset >= 132, JSON.stringify(result));
+});
+
+test('an expired child Reveal budget still runs the jump in a real nested layout', async t => {
+  const page = await open(t);
+  await nested(page);
+  const pageSource = await readFile(new URL('../extension/page.js', import.meta.url), 'utf8');
+  // Expose the existing private helper only in this test, to pass the exhausted shared frame deadline directly.
+  await page.addScriptTag({ content: pageSource.replace('globalThis.__faiPage = {', 'globalThis.__faiPage = { revealTarget,') });
+  const result = await page.evaluate(async () => {
+    const result = await __faiPage.revealTarget(target, Date.now() - 1);
+    return { revealed: result.revealed, reachable: reachable() };
+  });
+  assert.deepEqual(result, { revealed: true, reachable: true });
+});

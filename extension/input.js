@@ -494,22 +494,77 @@
     const view = viewOf(el);
     const doc = el.ownerDocument;
     const jump = () => el.scrollIntoView({ block, inline, behavior: 'instant' });
-    const inView = () => {
-      const rect = el.getBoundingClientRect();
-      let left = 0, top = 0, right = view.innerWidth, bottom = view.innerHeight;
-      for (let node = composedParent(el); node && node !== doc.documentElement; node = composedParent(node)) {
-        const style = view.getComputedStyle(node);
-        const box = node.getBoundingClientRect();
-        if (/auto|scroll|overlay|hidden|clip/.test(style.overflowX)) {
-          left = Math.max(left, box.left + node.clientLeft);
-          right = Math.min(right, box.left + node.clientLeft + node.clientWidth);
+    const bounds = node => {
+      const owner = node.ownerDocument;
+      const win = owner.defaultView;
+      const area = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+      const padding = (style, edge, size) => {
+        const value = style[edge];
+        return (parseFloat(value) || 0) * (value.endsWith('%') ? size / 100 : 1);
+      };
+      for (let parent = composedParent(node); parent; parent = composedParent(parent)) {
+        const style = win.getComputedStyle(parent);
+        const root = parent === owner.scrollingElement;
+        const box = root ? { left: 0, top: 0 } : parent.getBoundingClientRect();
+        const width = root ? win.innerWidth : parent.clientWidth;
+        const height = root ? win.innerHeight : parent.clientHeight;
+        const left = box.left + (root ? 0 : parent.clientLeft);
+        const top = box.top + (root ? 0 : parent.clientTop);
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowX)) {
+          area.left = Math.max(area.left, left + padding(style, 'scrollPaddingLeft', width));
+          area.right = Math.min(area.right, left + width - padding(style, 'scrollPaddingRight', width));
         }
-        if (/auto|scroll|overlay|hidden|clip/.test(style.overflowY)) {
-          top = Math.max(top, box.top + node.clientTop);
-          bottom = Math.min(bottom, box.top + node.clientTop + node.clientHeight);
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowY)) {
+          area.top = Math.max(area.top, top + padding(style, 'scrollPaddingTop', height));
+          area.bottom = Math.min(area.bottom, top + height - padding(style, 'scrollPaddingBottom', height));
         }
       }
-      return rect.bottom > top && rect.right > left && rect.top < bottom && rect.left < right;
+      return area;
+    };
+    const inView = () => {
+      const rect = el.getBoundingClientRect();
+      const style = view.getComputedStyle(el);
+      let left = rect.left - (parseFloat(style.scrollMarginLeft) || 0);
+      let right = rect.right + (parseFloat(style.scrollMarginRight) || 0);
+      let top = rect.top - (parseFloat(style.scrollMarginTop) || 0);
+      let bottom = rect.bottom + (parseFloat(style.scrollMarginBottom) || 0);
+      let node = el;
+      for (;;) {
+        const area = bounds(node);
+        if (bottom <= area.top || top >= area.bottom || right <= area.left || left >= area.right) return false;
+        if (bottom - top <= area.bottom - area.top && (top < area.top - 1 || bottom > area.bottom + 1)) return false;
+        if (right - left <= area.right - area.left && (left < area.left - 1 || right > area.right + 1)) return false;
+        let parent = null;
+        try { parent = node.ownerDocument.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) break;
+        const offset = frameOffset(node.ownerDocument);
+        const origin = frameOffset(parent.ownerDocument);
+        left += offset.x - origin.x;
+        right += offset.x - origin.x;
+        top += offset.y - origin.y;
+        bottom += offset.y - origin.y;
+        node = parent;
+      }
+      // Rectangle overlap alone accepts controls behind sticky headers. Use the click's own hit test, then
+      // check that point through every containing frame, where a parent overlay can cover the child too.
+      const point = aimAt(el);
+      if (!point) return false;
+      let x = point.x, y = point.y;
+      node = el;
+      for (;;) {
+        const owner = node.ownerDocument;
+        if (x < 0 || y < 0 || x >= owner.defaultView.innerWidth || y >= owner.defaultView.innerHeight) return false;
+        const hit = deepHit(owner, x, y);
+        if (!hit || !within(hit, node)) return false;
+        let parent = null;
+        try { parent = owner.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) return true;
+        const offset = frameOffset(owner);
+        const origin = frameOffset(parent.ownerDocument);
+        x += offset.x - origin.x;
+        y += offset.y - origin.y;
+        node = parent;
+      }
     };
     // A child can be in its own viewport while its containing frame is off screen. Only the parent lookup may
     // fail across origins; errors from an authorized input call, including cancellation, must reach its caller.
@@ -524,13 +579,15 @@
     if (scroller) await reveal(scroller, { block, inline, deadline });
     else if (frame) await reveal(frame, { block, inline, deadline });
     if (inView()) return;
-    const area = scroller ? visibleRect(scroller) : { top: 0, left: 0, right: view.innerWidth, height: view.innerHeight };
+    const area = bounds(el);
     if (area && Date.now() < deadline) {
       const rect = el.getBoundingClientRect();
       const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
       const before = scrollPosition(element);
       const maximum = Math.max(0, element.scrollHeight - (scroller ? element.clientHeight : view.innerHeight));
-      const dy = Math.min(maximum - before, Math.max(-before, rect.top + rect.height / 2 - area.top - area.height / 2));
+      const style = view.getComputedStyle(el);
+      const middle = (rect.top - (parseFloat(style.scrollMarginTop) || 0) + rect.bottom + (parseFloat(style.scrollMarginBottom) || 0)) / 2;
+      const dy = Math.min(maximum - before, Math.max(-before, middle - (area.top + area.bottom) / 2));
       const horizontal = rect.right > area.left && rect.left < area.right;
       if (horizontal && Math.abs(dy) <= config.revealMaxPx) {
         await wheel(scroller ?? doc.scrollingElement ?? doc.documentElement, dy, { deadline, revealing: true });
@@ -1950,7 +2007,8 @@
     const before = scrollPosition(scroller);
     const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
     const maximum = Math.max(0, element.scrollHeight - (root ? view.innerHeight : element.clientHeight));
-    dy = Math.round(Math.min(maximum - before, Math.max(-before, dy)));
+    // Explicit Scroll must reach page-owned wheel handlers even without native overflow or at a scroll limit.
+    dy = Math.round(revealing ? Math.min(maximum - before, Math.max(-before, dy)) : dy);
     if (!dy || Date.now() >= deadline) return;
     const count = Math.min(80, Math.max(7, Math.ceil(Math.abs(dy) / 240) + 4));
     const weights = Array.from({ length: count }, (_, i) => i < 3 ? [0.2, 0.5, 0.85][i]

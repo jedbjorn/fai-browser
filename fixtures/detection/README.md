@@ -18,6 +18,8 @@ an offscreen click; wheel input also remains a separate action. Reveal and actio
 with accelerating deltas and a settling tail, covering up to 12,000 CSS pixels per vertical leg within a shared 1.5 s budget
 (less for nearer targets). Hidden tabs, longer distances, horizontal-only reveals and ineffective or cancelled
 wheels retain the instant jump fallback. Snapping can still defeat both wheel scrolling and the native jump.
+Reachability includes ancestor frame clips, scroll padding/margins and click hit ownership. Exhausted frame
+budgets still allow a final jump. Explicit Scroll sends wheel input even without native overflow or at a scroll limit.
 The three plain-input `page.js` fallbacks remain when realistic input is unavailable. The original effect assertions are retained and extended.
 
 ## Native reference
