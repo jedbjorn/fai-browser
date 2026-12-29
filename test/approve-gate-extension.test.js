@@ -71,7 +71,7 @@ const PURCHASE_FORMS = [
   ['contact action', '/cart', 'id="contact" action="/checkout/complete"', NAME, 'Continue', 'nav'],
   ['contact text in checkout', '/checkout', '', '<h2>Contact us</h2>' + NAME, 'Continue'],
   ['feedback text in checkout', '/checkout', '', '<h2>Send feedback</h2>' + NAME, 'Continue'],
-  ['buttonless uncertain checkout', '/checkout', 'id="contact-information"', NAME, null],
+  ['buttonless checkout-named form', '/checkout', 'id="checkout-contact"', NAME, null],
 ];
 
 // Readable same-origin frames use the top document's approved origin and the same classification code.
@@ -102,6 +102,30 @@ for (const framed of [false, true]) {
       assert.deepEqual(await target.evaluate(() => clicked), []);
     });
   }
+}
+
+// Approve once is for the purchase itself. A routine form on a checkout, cart, billing or order page keeps the class
+// its own button has, as in 0.13.0, so the user is not asked about a coupon or an address.
+const ROUTINE_FORMS = [
+  ['coupon Apply', '/checkout', 'id="coupon"', '<label>Name <input name="coupon" value="SAVE"></label>', 'Apply'],
+  ['gift message Save', '/checkout', '', '<label>Name <textarea name="gift">hi</textarea></label>', 'Save'],
+  ['estimate shipping', '/checkout', '', '<label>Name <input name="zip" value="12345"></label>', 'Estimate shipping'],
+  ['address Save', '/checkout', '', NAME + '<input name="address" value="1 St">', 'Save address'],
+  ['company Save on billing settings', '/settings/billing', '', NAME, 'Save'],
+  ['order note Save', '/order/123', '', '<label>Name <textarea name="note">x</textarea></label>', 'Save note'],
+  ['pricing calculator', '/plans', '', '<label>Name <input name="seats" value="5"></label>', 'Calculate'],
+  ['buttonless field without purchase signals', '/checkout', 'id="contact-information"', NAME, null],
+];
+for (const [name, path, attrs, fields, label] of ROUTINE_FORMS) {
+  test(`routine form on a purchase page keeps its own class: ${name}`, async t => {
+    const page = await load(t, path, `<main><h1>Checkout</h1><form ${attrs} onsubmit="event.preventDefault();window.sent=true">${fields}${label ? `<button>${label}</button>` : ''}</form></main>`);
+    const o = await observe(page);
+    if (!label) return assert.equal(byLabel(o, 'Name').enter, 'submit');
+    const button = byLabel(o, label);
+    assert.equal(button.risk, 'submit');
+    assert.equal((await execute(page, button.id, o.revision)).ok, true);
+    assert.equal(await page.evaluate(() => window.sent === true), true);
+  });
 }
 
 for (const framed of [false, true]) {

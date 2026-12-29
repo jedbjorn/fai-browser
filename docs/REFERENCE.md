@@ -2099,8 +2099,9 @@ veto exemptions, and contact/newsletter forms require a footer (or contentinfo r
 currency amounts or order-summary wording. Inside that footer, whole-token contact/newsletter names count;
 newsletter text requires one email field with only checkboxes and hidden inputs beside it. Contact text alone does
 not count. Every text-entry field in a search/filter form must itself identify search. Away from purchase pages,
-search/filter and named contact forms may contain order references without becoming purchases. Uncertain forms on a
-checkout path remain held for purchase approval. Add to cart and Update retain their submission class; Remove
+search/filter and named contact forms may contain order references without becoming purchases. A form that is not
+ordinary keeps the purchase page's usual rule: a committing label such as Continue or Confirm, or any button inside a
+checkout region, asks for purchase approval; a coupon, address or settings form elsewhere on the page keeps its own class. Add to cart and Update retain their submission class; Remove
 retains its deletion label class. Click and Enter share these checks, including readable same-origin frames, with a
 final check immediately before activation.
 A refused activation produces no click or form submission from FAI; when the context changes during input, the page
