@@ -5435,13 +5435,65 @@ test('click pacing messages reach the worker timer only for the current approved
 const AUTOMATIC_POLICY = 'necessary-newsletter-v1';
 const POPUP_SENDER = { id: 'ext', url: 'chrome-extension://ext/popup.html' };
 
-async function automaticStarted({ marker = AUTOMATIC_POLICY, echoed = marker, sender = POPUP_SENDER } = {}) {
-  const h = harness({ leaseGrant: { tabMode: 'single', ...(echoed ? { automaticPopups: echoed } : {}) } });
+async function automaticStarted({ marker = AUTOMATIC_POLICY, echoed = marker, sender = POPUP_SENDER, leaseOrigins = null } = {}) {
+  const h = harness({ leaseOrigins, leaseGrant: { tabMode: 'single', ...(echoed ? { automaticPopups: echoed } : {}) } });
   await h.waitFor(message => message.type === 'hello');
   const reply = await h.send({ type: 'start', requestId: 'req_1', level: 'read-only', ...(marker ? { automaticPopups: marker } : {}) }, sender);
   assert.equal(reply.status, 'active');
   return h;
 }
+
+test('automatic popup quiet hint includes every approved frame; missing child hints keep the stage enabled', async () => {
+  for (const hint of [false, true, undefined]) {
+    const h = await automaticStarted({ leaseOrigins: [ORIGIN, PORTAL] });
+    h.observationExtra = { nuisancePresent: false, warnings: ['cross_origin_frame'], frameSlots: [SLOT], pageFacts: NO_FACTS };
+    const page = framePage();
+    const observe = page.observe;
+    page.observe = (...args) => ({ ...observe(...args), ...(hint === undefined ? {} : { nuisancePresent: hint }) });
+    let clears = 0;
+    page.clearNuisances = options => {
+      clears++;
+      assert.equal(options.reportObservation, false);
+      return { attempted: 0, automatic: [], nuisancePending: [{ operation: 'newsletter_dismiss', reason: 'frame_unsupported' }] };
+    };
+    frameWorld(h, [{ frameId: 5, documentId: 'D5', path: [0], page }]);
+    const observation = await observed(h);
+    assert.equal(Object.hasOwn(observation, 'nuisancePresent'), false);
+    assert.equal(clears > 0, hint !== false, `child hint: ${hint}`);
+    assert.equal(h.pageArgs.some(call => call.method === 'clearNuisances'), hint !== false);
+    if (hint !== false) assert.deepEqual(observation.nuisancePending,
+      [{ operation: 'newsletter_dismiss', reason: 'frame_unsupported' }]);
+  }
+});
+
+test('automatic popup batching keeps approved-frame cookies ahead of top newsletters', async () => {
+  const h = await automaticStarted({ leaseOrigins: [ORIGIN, PORTAL] });
+  let cookies = true;
+  let news = true;
+  const order = [];
+  h.observationExtra = () => ({ nuisancePresent: news, warnings: ['cross_origin_frame'], frameSlots: [SLOT], pageFacts: NO_FACTS });
+  h.clearNuisances = options => {
+    assert.equal(options.reportObservation, false);
+    if (!options.operations.includes('newsletter_dismiss') || !news) return { attempted: 0 };
+    assert.equal(cookies, false, 'the approved frame cookie pass must finish first');
+    news = false;
+    order.push('newsletter_dismiss');
+    return { attempted: 1, automatic: [{ operation: 'newsletter_dismiss', outcome: 'dismissed', ms: 1 }] };
+  };
+  const page = framePage();
+  const observe = page.observe;
+  page.observe = (...args) => ({ ...observe(...args), nuisancePresent: cookies });
+  page.clearNuisances = options => {
+    if (!options.operations.includes('cookies_necessary') || !cookies) return { attempted: 0 };
+    cookies = false;
+    order.push('cookies_necessary');
+    return { attempted: 1, automatic: [{ operation: 'cookies_necessary', outcome: 'dismissed', ms: 1 }] };
+  };
+  frameWorld(h, [{ frameId: 5, documentId: 'D5', path: [0], page }]);
+  const observation = await observed(h);
+  assert.deepEqual(order, ['cookies_necessary', 'newsletter_dismiss']);
+  assert.deepEqual(observation.automatic.map(item => item.operation), order);
+});
 
 test('automatic popup authority comes only from disclosed user approval and the matching daemon grant', async () => {
   // A content script (the page's renderer) or a sender without a URL cannot start a session at all.
@@ -5516,8 +5568,10 @@ test('automatic popup stage stops on unchanged, sanitizes pending reasons, and n
   assert.deepEqual(result.result.nuisancePending, [{ operation: 'cookies_necessary', reason: 'no_clear_cookie_choice' }]);
 });
 
-test('automatic popup stage starts no second action after its shared deadline and aborts when stopped', async () => {
+for (const nuisancePresent of [undefined, true]) {
+test(`automatic popup deadline and stop (hint: ${nuisancePresent})`, async () => {
   const h = await automaticStarted();
+  h.observationExtra = { nuisancePresent };
   let calls = 0;
   let deadlineTiming;
   let deadlinePoint;
@@ -5536,6 +5590,7 @@ test('automatic popup stage starts no second action after its shared deadline an
   assert.equal(deadlinePoint.ok, false, 'expired stage cannot press');
   assert.equal(result.result.automatic.length, 1);
   const interrupted = await automaticStarted();
+  interrupted.observationExtra = { nuisancePresent };
   let release;
   interrupted.clearNuisances = () => new Promise(resolve => { release = resolve; });
   const waiting = interrupted.command('observe', { level: 'read-only' });
@@ -5547,8 +5602,9 @@ test('automatic popup stage starts no second action after its shared deadline an
   assert.equal(interrupted.pageArgs.filter(entry => entry.method === 'clearNuisances').length, 1);
 });
 
-test('automatic popup cancellation revokes pending pointer timing and the final point broker', async () => {
+test(`automatic popup cancellation revokes brokers (hint: ${nuisancePresent})`, async () => {
   const h = await automaticStarted();
+  h.observationExtra = { nuisancePresent };
   let resume;
   let cancelledTiming;
   let cancelledPoint;
@@ -5569,6 +5625,8 @@ test('automatic popup cancellation revokes pending pointer timing and the final 
   assert.equal(cancelledPoint.ok, false);
   assert.equal(h.pageArgs.filter(entry => entry.method === 'clearNuisances').length, 1);
 });
+
+}
 
 test('automatic popup policy follows modal and invite approvals and is revoked by a legacy reapproval', async () => {
   const approved = await automaticStarted();

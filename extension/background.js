@@ -2479,12 +2479,13 @@ async function automaticPopupStage(tab, observation, options, commandId = null) 
         : observation.overlay?.kind === 'newsletter' ? [{ operation: 'newsletter_dismiss', reason: 'attempt_limit' }] : [];
       return pending.length ? { ...observation, nuisancePending: pending } : observation;
     }
+    if (observation.nuisancePresent === false) return observation;
     const automatic = [];
     const pending = [];
     let attempts = 0;
     let stopped = false;
     const consume = result => {
-      const attempted = Number.isInteger(result?.attempted) ? Math.max(0, Math.min(1, result.attempted)) : 0;
+      const attempted = Number.isInteger(result?.attempted) ? Math.max(0, Math.min(2 - attempts, 2 - used, result.attempted)) : 0;
       if (attempted) {
         attempts += attempted;
         used += attempted;
@@ -2504,10 +2505,16 @@ async function automaticPopupStage(tab, observation, options, commandId = null) 
       stopped ||= result?.stopped === true || automatic.some(item => item.outcome !== 'dismissed');
       return attempted;
     };
-    for (const operation of ['cookies_necessary', 'newsletter_dismiss']) {
+    // A readable cross-origin frame may hold cookies that must precede the top document's newsletter.
+    // Keep those operation passes ordered; without one, page.js can do both in a single call.
+    const combined = typeof observation.nuisancePresent === 'boolean' && !observation.frames?.some(frame => frame.read);
+    const batches = combined ? [['cookies_necessary', 'newsletter_dismiss']] : [['cookies_necessary'], ['newsletter_dismiss']];
+    for (const operations of batches) {
+      const operation = operations[0];
       while (!stopped && attempts < 2 && used < 2 && Date.now() < deadline) {
         await assertLive();
-        const args = { ...options, enabled: true, remaining: 1, deadline, operations: [operation] };
+        const remaining = combined ? Math.min(2 - attempts, 2 - used) : 1;
+        const args = { ...options, enabled: true, remaining, deadline, operations, reportObservation: false };
         const guard = { commandId, deadline, leaseId, tabId: tab.id };
         current.automaticGuard = guard;
         let count = 0;
@@ -2520,14 +2527,15 @@ async function automaticPopupStage(tab, observation, options, commandId = null) 
           }
         } catch (error) {
           if (!live()) throw inactiveError();
-          // A lost reply may follow a press. Spend the attempt and never replay it or claim a dismissal.
+          // Charge one uncertain attempt, as for a single operation. The page keeps its own count and
+          // fingerprints, so a lost batch reply cannot replay presses that landed.
           if (!count) consume({ attempted: 1, automatic: [{ operation, outcome: 'unavailable', reason: 'input_unavailable', ms: 0 }], stopped: true });
           stopped = true;
           break;
         } finally {
           if (current.automaticGuard === guard) delete current.automaticGuard;
         }
-        if (!count) break;
+        if (!count || combined) break;
       }
       if (stopped || attempts >= 2 || used >= 2 || Date.now() >= deadline) break;
     }
@@ -2585,7 +2593,8 @@ function checkedObservation(observation, tabId) {
   const tabs = leaseTabsView(observation);
   // The lease's other exact origins this worker can follow (reachableOrigins): the runtime offers links and URLs there.
   const reachable = (session?.reachable ?? []).filter(origin => origin !== session.origin);
-  return { ...observation, tabId, ...(secrets.length ? { secrets } : {}), ...(tabs ? { tabs } : {}),
+  const { nuisancePresent: _nuisance, ...reported } = observation;
+  return { ...reported, tabId, ...(secrets.length ? { secrets } : {}), ...(tabs ? { tabs } : {}),
     ...(reachable.length ? { reachable } : {}) };
 }
 

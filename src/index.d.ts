@@ -109,6 +109,7 @@ export interface AutomaticPopupEvidence {
   nuisancePending?: Array<{ operation: 'cookies_necessary' | 'newsletter_dismiss'; reason: string }>;
 }
 export interface Observation extends AutomaticPopupEvidence {
+  /** Fresh after automatic popup attempts; the returned choices can be used without another observe. */
   revision: string;
   documentId?: string;
   tabId?: number;
