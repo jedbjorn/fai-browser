@@ -40,7 +40,7 @@ const USAGE = `Usage (your agent chooses each action):
   fai-browser update --main       development clone: fast-forward main to GitHub's main, refresh, restart the service
   fai-browser install --host claude|codex|opencode|pi [--scope project|user] [--link] [--dry-run] [--force]
                       [--command-name] [--always-load]
-  fai-browser uninstall --host claude|codex|opencode|all
+  fai-browser uninstall --host claude|codex|opencode|pi|all
                       undo the user-scope registration (MCP entry, skill, OpenCode plugin) that setup made;
                       FAI-Local-Chats (your FAI chats) stays
   fai-browser install-native [--browser chrome,brave,...] [--all] [--dry-run]

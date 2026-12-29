@@ -11,6 +11,12 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
 
+- **pi as a wakeable host.** `install --host pi` installs a managed pi extension loader and the shared skill, in project or user scope (`PI_CODING_AGENT_DIR` honoured). pi 1.2.0+ gets direct FAI tools, server instructions and its own authenticated session socket. Use, Act, Resume and approval wakes name pi's tools; idle starts a turn and busy queues a follow-up. The daemon keeps no session wake credentials. A foreign loader is preserved unless forced; updates refresh stamped user loaders. Windows registers tools and shows the copy line (`pi_windows`), with no wake socket.
+
+### Verification
+
+- Real pi 1.4.0 in RPC mode with its built-in faux model, isolated FAI and pi directories, no provider usage: installed-loader discovery, direct tool call and prompt instructions, acknowledged idle and busy/follow-up wakes through FAI's invite delivery path, double session start after `new_session`, and SIGTERM cleanup. Interactive pi TUI/dialogs, live providers, macOS and native Windows are unverified.
+
 ## 0.13.0 (2026-11-23)
 
 ### Added

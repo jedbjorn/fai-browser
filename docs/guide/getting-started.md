@@ -10,7 +10,7 @@ manual is [REFERENCE.md](../REFERENCE.md#one-time-setup).
 - Linux or macOS. On Windows (Firefox only), one PowerShell command installs everything, Node.js included: see
   [install.md](install.md#windows).
 - git, to get the code (on macOS the [installer](../REFERENCE.md#bootstrap-installers) installs git and Node for you).
-- A coding agent that speaks MCP: Claude Code, Codex or OpenCode (any MCP client works through the stdio server).
+- A coding agent that speaks MCP: Claude Code, Codex, OpenCode or pi (any MCP client works through the stdio server).
 
 No account and no API key: by default **your agent drives** and FAI makes no provider calls.
 
@@ -72,11 +72,16 @@ The extension should now say it is paired. If not, click **Pair with the FAI ser
 
 ## 3. Restart your agent
 
-Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
+Restart Claude Code, Codex, OpenCode or pi (or run `/reload` in pi) so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
 
 ```sh
 node src/cli.js install --host claude     # or codex, opencode, pi; add --scope user for all projects
 ```
+
+Pi needs `@earendil-works/pi-coding-agent` 1.2.0+ (verified with 1.4.0). `install --host pi --scope user` loads
+FAI everywhere from `$PI_CODING_AGENT_DIR/extensions/` (default `~/.pi/agent/extensions/`); project scope needs a trusted
+project. Remove a separate `mcp.json` `fai-browser` entry if it overrides the extension. Automatic pi wakes work on
+Linux and macOS; Windows keeps the copy line. [Details](../REFERENCE.md#coding-agents-mcp-and-skill).
 
 ## 4. First task
 

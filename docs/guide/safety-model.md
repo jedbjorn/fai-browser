@@ -169,7 +169,7 @@ on the tab (`invite_not_joined`); after it every observe, act, run and release m
 would end another agent's task in the same browser, the popup warns before the Use/Act click.
 
 To wake an idle agent, FAI's MCP server (the agent's own child process) writes one fixed FAI message to that agent's
-own channel: Claude Code's messaging socket, `codex queue` for its own thread, or FAI's own plugin inside OpenCode. The message names the invite or
+own channel: Claude Code's messaging socket, `codex queue` for its own thread, FAI's own plugin inside OpenCode, or FAI's extension inside pi. The message names the invite or
 request id, the level and the tool to call, and never carries a page title, URL or page text. Each MCP server
 registers with the service under a random key only it holds, so it only receives the wakes addressed to it, and it
 never writes to another session's socket: the socket variables are inherited by everything Claude Code starts, so the
@@ -203,6 +203,18 @@ remains the delivery gate. Codex wakes on Windows run only a real `.exe`, never 
 One OpenCode serves several sessions with one MCP server, so
 Approve and Resume wake exactly the session whose call made or joined that request, never a guess; an invite goes to
 the only session that used FAI in the last 10 minutes, and with two or more the popup shows the copy line instead.
+
+**pi's extension.** `install --host pi` installs a stamped loader for `integrations/pi/fai-browser.js`.
+It runs inside pi with Node built-ins only, listens on `<pi pid>.sock` in a private `0700` directory and mints a
+256-bit token per session. Socket path, token and session id go only to its registered MCP child's environment,
+never pi's own environment or a bash-tool child, and the daemon strips them when it starts. FAI checks that the
+socket names its own parent pid. The extension compares tokens in constant time, accepts one wake per connection,
+at most 12 a minute, checks the `[FAI Browser] ` prefix and rejects controls except newline. The 9000-character
+bound fits the chat panel's 4000 characters after quoting; lines are capped at 32768 characters. Text is plain user
+input with template expansion off, never a slash command. An idle wake is acknowledged at `before_agent_start`;
+a busy one at pi's follow-up input event, within 2 s. That acknowledgement does not promise a provider answer or
+prevent another pi extension intercepting the input. A session switch fails pending acknowledgements. Missing or
+unsafe channels keep the copy line. Windows registers tools with no wake socket.
 
 **Threat model.** Any process running as your user can already write to Claude Code's messaging socket (its path and
 token are in the session's environment and its child processes) or run `codex queue`, so FAI adds no new way in: it

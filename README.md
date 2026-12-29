@@ -42,7 +42,7 @@ approval for payments. Login is restricted to your configured test environments.
   result carries a trusted `verdict` and `next {kind, text}`: answer, choose, observe, relay to the
   user, approve or stop.
 - **Invite an agent to a tab you are on.** The toolbar popup's **Invite an agent to this tab** hands the current
-  tab to a live Claude Code, Codex or OpenCode session at the level you pick. Approve and Resume wake that session,
+  tab to a live Claude Code, Codex, OpenCode or pi session at the level you pick. Approve and Resume wake that session,
   so it continues without you typing "done" (other hosts get a copy-paste line).
 - **Several browsers, one service.** Several Firefox installs (the FAI profile and your own Firefox, say) can be paired
   at the same time; each holds its own task tab, and a request opens in the browser you used last (or the one the agent names).
@@ -185,7 +185,7 @@ exercised in CI yet: the CI runners already have both.
    also approve directly in the request modal.
 4. Restart your coding agent.
 
-To register an agent later: `node src/cli.js install --host claude|codex|opencode`.
+To register an agent later: `node src/cli.js install --host claude|codex|opencode|pi`.
 
 ### Windows
 
@@ -307,7 +307,7 @@ retention](docs/REFERENCE.md#traces-and-retention).
 
 | | |
 |---|---|
-| **Coding agents** | Claude Code, Codex CLI and OpenCode via `node src/cli.js install --host claude\|codex\|opencode`, with invites and wakes for all three; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
+| **Coding agents** | Claude Code, Codex CLI, OpenCode and pi (1.2.0+, wakes on Linux/macOS) via `node src/cli.js install --host claude\|codex\|opencode\|pi`, with invites and wakes; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
 | **Without MCP** | the CLI (`node src/cli.js`, one JSON line per command) and the SDK client (`FaiBrowserClient`) |
 | **Browser** | Firefox 140+ (the signed add-on); several installs can be paired at once; pairing by native messaging. Chromium browsers are not supported from v0.12.0. See [Browsers](#browsers) |
 
