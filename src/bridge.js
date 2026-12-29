@@ -489,7 +489,7 @@ export function createHub({
     if (!browser) {
       browser = {
         id, legacy, origin, product: originProduct(origin), name: null, version: null, browserVersion: null,
-        socket: null, socketReady: false, socketOpenedAt: 0, connected: false, transport: 'none', connectedAt: 0,
+        socket: null, socketReady: false, socketOpenedAt: 0, connectionId: null, connected: false, transport: 'none', connectedAt: 0,
         lastSeen: Date.now(), graceTimer: null, outbox: [], waiters: new Set(), settings: null,
         usedAt: known.get(id)?.usedAt ?? 0, closes: [], sentJson: null, flapping: false, duplicateAt: 0,
       };
@@ -532,7 +532,10 @@ export function createHub({
     const wasConnected = browser.connected;
     browser.connected = true;
     browser.transport = effective;
-    if (!wasConnected) browser.connectedAt = Date.now();
+    if (!wasConnected) {
+      browser.connectedAt = Date.now();
+      browser.connectionId = randomBytes(16).toString('hex');
+    }
     logEvent('extension_connected', { transport: effective, browserId: browser.id });
     emit({ type: 'connected', transport: effective, browserId: browser.id });
     if (!wasConnected) {
@@ -606,6 +609,7 @@ export function createHub({
       transport: transportOf(browser),
       connected: browser.connected || Boolean(browser.socket?.open),
       connectedAt: iso(browser.connectedAt),
+      connectionId: browser.connectionId,
       lastSeen: iso(browser.lastSeen),
       lastUsedAt: iso(browser.usedAt),
       legacy: browser.legacy,
@@ -1039,6 +1043,7 @@ export function createHub({
     const browserRef = () => ({ id: browserId, product: browser.product, name: browserLabel(browser) });
     switch (message?.type) {
       case 'hello': {
+        if (via === 'http') browser.connectionId = randomBytes(16).toString('hex');
         browser.version = typeof message.ext?.version === 'string' ? message.ext.version.slice(0, 40) : null;
         const info = sanitizeBrowserInfo(message.browser);
         if (info.product) browser.product = info.product;
@@ -1363,6 +1368,7 @@ export function createHub({
     browser.socket = connection;
     browser.socketReady = false;
     browser.socketOpenedAt = Date.now();
+    browser.connectionId = randomBytes(16).toString('hex');
     browser.sentJson = null;
     // Only this browser's own older socket is replaced (a restarted worker); never another browser's (issue #9).
     if (previous?.open) {

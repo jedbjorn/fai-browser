@@ -5267,8 +5267,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const outcome = await nativePair({ force: true });
       if (outcome !== 'paired') {
         throw new Error(outcome === 'missing'
-          ? 'Automatic pairing is not installed. Run npm run setup in the fai-browser folder.'
-          : 'Automatic pairing failed. Run npm run setup in the fai-browser folder.');
+          ? 'Automatic pairing is not installed. Run the setup command from the README installation instructions.'
+          : 'Automatic pairing failed. Run the setup command from the README installation instructions.');
       }
       if (!connected) await waitForAttempt(CONNECT_WAIT_MS);
     } else {
