@@ -66,41 +66,24 @@ shared/
 !/site/media/*.png
 /scripts/demo/__pycache__/
 
-# >>> subfloor managed ignores >>>
-# The engine is a materialized, gitignored DEPENDENCY (B7) — fetched from
-# upstream, refreshed by `./sc update`, never committed to the fork. Your project
-# is everything ELSE in this repo.
-/.super-coder/
-# Boot artifacts + per-shell skill render — rebuilt at launch from the DB.
+# Local agent instructions, rendered skills and harness configuration.
+# The tracked FAI Browser product skill links remain versioned.
 /CLAUDE.md
 /AGENTS.md
 /opencode.json
 /.claude/skills/
 /.agents/skills/
 /.opencode/skills/
-# Engine-managed harness config re-emitted each launch (per-harness branch-guard
-# hook and managed MCP servers); kept apart from a fork's own tracked config
-# (claude settings.json / codex config.toml / Kimi project config).
 /.claude/settings.local.json
 /.codex/hooks.json
 /.kimi-code/mcp.json
-# Shell worktrees — one per shell, linked inside the repo root.
+
+# Keep retired v1 state and rendered knowledge private until archived outside Git.
+# These are passive privacy rules; no runtime regenerates this block.
+/.super-coder/
+/.sc-state/
 /.sc-worktrees/
-# The engine pin + source provenance are tracked. Every generated instance
-# artifact is local-only.
-/.sc-state/engine.ref.prev
-/.sc-state/content.sql
-/.sc-state/map_content.sql
-/.sc-state/map.config.json
-/.sc-state/skills_retired.json
-/.sc-state/local/
 /roadmap_sc.md
 /docs_sc/
 /specs_sc/
 /skills_sc/
-# Map DB — derived cache of the repo (dr_*), rebuilt by `./sc map`.
-/.sc-state/map.db
-/.sc-state/map.db-wal
-/.sc-state/map.db-shm
-/.sc-state/db_backups/
-# <<< subfloor managed ignores <<<
