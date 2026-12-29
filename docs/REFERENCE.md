@@ -1383,10 +1383,14 @@ pause reasons, and single-use action approvals. It uses the same worker controls
 the current-tab settle period, version checks and refusal rules still apply. The selected tab and origin are checked
 again when a strip click reaches the worker and when a lease binds. A request elsewhere has a location line only.
 Firefox can request native exact-site permission directly in a sidebar button gesture.
+Consenting strip buttons appear only when every part of their line fits in full, including the control label,
+agent and site. Otherwise Review opens the full approval or request. Test-site dialog acceptance always needs Review.
 The composer's **Page: Off | Use | Act** choice makes a new grant only for an explicit Use or Act send, then resets
 to Off. Site access is requested synchronously in Send's gesture, before uploads. A short-lived worker hold keeps
 that access until the automatic chat invite exists; the ordinary lease path grants its returned request id to this
-chat. A changed tab, expired hold or declined native prompt grants nothing. The strip stays within two
+chat. An existing request can change level here only if it covers exactly the page's origin. A request covering
+more sites leaves the message unsent and its grant unchanged; the composer offers Review to see the sites and
+change access there. A changed tab, expired hold or declined native prompt grants nothing. The strip stays within two
 lines at 320 px; its polite live region never focuses the composer or an approval button.
 Open agents have a task field and the same Page choice. Invite uses the popup's addressed invite and wake/join
 state, retained in the list and the strip as Queued, Sent and Joined. The copy line remains available after delivery

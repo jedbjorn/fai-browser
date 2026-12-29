@@ -118,7 +118,7 @@ async function setup(t, extraLocal = {}) {
   await mkdir(paths.home, { recursive: true, mode: 0o700 });
   await saveSettings({ FAI_BRIDGE_SECRET: randomBytes(32).toString('hex') }, paths.envFile);
   await applyNativeInstall(planNativeInstall({ env, platform: process.platform, home, only: ['firefox'] }));
-  client = await FaiBrowserClient.connect({ home: faiHome, env, autoStart: true, clientName: 'firefox-approve' });
+  client = await FaiBrowserClient.connect({ home: faiHome, env, autoStart: true, clientName: 'Agent' });
 
   await buildFirefox({ root: ROOT, out: addon });
   const marionettePort = await freePort();
@@ -208,7 +208,12 @@ test('Firefox sidebar: native permission, Use shares this tab, page observation 
   })();`);
   assert.ok(await until(() => sidebar(ctx, 'return !!document.getElementById("panel-strip");')));
   const created = await ctx.client.requestTab({ origins: [ctx.origin], mode: 'read-only', reason: 'Read the portal', url: ctx.origin + '/portal' });
-  assert.ok(await until(() => sidebar(ctx, 'return document.getElementById("strip-actions").textContent.includes("Use");')));
+  const use = await until(() => sidebar(ctx, 'return document.getElementById("strip-actions").textContent.includes("Use");'));
+  assert.ok(use, JSON.stringify(await sidebar(ctx, `const line = document.getElementById('strip-line');
+    return { width: line.clientWidth, scroll: line.scrollWidth,
+      parts: [...line.children].map(n => ({ text: n.textContent, width: n.clientWidth, scroll: n.scrollWidth,
+        right: n.getBoundingClientRect().right, edge: line.getBoundingClientRect().right })),
+      buttons: [...document.querySelectorAll('#strip-actions button')].map(n => n.textContent) };`)));
   await until(() => sidebar(ctx, 'return !document.querySelector("#strip-actions button").disabled;'));
   await sidebarClick(ctx, '#strip-actions button');
   assert.ok(await until(() => promptOpen(ctx)), 'sidebar Use opens Firefox native site access');

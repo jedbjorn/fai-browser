@@ -35,12 +35,12 @@ test('review 2: hidden bundle items and asks require Review and Deny',async t=>{
 });
 test('review 2: single wording, fixed site and total are visible at 320px or approval requires Review',async t=>{
  let direct = 0;
- for(const e of [entry,{...entry,origin:'https://x.test',host:'x.test',total:'€1',label:'Very long page controlled label '.repeat(8)}, {...entry,cls:null,total:null,origin:'https://x.test',kind:'upload',file:{name:'report.pdf',size:1024}}, {...entry,cls:null,total:null,origin:'https://x.test',kind:'dialog'}, {...entry,frameOf:'https://parent.example'}]){
+ for(const e of [entry,{...entry,cls:null,total:null}, {...entry,cls:null,total:null,origin:'https://x.test',kind:'upload',file:{name:'report.pdf',size:1024}}, {...entry,cls:null,total:null,origin:'https://x.test',kind:'dialog'}, {...entry,frameOf:'https://parent.example'}]){
  const p=await load(t,{bundles:[bundle([e])]});
  const approve=p.getByRole('button',{name:'Approve once',exact:true});
  if(await approve.count()){
   direct++;
-  const visible=await p.locator('#strip-line').evaluate(n=>[...n.querySelectorAll('.approval-fixed')].map(e=>({text:e.textContent,fits:e.scrollWidth<=e.clientWidth,inside:e.getBoundingClientRect().right<=n.getBoundingClientRect().right})));
+  const visible=await p.locator('#strip-line').evaluate(n=>[...n.children].map(e=>({text:e.textContent,fits:e.scrollWidth<=e.clientWidth,inside:e.getBoundingClientRect().right<=n.getBoundingClientRect().right})));
   assert.ok(visible.length);assert.ok(visible.every(e=>e.fits&&e.inside));
   if(e.total)assert.ok(visible.some(v=>v.text.includes(e.total)));
   if(e.kind==='upload')assert.match(await p.textContent('#strip-line'),/Upload report.pdf \(1 KB\) to/);
@@ -49,6 +49,30 @@ test('review 2: single wording, fixed site and total are visible at 320px or app
  }else assert.equal(await p.getByRole('button',{name:'Review',exact:true}).count(),1);
  }
  assert.ok(direct >= 2, 'exercise actual inline approval geometry');
+});
+test('a cut approval label requires Review; the same full label approves once at a wide width', async t => {
+ const e = { ...entry, cls: 'delete', total: null, label: 'Delete all 4,512 customer records permanently' };
+ const p = await load(t, { bundles: [bundle([e])] });
+ assert.deepEqual(await p.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
+ await p.getByRole('button', { name: 'Review', exact: true }).click();
+ assert.ok(await p.evaluate(() => __sent.some(m => m.type === 'bundle_show')));
+ await p.setViewportSize({ width: 900, height: 720 });
+ await p.getByRole('button', { name: 'Approve once', exact: true }).waitFor();
+ assert.equal(await p.locator('.approval-label-short').textContent(), e.label);
+ assert.equal(await p.locator('#strip-line').evaluate(n => [...n.children].every(e => e.scrollWidth <= e.clientWidth
+   && e.getBoundingClientRect().right <= n.getBoundingClientRect().right)), true);
+ await p.getByRole('button', { name: 'Approve once', exact: true }).click();
+ assert.ok(await p.evaluate(() => __sent.some(m => m.type === 'bundle_decision' && m.decision === 'approve')));
+ await p.setViewportSize({ width: 320, height: 720 });
+ await p.getByRole('button', { name: 'Review', exact: true }).waitFor();
+ assert.equal(await p.getByRole('button', { name: 'Approve once', exact: true }).count(), 0);
+});
+test('Test-site dialog acceptance always requires the full approval surface', async t => {
+ const p = await load(t, { bundles: [bundle([{ ...entry, kind: 'dialog', cls: null, total: null, label: 'OK' }])] });
+ for (const width of [320, 900]) {
+  await p.setViewportSize({ width, height: 720 });
+  assert.deepEqual(await p.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
+ }
 });
 test('review 3: multiple sites require Review instead of undisclosed Use or Act',async t=>{
  const p=await load(t,{requests:[{...req,origins:[tab.origin,'https://other.example']}]});

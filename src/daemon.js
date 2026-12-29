@@ -2500,6 +2500,11 @@ export function createDaemon(options = {}) {
     return { tabId: value.tabId, origin, browserId };
   }
 
+  const chatPageRequest = (chatId, tab) => [...requests.values()].find(record => chatId && record.ownerChat === chatId
+    && LIVE.has(record.state) && sameBrowser(record, tab.browserId)
+    && (record.lease?.tabId === tab.tabId || invites.get(record.invite)?.tabId === tab.tabId));
+  const chatPageFits = (record, tab) => record.origins.length === 1 && record.origins[0] === tab.origin;
+
   /**
    * Spec #84 "The page beside the chat": when a turn of chat `chatId` starts and the tab beside the panel is not one
    * the chat already holds, a pending invite for it, addressed to the chat and made without a click, so it grants
@@ -2584,19 +2589,28 @@ export function createDaemon(options = {}) {
         }
         const files = chatUploads.check(args.files, chatId);
         const tab = panelTab(args.currentTab, event.browserId);
+        const checkPage = id => {
+          if (args.pageOrigin === undefined) return;
+          if (!tab || args.pageOrigin !== tab.origin) throw new ChatError('bad_request', 'The page changed. Nothing was sent.');
+          const record = chatPageRequest(id, tab);
+          if (record && !chatPageFits(record, tab)) throw new ChatError('bad_request',
+            "This chat's request covers more sites. Review it to change access.");
+        };
+        // A Page choice names one origin. Refuse before the runner consumes files or writes the user's message.
+        checkPage(chatId);
         let invited = null;
         const addendum = tab ? id => {
+          checkPage(id);
           invited = inviteForChat(id, tab);
           return invited?.sentence ?? null;
         } : null;
         // Any length here: the runner refuses an over-long message as too_long, as agent_send does.
         const sent = await chats.send({ chatId, provider, model, ...(!chatId || Object.hasOwn(args, 'effort') ? { effort } : {}), text: stringOf(args.text, 'text', Number.MAX_SAFE_INTEGER),
           files, addendum });
+        const pageRequest = !invited && tab ? chatPageRequest(sent.chatId, tab) : null;
         return { chatId: sent.chatId, turnId: sent.turnId,
           ...(invited ? { invite: { inviteId: invited.inviteId, requestId: invited.requestId, tabId: invited.tabId } } : {}),
-          ...(!invited && tab ? { pageRequestId: [...requests.values()].find(record => record.ownerChat === sent.chatId
-            && LIVE.has(record.state) && sameBrowser(record, tab.browserId)
-            && (record.lease?.tabId === tab.tabId || invites.get(record.invite)?.tabId === tab.tabId))?.requestId ?? null } : {}) };
+          ...(!invited && tab ? { pageRequestId: pageRequest && chatPageFits(pageRequest, tab) ? pageRequest.requestId : null } : {}) };
       }
       case 'chat_settings':
         return { settings: await chatSettings.get() };

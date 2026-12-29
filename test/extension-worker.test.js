@@ -233,6 +233,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
     // FAI chats (spec #84): a turn starts; the tab beside the panel, when named, gets a pending invite.
     if (message.type === 'chat_send') {
       if (state.chatError) return { ok: false, error: { code: state.chatError, message: 'FAI\'s line' } };
+      if (state.chatReply) return { ok: true, data: state.chatReply };
       return { ok: true, data: { chatId: 'c0123456789abcdef0123', turnId: 'turn-1',
         ...(message.currentTab ? { invite: { inviteId: 'inv-chat2345', requestId: 'req_panel_chat', tabId: message.currentTab.tabId } } : {}) } };
     }
@@ -6560,6 +6561,33 @@ test('panel invite: only the sidebar or the existing toolbar may invite an exact
   const grant = h.sent.find(m => m.type === 'invite');
   assert.equal(grant.sessionId, 'ses_1');
   assert.equal(grant.level, 'full');
+});
+
+test('panel composer: the returned request must cover exactly the named page before either level is granted', async t => {
+  for (const origins of [[ORIGIN], [ORIGIN, 'https://other.example'], ['https://*.example.com'], ['https://other.example']]) {
+    for (const level of ['read-only', 'full']) {
+      const h = harness({ hostGrants: [`${ORIGIN}/*`] });
+      t.after(() => h.dispose());
+      await h.waitFor(m => m.type === 'hello');
+      await h.until(() => h.session.connection?.connected);
+      const requestId = 'chat-existing';
+      h.push({ type: 'requests', requests: [{ requestId, state: 'active', origins, lease: { tabId: 7 },
+        grant: { level: level === 'full' ? 'read-only' : 'full' } }] });
+      await h.until(() => h.session.requests?.[0]?.requestId === requestId);
+      h.state.chatReply = { chatId: 'c0123456789abcdef0123', turnId: 'turn-2', pageRequestId: requestId };
+      const page = { tabId: 7, origin: ORIGIN, intentId: `chat-scope-${level}`, level };
+      await h.send({ type: 'site_access_begin', surface: 'panel', ...page }, PANEL);
+      const reply = await h.send({ type: 'chat_send', chatId: h.state.chatReply.chatId, text: 'Read this', page }, PANEL);
+      if (origins.length === 1 && origins[0] === ORIGIN) {
+        assert.equal(reply.turnId, 'turn-2', JSON.stringify(reply));
+        assert.equal(h.sent.find(m => m.type === 'lease')?.level, level);
+      } else {
+        assert.match(reply.error, /This chat's request covers more sites/);
+        assert.equal(h.sent.some(m => m.type === 'lease'), false);
+        assert.ok(h.sent.some(m => m.type === 'chat_stop'));
+      }
+    }
+  }
 });
 
 test('panel composer: an in-flight explicit Page click needs no separate request window', async t => {
