@@ -118,7 +118,9 @@ test('a changing or incomplete spool is never accepted as a completed PDF',async
  test('download root symlinks resolve without renaming long Unicode files',async t=>{
  const {symlink}=await import('node:fs/promises');const {downloadsFolder}=await import('../src/browser-files.js');
  const home=await mkdtemp(join(tmpdir(),'fai-linked-'));t.after(()=>rm(home,{recursive:true,force:true}));
- const root=join(home,'target');await mkdir(root);await symlink(root,join(home,'Downloads'),process.platform==='win32'?'junction':'dir');
+ // The resolved form of the folder: Windows temp paths come in a short form and macOS ones sit behind a symlink.
+ const {realpath}=await import('node:fs/promises');await mkdir(join(home,'target'));const root=await realpath(join(home,'target'));
+ await symlink(root,join(home,'Downloads'),process.platform==='win32'?'junction':'dir');
  const env={HOME:home,FAI_HOME:home,XDG_CONFIG_HOME:join(home,'config')};assert.equal(await downloadsFolder(env),root);
  const name='日'.repeat(46)+'.xlsx',path=join(root,name);await writeFile(path,'x');
  const receipt=await finalizeDownload({filename:path,bytes:1,mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},env);
