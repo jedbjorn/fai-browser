@@ -709,7 +709,9 @@ for (const ending of ['stop', 'timeout', 'shutdown']) {
     if (ending === 'stop') await ctx.runner.stop(turn.chatId);
     if (ending === 'shutdown') await ctx.runner.close();
     await turn.done;
-    for (const pid of pids) assert.ok(await deadProcess(pid), 'awaited cancellation must leave no detached server alive');
+    // The stop awaited the server FAI started. Its descendants got the same SIGKILL through the owned group, and the
+    // kernel finishes them a moment after the awaited exit: they must be gone shortly, with nothing further done.
+    for (const pid of pids) await until(() => deadProcess(pid), 2000);
     assert.ok(alive(unrelated.pid), 'a process outside the owned groups is untouched');
   });
 }
