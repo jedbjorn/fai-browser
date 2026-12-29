@@ -73,7 +73,7 @@ test('chat messages: providers in order and the default; a turn; the history rea
   assert.deepEqual(Object.keys(sent).sort(), ['chatId', 'turnId']);
   const done = await ctx.settle(sent.chatId);
   assert.deepEqual(done.chat, { chatId: sent.chatId, title: 'Hello there', provider: 'codex', model: null,
-    reportedModel: null, startedAt: done.chat.startedAt, running: false });
+    effort: null, reportedModel: null, startedAt: done.chat.startedAt, running: false });
   assert.deepEqual(done.messages.map(message => [message.id, message.role, message.text]),
     [[1, 'user', 'Hello\nthere'], [2, 'agent', 'answer 1 from codex']]);
   assert.deepEqual(done.messages[0].files, []);
@@ -121,7 +121,7 @@ test('stored chats: listed most recently active first, 50 at a time; reopened af
   assert.equal(listed.next, null, 'every chat fits one page');
   assert.deepEqual(listed.chats.map(chat => chat.chatId), [second.chatId, first.chatId]);
   assert.deepEqual(listed.chats[1], { chatId: first.chatId, title: 'First chat about invoices', provider: 'claude',
-    model: 'sonnet', reportedModel: 'stand-in-model', startedAt: listed.chats[1].startedAt, running: false,
+    model: 'sonnet', effort: null, reportedModel: 'stand-in-model', startedAt: listed.chats[1].startedAt, running: false,
     lastActiveAt: listed.chats[1].lastActiveAt });
   const page = await ctx.chat('list', { offset: 0, limit: 1 });
   assert.deepEqual([page.chats.map(chat => chat.chatId), page.next], [[second.chatId], 1]);
@@ -177,10 +177,10 @@ const b64 = text => Buffer.from(text).toString('base64');
 test('Browser Chat settings: kept in FAI\'s settings directory; the default provider and a new chat\'s model follow them', async t => {
   const ctx = await setup(t);
   assert.deepEqual(await ctx.chat('settings'), { settings: { defaultProvider: null,
-    models: { codex: null, claude: null, opencode: null }, appearance: 'system' } });
+    models: { codex: null, claude: null, opencode: null }, efforts: { codex: null, claude: null, opencode: null }, appearance: 'system' } });
   const set = await ctx.chat('settings_set', { settings: { defaultProvider: 'claude', models: { claude: 'opus' }, appearance: 'dark' } });
   assert.deepEqual(set.settings, { defaultProvider: 'claude', models: { codex: null, claude: 'opus', opencode: null },
-    appearance: 'dark' });
+    efforts: { codex: null, claude: null, opencode: null }, appearance: 'dark' });
   assert.deepEqual(JSON.parse(await readFile(join(ctx.home, 'chat-settings.json'), 'utf8')), set.settings);
   assert.equal((await ctx.chat('settings_set', { settings: { appearance: 'blue' } })).error.code, 'bad_request');
   assert.equal((await ctx.chat('providers')).defaultProvider, 'claude', 'the picked provider, while it is available');
@@ -232,8 +232,8 @@ test('OpenCode alone: chat_no_model until a model is set in settings; then the m
 test('chat_models: each program\'s own list; a list that fails or a missing program is an error the panel turns into a typed name', async t => {
   const ctx = await setup(t);
   await ctx.control({ codex: { models: ['gpt-6.1-sol'] }, claude: { listFail: true } });
-  assert.deepEqual(await ctx.chat('models', { provider: 'codex' }), { models: ['gpt-6.1-sol'] });
-  assert.deepEqual(await ctx.chat('models', { provider: 'opencode' }), { models: ['p/m', 'q/n'] });
+  assert.deepEqual(await ctx.chat('models', { provider: 'codex' }), { models: ['gpt-6.1-sol'], efforts: {} });
+  assert.deepEqual(await ctx.chat('models', { provider: 'opencode' }), { models: ['p/m', 'q/n'], efforts: {} });
   const failed = await ctx.chat('models', { provider: 'claude' });
   assert.equal(failed.error.code, 'models_unavailable');
   assert.match(failed.error.message, /Type a model name/);
@@ -283,4 +283,46 @@ test('chat_model: a chat\'s model changes from its next turn', async t => {
   assert.equal(turns[1].args[turns[1].args.indexOf('-m') + 1], 'gpt-6.1-sol');
   assert.equal((await ctx.chat('model', { chatId: sent.chatId, model: '-x' })).error.code, 'bad_request');
   assert.equal((await ctx.chat('model', { chatId: sent.chatId, model: null })).chat.model, null);
+});
+
+test('effort defaults and explicit null flow through chat dispatch; header changes apply to the next turn', async t => {
+  const ctx = await setup(t);
+  await ctx.control({ codex: { catalogue: JSON.stringify({ models: [{ slug: 'p/model', visibility: 'list', supported_reasoning_levels: [{ effort: 'ponder' }] }] }) } });
+  await ctx.chat('models', { provider: 'codex' });
+  await ctx.chat('settings_set', { settings: { models: { codex: 'p/model' }, efforts: { codex: 'ponder' } } });
+  const first = await ctx.chat('send', { provider: 'codex', text: 'one' });
+  assert.equal((await ctx.settle(first.chatId)).chat.effort, 'ponder');
+  assert.ok((await ctx.calls()).find(call => call.args)?.args.includes('model_reasoning_effort="ponder"'));
+  await ctx.chat('model', { chatId: first.chatId, model: 'p/model', effort: null });
+  await ctx.chat('send', { chatId: first.chatId, text: 'two' });
+  assert.equal((await ctx.settle(first.chatId)).chat.effort, null);
+  const second = await ctx.chat('send', { provider: 'codex', effort: null, text: 'default' });
+  assert.equal((await ctx.settle(second.chatId)).chat.effort, null);
+  assert.equal((await ctx.chat('model', { chatId: first.chatId, model: 'p/model', effort: '--help' })).error.code, 'bad_request');
+});
+
+test('review: daemon shutdown stops an outstanding discovery before returning', async t => {
+  const ctx = await setup(t);
+  await ctx.control({ claude: { initHang: true } });
+  const listing = ctx.chat('models', { provider: 'claude' });
+  let entry;
+  for (let tries = 0; tries < 100; tries++) {
+    entry = (await ctx.calls().catch(() => [])).find(call => call.discoveryPid);
+    if (entry) break;
+    await delay(20);
+  }
+  assert.ok(entry);
+  try {
+    await ctx.stop();
+    const stopped = async pid => {
+      try { process.kill(pid, 0); } catch { return true; }
+      return (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+    };
+    assert.ok(await stopped(entry.discoveryPid));
+    for (let tries = 0; tries < 100 && !await stopped(entry.discoveryChild); tries++) await delay(10);
+    assert.ok(await stopped(entry.discoveryChild));
+    await listing;
+  } finally {
+    for (const pid of [entry.discoveryChild, entry.discoveryPid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  }
 });

@@ -10,6 +10,11 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 ### Added
 
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
+- **Program-reported effort metadata for chats.** Model-list replies now include per-model reasoning levels from Codex's catalogue, Claude Code's prompt-free control initialization (help remains a model-only fallback), and variants from OpenCode 1.x verbose output. No model or effort lists are embedded in FAI. Settings/store persistence and the internal runner support an optional effort; the runner sends only a choice in its latest fetched catalogue, otherwise records a plain fallback notice and uses the program's default. No model discovery runs while sending a message. Settings offers a provider default and the chat header offers a compact next-message choice, hidden without reported capabilities. Stale choices display Program default with a notice. Claude discovery falls back to help on older/malformed responses and terminates its process tree on timeout. OpenCode 2.x remains unsupported; pi is not added.
+
+### Fixed
+
+- Stop and await model discovery during daemon shutdown, clean descendants on completed Claude initialization, preserve valid effort choices during capability refresh, apply per-message effort independently of pending header saves, and decode discovery output across UTF-8 chunk boundaries. Regression tests cover each case.
 
 ## 0.13.0 (2026-11-23)
 

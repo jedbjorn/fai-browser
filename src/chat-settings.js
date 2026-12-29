@@ -19,21 +19,23 @@ export class ChatSettingsError extends Error {
 
 /** No default provider (the first available one), each program's own model, the system's appearance. */
 export function defaultChatSettings() {
-  return { defaultProvider: null, models: Object.fromEntries(PROVIDERS.map(provider => [provider, null])), appearance: 'system' };
+  return { defaultProvider: null, models: Object.fromEntries(PROVIDERS.map(provider => [provider, null])),
+    efforts: Object.fromEntries(PROVIDERS.map(provider => [provider, null])), appearance: 'system' };
 }
 
 // A model name as the user typed or picked it: trimmed; empty means the program's own default.
-function modelName(value) {
+function modelName(value, label = 'A model') {
   if (value === null) return null;
-  if (typeof value !== 'string') throw new ChatSettingsError('A model must be a name.');
+  if (typeof value !== 'string') throw new ChatSettingsError(`${label} must be a name.`);
   const name = value.trim();
   if (!name) return null;
-  if (name.length > MODEL_NAME_LIMIT || !argumentSafe(name)) throw new ChatSettingsError('A model must be a plain name.');
+  if (name.length > MODEL_NAME_LIMIT || !argumentSafe(name)) throw new ChatSettingsError(`${label} must be a plain name.`);
   return name;
 }
 
 /** Validate a model name from the panel (chat_model too). Throws ChatSettingsError. */
 export const checkModelName = modelName;
+export const checkEffortName = value => modelName(value, 'An effort');
 
 /**
  * `base` with the fields `patch` sets: defaultProvider (a provider or null), models ({provider: name or null}, any
@@ -41,7 +43,7 @@ export const checkModelName = modelName;
  */
 export function mergeChatSettings(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new ChatSettingsError('settings must be an object.');
-  const next = { ...base, models: { ...base.models } };
+  const next = { ...base, models: { ...base.models }, efforts: { ...base.efforts } };
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'defaultProvider') {
       if (value !== null && !PROVIDERS.includes(value)) throw new ChatSettingsError('Unknown provider.');
@@ -49,11 +51,11 @@ export function mergeChatSettings(base, patch) {
     } else if (key === 'appearance') {
       if (!APPEARANCES.includes(value)) throw new ChatSettingsError('appearance is system, light or dark.');
       next.appearance = value;
-    } else if (key === 'models') {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ChatSettingsError('models must be an object.');
+    } else if (key === 'models' || key === 'efforts') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ChatSettingsError(`${key} must be an object.`);
       for (const [provider, model] of Object.entries(value)) {
         if (!PROVIDERS.includes(provider)) throw new ChatSettingsError('Unknown provider.');
-        next.models[provider] = modelName(model);
+        next[key][provider] = key === 'models' ? modelName(model) : checkEffortName(model);
       }
     } else {
       throw new ChatSettingsError(`Unknown setting ${key}.`);
