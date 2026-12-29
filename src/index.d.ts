@@ -1371,8 +1371,10 @@ export interface TabRequestBody {
   /**
    * 1-10 entries: exact http(s) origins without a path, or domain roots "https://*.example.com" (https, every
    * subdomain of a registrable domain; never a public suffix such as "https://*.co.uk").
+   * The request modal lists every site when there is more than one, including sites the browser already permits.
    */
   origins?: string[];
+  /** Requested level, named in the approval UI; its matching Use/Act button is marked, never preselected. */
   mode?: AccessMode;
   /** 1-200 characters. */
   reason: string;
@@ -1684,4 +1686,31 @@ export class FaiBrowserClient {
   evidence(runId: string, options: { kind: 'trace' }): Promise<{ runId: string; path: string; trace: TraceRecord }>;
   reload(): Promise<{ ok: true; secretChanged: boolean }>;
   shutdown(): Promise<{ ok: true; state: 'shutting_down' }>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Chat model-list metadata and persisted defaults (paired panel protocol)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ChatProvider = 'codex' | 'claude' | 'opencode';
+
+export interface ChatEffortLevel {
+  /** The program's exact effort/variant string; FAI has no fixed vocabulary. */
+  value: string;
+  /** The program's description, or empty when it reports none. */
+  description: string;
+}
+
+export interface ChatModelCatalogue {
+  models: string[];
+  /** Only listed models with reported levels have entries. Unknown/default models have no entry. */
+  efforts: Record<string, { default: string | null; levels: ChatEffortLevel[] }>;
+}
+
+export interface BrowserChatSettings {
+  defaultProvider: ChatProvider | null;
+  models: Record<ChatProvider, string | null>;
+  /** Applied to new chats unless an explicit choice (including null) is sent. */
+  efforts: Record<ChatProvider, string | null>;
+  appearance: 'system' | 'light' | 'dark';
 }

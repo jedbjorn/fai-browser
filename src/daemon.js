@@ -32,7 +32,7 @@ import { SessionError, SESSION_POLL_MAX_MS, createSessionRegistry } from './sess
 import { MAX_CHAT_TEXT, chatInviteText, cleanChatText, cleanInviteText } from './wake.js';
 import { ChatError, createChatRunner } from './chat-runner.js';
 import { ChatFileError, createChatUploads } from './chat-files.js';
-import { ChatSettingsError, checkModelName, createChatSettings } from './chat-settings.js';
+import { ChatSettingsError, checkEffortName, checkModelName, createChatSettings } from './chat-settings.js';
 import { createChatWakes } from './chat-wakes.js';
 import { PAGE_SIZE, createChatStore, validChatId } from './chat-store.js';
 import { writeLocalChats } from './local-chats.js';
@@ -2432,7 +2432,7 @@ export function createDaemon(options = {}) {
     if (typeof value !== 'string' || value.length > max) throw new ChatError('bad_request', `${name} must be a short string.`);
     return value;
   };
-  const chatView = header => ({ chatId: header.chatId, title: header.title, provider: header.provider, model: header.model,
+  const chatView = header => ({ chatId: header.chatId, title: header.title, provider: header.provider, model: header.model, effort: header.effort ?? null,
     reportedModel: header.reportedModel, startedAt: header.startedAt, running: chats.running(header.chatId) });
 
   /**
@@ -2520,6 +2520,11 @@ export function createDaemon(options = {}) {
         const chatId = args.chatId === undefined || args.chatId === null ? null : chatIdOf(args);
         const provider = stringOf(args.provider, 'provider', 20);
         let model = checkModelName(stringOf(args.model, 'model', 200));
+        let effort = Object.hasOwn(args, 'effort') ? checkEffortName(stringOf(args.effort, 'effort', 200)) : null;
+        if (!chatId && !Object.hasOwn(args, 'effort')) {
+          const { efforts } = await chatSettings.get();
+          effort = efforts[provider] ?? null;
+        }
         if (!chatId && model === null) {
           const { models } = await chatSettings.get();
           if (Object.hasOwn(models, provider)) model = models[provider];
@@ -2532,7 +2537,7 @@ export function createDaemon(options = {}) {
           return invited?.sentence ?? null;
         } : null;
         // Any length here: the runner refuses an over-long message as too_long, as agent_send does.
-        const sent = await chats.send({ chatId, provider, model, text: stringOf(args.text, 'text', Number.MAX_SAFE_INTEGER),
+        const sent = await chats.send({ chatId, provider, model, ...(!chatId || Object.hasOwn(args, 'effort') ? { effort } : {}), text: stringOf(args.text, 'text', Number.MAX_SAFE_INTEGER),
           files, addendum });
         return { chatId: sent.chatId, turnId: sent.turnId,
           ...(invited ? { invite: { inviteId: invited.inviteId, tabId: invited.tabId } } : {}) };
@@ -2549,7 +2554,8 @@ export function createDaemon(options = {}) {
         return chatUploads.add({ chatId, name: args.name, mime: args.mime, data: args.data });
       }
       case 'chat_model': {
-        const header = await chats.setModel(chatIdOf(args), checkModelName(stringOf(args.model, 'model', 200)));
+        const header = await chats.setModel(chatIdOf(args), checkModelName(stringOf(args.model, 'model', 200)),
+          Object.hasOwn(args, 'effort') ? checkEffortName(stringOf(args.effort, 'effort', 200)) : undefined);
         return { chat: chatView(header) };
       }
       case 'chat_stop':

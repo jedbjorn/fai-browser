@@ -49,7 +49,10 @@ cannot be switched off, and on Windows its image viewer can read any image your 
   pick another before the first message. Each program uses its own default model unless you choose one in Settings,
   whose lists come from the programs themselves (or type a name). OpenCode always needs a model chosen. Changing the
   model in a chat's header applies from its next message. These settings are FAI's own and never change your coding
-  app.
+  app. Where the program lists effort levels for the selected model, a compact **Effort** choice appears beside it.
+  Settings sets the default for new chats; the header changes this chat from its next message. **Program default**
+  leaves thinking to the program. Unknown models or models without listed levels have no control. If a saved choice
+  disappears, the panel says so and uses the program's default.
 - **Attach** files with the paperclip: up to 10 a message, 25 MB each. They are saved in the chat's folder and the
   agent is told where. FAI does not check the type; if the program cannot read it, the agent says so. Codex reads
   images only; Claude also reads PDF and text files; OpenCode reads images and text, and PDF only if its model does

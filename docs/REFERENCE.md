@@ -1219,13 +1219,40 @@ settings are unchanged.
 |---|---|---|
 | Default provider | The available providers | First available of Codex, Claude, OpenCode |
 | Codex model | The visible entries of `codex debug models`, read live, or a typed name | Codex's own default |
-| Claude model | The aliases Claude's `--help` names for `--model` (`opus`, `sonnet`, `fable` and so on), read live, or a typed full name | Claude's own default |
-| OpenCode model | `opencode models`, read live under the same settings a turn uses (`provider/model`) | None |
+| Claude model | The model values from Claude's prompt-free stream-json initialization, or its `--help` aliases when initialization is unavailable; a typed full name also works | Claude's own default |
+| OpenCode model | `opencode models --pure --verbose` (1.x), read live under the same settings a turn uses (`provider/model`) | None |
 | Appearance | System, Light, Dark | System |
 
 The model picker reads each list when Settings opens. When a list cannot be read the picker takes a typed name
 (`models_unavailable`). A model name is a plain name of at most 200 characters (no leading `-`, no control
 characters). A name the program refuses fails the turn with the program's own message.
+
+The model-list response also includes `efforts`, keyed by each listed model: `{default: string|null,
+levels: [{value, description}]}`. Codex supplies `default_reasoning_level` and `supported_reasoning_levels`;
+Claude's stream-json `initialize` control response supplies `supportsEffort` and `supportedEffortLevels`;
+OpenCode 1.x verbose records supply `variants` keys. Values and descriptions retain the program's words. A model
+without levels has no entry. Claude's help fallback supplies names only, without guessed model capabilities. An
+unlisted typed name has no effort choices. OpenCode 2.x is still unsupported for chats; pi is not a chat provider.
+
+The settings file accepts `efforts: {codex, claude, opencode}`, each a plain name or null, alongside `models`.
+The internal chat store and runner also accept a chat's `effort`, with null/absence meaning the program's default.
+Only a choice in the runner's latest explicitly fetched model catalogue is passed: Codex uses a
+`model_reasoning_effort` configuration override, Claude `--effort`, OpenCode 1.x `--variant`, on fresh and resumed
+turns. A stale choice or unavailable catalogue adds a plain FAI line (`effort_unavailable`) and sends no option.
+Sending a message or waking a chat never fetches a model list. A restart needs the panel's usual model fetch before
+an explicit choice can be used again.
+
+Settings offers a default effort for each provider alongside its selected model. The chat header offers the same
+compact choice for that chat, effective from the next message. Both controls disappear when the selected model has
+no reported levels. An unavailable saved choice displays Program default with a plain notice; the saved value is
+not sent. Program default sends no effort option. Descriptions, when reported, appear alongside the program's values.
+Claude discovery is prompt-free, bounded to 15 seconds, and terminates its process tree on timeout before falling
+back to help. A response without models also falls back to help without effort capabilities.
+Daemon shutdown terminates and awaits in-flight model discovery. Completed initialization also cleans descendants;
+on Windows FAI keeps input open until the reply so tree cleanup runs while the parent is alive. Output uses
+streaming UTF-8 decoding. Refresh keeps the previous completed catalogue until success or failure; a failed refresh
+invalidates it. An existing-chat send may carry effort (including explicit null), which is captured for that turn
+and persisted before launch. The panel includes its selected effort even if its separate header write is pending.
 
 #### A turn
 
@@ -1398,14 +1425,14 @@ The panel talks to the daemon over the extension's paired connection (HTTP fallb
 | `chat_providers {}` (`/chat-providers`) | `{providers: [{provider, name, available, code, line?, version}], defaultProvider}` |
 | `chat_list {offset, limit ≤ 50}` (`/chat-list`) | `{chats: [chat view + lastActiveAt], next}` |
 | `chat_history {chatId, after}` (`/chat-history`) | `{chat, messages, cursor}` |
-| `chat_send {provider, model?, text, files?}` or `{chatId, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
+| `chat_send {provider, model?, effort?, text, files?}` or `{chatId, effort?, text, files?}` (`/chat-send`) | `{chatId, turnId}` |
 | `chat_stop {chatId}` (`/chat-stop`), `chat_delete {chatId}` (`/chat-delete`) | `{stopped}`, `{deleted}` |
-| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, appearance}}` |
-| `chat_models {provider}` (`/chat-models`) | `{models: [name]}`, or `models_unavailable` |
+| `chat_settings {}` (`/chat-settings`), `chat_settings_set {settings}` (`/chat-settings-set`) | `{settings: {defaultProvider, models: {codex, claude, opencode}, efforts: {codex, claude, opencode}, appearance}}` |
+| `chat_models {provider}` (`/chat-models`) | `{models: [name], efforts: {model: {default, levels: [{value, description}]}}}`, or `models_unavailable` |
 | `chat_file {chatId or null, name, mime, size, data}` (`/chat-file`, up to 36 MB) | `{fileId}`; `file_too_large`, `too_many_files` |
-| `chat_model {chatId, model}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
+| `chat_model {chatId, model, effort?}` (`/chat-model`) | `{chat}`: the chat's model from its next turn (null: the program's own) |
 
-A chat view is `{chatId, title, provider, model, reportedModel, startedAt, running}`. Other refusal codes:
+A chat view is `{chatId, title, provider, model, effort, reportedModel, startedAt, running}`. Other refusal codes:
 `unknown_chat`, `unknown_file` (attach it again), `bad_request`, `too_long`, and the reason codes above.
 
 ## Running a task from the shell
@@ -1650,8 +1677,13 @@ before the user's click.
 - **Open and arm.** The popup sends `open` (`requestId`, `level`, `scope`). The worker opens the start URL in a new active tab in the most recently focused normal, non-private window (`chrome.tabs.create`) and *arms* that tab: `{ tabId, requestId, level, scope, patterns, client, at }`, kept in memory and in `chrome.storage.session.armedTabs`, so a restarted worker keeps it. If that window is unavailable, another normal, non-private window is used; if none is available or it closes during creation, a normal window is created. The task tab joins its window's one FAI group when the browser supports groups ([Tab mark](#approval-window-and-tab-mark)), titled `FAI ?` while any tab in it waits for approval. Switching to another tab in the same window pauses the session, since screenshots and the active-tab check require the leased tab to be active. The task tab is not closed when the session ends. No lease is made and the agent gets nothing yet.
 - **Armed tab.** The waiting task tab has a `?` badge and sits in its window's FAI group (`FAI ?`). Opening the page does not lease it. The toolbar exposes Use and Act just like the request modal; choosing one checks the current request, tab and site before granting access. A page still loading or outside the request’s origins is not approved.
 - **Prompt window.** Each opened task tab gets `arm.html?tab=<tabId>` in a 440×430 popup next to its normal window.
-  It names the client, host and reason and offers direct **Use** and **Act** approval buttons
+  It names the client, start host, reason and requested level and offers direct **Use** and **Act** approval buttons
   and **Deny this request**. Use means one tab and reading/navigation; Act means multiple task tabs and actions.
+  The matching button says **asked for**, as in the toolbar popup; neither choice is focused or selected automatically.
+  A request for several sites lists every origin using the card's site descriptions and says the agent may move between
+  them, even when the browser already holds access. These lines belong to the window's accessible description.
+  Long descriptions and site lists wrap and scroll above the buttons, which stay in view. A failed approval returns
+  keyboard focus to the button pressed, including after the worker prepares a fresh approval, so Enter retries that choice.
   Testing requires the explicit test-only checkbox, a testing request and listed test origins.
   Before enabling Approve, the worker prepares a tab/request/timestamp-bound permission intent. The click calls
   `permissions.request` synchronously for the task tab's host and, in the same prompt, up to 10 other exact origins of
