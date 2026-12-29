@@ -5,6 +5,12 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
+## Unreleased
+
+### Fixed
+
+- **Chat history no longer shows a turn as finished without its answer.** The service read the stored messages and only then checked whether a turn was running, so a turn that ended in between was reported as not running with its last answer missing until the next read. It now checks first.
+
 ## 0.15.0 (2026-12-29)
 
 ### Added

@@ -109,6 +109,28 @@ test('chat messages: refusals are {error: {code, message}}', async t => {
   assert.deepEqual(await ctx.chat('stop', { chatId: 'c0123456789abcdef0123' }), { stopped: false });
 });
 
+test('history never shows a turn as ended without the answer it wrote', async t => {
+  const ctx = await setup(t);
+  let chatId = null;
+  for (let turn = 1; turn <= 6; turn++) {
+    const sent = await ctx.chat('send', chatId ? { chatId, text: `question ${turn}` }
+      : { provider: 'claude', model: 'sonnet', text: `question ${turn}` });
+    chatId = sent.chatId;
+    // Many reads at once, as fast as the service answers, so that some straddle the turn's end.
+    const deadline = Date.now() + 10_000;
+    for (let ended = false; !ended;) {
+      const reads = await Promise.all(Array.from({ length: 8 }, () => ctx.chat('history', { chatId })));
+      for (const got of reads) {
+        if (got.chat.running) continue;
+        ended = true;
+        assert.deepEqual([got.messages.length, got.messages.at(-1).role], [turn * 2, 'agent'],
+          'a turn that is not running has its answer');
+      }
+      if (Date.now() > deadline) throw new Error('turn did not end');
+    }
+  }
+});
+
 test('stored chats: listed most recently active first, 50 at a time; reopened after a restart and continued by id; deleted', async t => {
   const ctx = await setup(t);
   const first = await ctx.chat('send', { provider: 'claude', model: 'sonnet', text: 'First chat about invoices' });
