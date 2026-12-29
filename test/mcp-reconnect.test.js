@@ -23,7 +23,8 @@ async function localMcp(t, connect, extra = {}) {
     pending.get(message.id)?.(message.result);
     pending.delete(message.id);
   } }, stderr: { write() {} }, env: { FAI_HOME: home }, connect, registry: false, ...extra });
-  t.after(async () => { await server.close(); await rm(home, { recursive: true, force: true }); });
+  t.after(async () => { await server.close(); // Windows: the auto-started service can hold its folder briefly after it stops answering.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   if (extra.registry) await new Promise(resolve => {
     pending.set(0, resolve);
     stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test-host', version: '1' } } }) + '\n');
@@ -132,7 +133,8 @@ test('MCP auto-starts an isolated daemon after shutdown between two calls; forgo
       if (!(await client.health().catch(() => null))) break;
       await delay(20);
     }
-    await rm(home, { recursive: true, force: true });
+    // Windows: the auto-started service can hold its folder briefly after it stops answering.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   await mcp.initialize();
   const first = mcpData(await mcp.callTool('fai_browser_status'));
@@ -178,7 +180,8 @@ test('immediate open after restart waits for registration and retains an owner',
     return client;
   };
   const invoke = await localMcp(t, connect, { registry: true, env: { FAI_HOME: home, FAI_MCP_APPROVAL_WAIT_MS: '1' } });
-  t.after(async () => { await daemon?.close(); await rm(home, { recursive: true, force: true }); });
+  t.after(async () => { await daemon?.close(); // Windows: the auto-started service can hold its folder briefly after it stops answering.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   await invoke('fai_browser_status');
   for (let i = 0; i < 250; i++) {
     const status = await (await connect({})).status();
@@ -210,7 +213,8 @@ test('already-listening replacement rejects stale ownership before creating a re
     return client;
   };
   const invoke = await localMcp(t, connect, { registry: true, env: { FAI_HOME: home, FAI_MCP_APPROVAL_WAIT_MS: '1' } });
-  t.after(async () => { await daemon.close(); await rm(home, { recursive: true, force: true }); });
+  t.after(async () => { await daemon.close(); // Windows: the auto-started service can hold its folder briefly after it stops answering.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   await invoke('fai_browser_status');
   const raw = await connect({});
   for (let i=0; i<250 && !(await raw.status()).sessions.length; i++) await delay(20);
