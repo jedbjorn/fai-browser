@@ -245,24 +245,39 @@ async function setup(t, {silent=false} = {}) {
   return { command, chrome, marionette, scratch, origin, nativeResult: () => results.get('native-api'), spool, home };
 }
 
-async function receiptPermission(ctx,allow){
-    const open=()=>ctx.chrome(`const {ExtensionParent}=ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
-      const extension=WebExtensionPolicy.getByID(${JSON.stringify(GECKO_ID)})?.extension;
-      ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(window);return true;`);
-      await open();
-      let answered=false;
-      // Up to 15 s: the toolbar popup and Firefox's prompt take several seconds to appear on a loaded runner.
-      for(let i=0;i<300 && !answered;i++){
-        await ctx.chrome(`const b=document.querySelector('browser[webextension-view-type="popup"]');
-          b?.messageManager.loadFrameScript('data:,'+encodeURIComponent('const b=content.document.getElementById("download-receipts"); content.document.getElementById("advanced").open=true; if(content.document.readyState==="complete" && b && !b.disabled && !content.receiptClicked){content.receiptClicked=true; const h=content.windowUtils.setHandlingUserInput(true);try{b.click();}finally{h.destruct();}}'),false);return true;`);
-        answered=await ctx.chrome(`const n=PopupNotifications.getNotification('addon-webext-permissions');if(!n)return false;
-          (arguments[0]?n.mainAction:n.secondaryActions[0]).callback({source:'button'});PopupNotifications.remove(n);return true;`,[allow]);
-        if(!answered)await sleep(50);
-      }
-      assert.equal(answered,true,JSON.stringify(await ctx.chrome(`return Services.console.getMessageArray().map(e=>e.message).filter(v=>/download|popup|TypeError|SyntaxError/.test(v)).slice(-8);`)));
-      assert.equal((await ctx.command('state')).result.level,'full');
-      await ctx.chrome(`document.querySelector('browser[webextension-view-type="popup"]')?.closest('panel')?.hidePopup();return true;`);
+// Grants the optional downloads permission through Firefox's permission store, as its own prompt does on Allow. The
+// prompt itself is exercised by receiptPermission below; tests that only need the permission use this.
+async function grantReceipts(ctx) {
+  const granted = await ctx.chrome(`const { ExtensionPermissions } = ChromeUtils.importESModule('resource://gre/modules/ExtensionPermissions.sys.mjs');
+    const extension = WebExtensionPolicy.getByID(${JSON.stringify(GECKO_ID)})?.extension;
+    return ExtensionPermissions.add(${JSON.stringify(GECKO_ID)}, { permissions: ['downloads'], origins: [] }, extension).then(() => true);`);
+  assert.equal(granted, true);
+}
 
+// Clicks "Download receipts: Allow" in the real toolbar popup and answers Firefox's own permission prompt.
+async function receiptPermission(ctx, allow) {
+  // The popup closes when it loses focus and its document takes a moment to load: open it whenever it is not there,
+  // and touch nothing until its own elements exist.
+  const open = () => ctx.chrome(`if (document.querySelector('browser[webextension-view-type="popup"]')) return false;
+    const { ExtensionParent } = ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
+    const extension = WebExtensionPolicy.getByID(${JSON.stringify(GECKO_ID)})?.extension;
+    ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(window); return true;`);
+  const click = 'const d = content.document, a = d.getElementById("advanced"), b = d.getElementById("download-receipts");'
+    + ' if (a && b && d.readyState === "complete" && !b.disabled && !content.receiptClicked) { a.open = true; content.receiptClicked = true;'
+    + ' const h = content.windowUtils.setHandlingUserInput(true); try { b.click(); } finally { h.destruct(); } }';
+  let answered = false;
+  // Up to 20 s: the popup and Firefox's prompt take several seconds to appear on a loaded runner.
+  for (let i = 0; i < 400 && !answered; i++) {
+    if (i % 20 === 0) await open();
+    await ctx.chrome(`const b = document.querySelector('browser[webextension-view-type="popup"]');
+      b?.messageManager?.loadFrameScript('data:,' + encodeURIComponent(arguments[0]), false); return true;`, [click]);
+    answered = await ctx.chrome(`const n = PopupNotifications.getNotification('addon-webext-permissions'); if (!n) return false;
+      (arguments[0] ? n.mainAction : n.secondaryActions[0]).callback({ source: 'button' }); PopupNotifications.remove(n); return true;`, [allow]);
+    if (!answered) await sleep(50);
+  }
+  assert.equal(answered, true, JSON.stringify(await ctx.chrome(`return Services.console.getMessageArray().map(e => e.message).filter(v => /download|popup|TypeError|SyntaxError/.test(v)).slice(-8);`)));
+  assert.equal((await ctx.command('state')).result.level, 'full');
+  await ctx.chrome(`document.querySelector('browser[webextension-view-type="popup"]')?.closest('panel')?.hidePopup(); return true;`);
 }
 
 test('Firefox: native PDF saves and honest print results from the shipped worker', { skip: !hasFirefox, timeout: 90_000 }, async t => {
@@ -418,7 +433,7 @@ test('Firefox: blob and PDF attachment receipts',{skip:!hasFirefox || !hasXvfb,t
  const ctx=await setup(t);
  // Grant the optional permission in this disposable add-on through Firefox's permission store. The preceding
  // native UI test separately exercises refusal and explicit user approval.
- await receiptPermission(ctx,true);
+ await grantReceipts(ctx);
  for(const label of ['Blob export','PDF export']){
    const observed=await ctx.command('observe');const c=observed.result.controls.find(c=>c.label===label);
    const result=await ctx.command('execute',{action:{type:'click',target:c.id},expectedRevision:observed.result.revision},{budget:15000});
