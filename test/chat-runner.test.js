@@ -382,9 +382,9 @@ test('a refused turn keeps its files waiting: they are moved only once the turn 
 test('model lists: what each program reports, read live; a list that fails asks for a typed name', async t => {
   const ctx = await setup(t, { control: { codex: { models: ['gpt-6.1-sol', 'gpt-6-luna'] }, claude: { models: ['fable', 'opus'] },
     opencode: { models: ['ollama-cloud/deepseek-v4.1-flash:1017'] } } });
-  assert.deepEqual(await ctx.runner.models('codex'), { models: ['gpt-6.1-sol', 'gpt-6-luna'] });
-  assert.deepEqual(await ctx.runner.models('claude'), { models: ['fable', 'opus'] });
-  assert.deepEqual(await ctx.runner.models('opencode'), { models: ['ollama-cloud/deepseek-v4.1-flash:1017'] });
+  assert.deepEqual(await ctx.runner.models('codex'), { models: ['gpt-6.1-sol', 'gpt-6-luna'], efforts: {} });
+  assert.deepEqual(await ctx.runner.models('claude'), { models: ['fable', 'opus'], efforts: {} });
+  assert.deepEqual(await ctx.runner.models('opencode'), { models: ['ollama-cloud/deepseek-v4.1-flash:1017'], efforts: {} });
   const opencodeList = (await ctx.listings()).find(entry => entry.provider === 'opencode');
   assert.equal(JSON.parse(opencodeList.configContent).agent['fai-browser-chat'].tools['*'], false,
     'OpenCode lists under the settings a turn uses');
@@ -409,4 +409,213 @@ test('a chat\'s model changes from its next turn; no model argument until one is
   assert.ok(!calls[2].args.includes('--model'), 'back to the program\'s own default');
   await assert.rejects(ctx.runner.setModel(first.chatId, '--help'), { code: 'bad_request' });
   await assert.rejects(ctx.runner.setModel('c00000000000000000000', 'opus'), { code: 'unknown_chat' });
+});
+
+function effortCatalogue(provider, entries) {
+  if (provider === 'codex') return JSON.stringify({ models: entries.map(({ name, levels, default: ownDefault }) => ({
+    slug: name, visibility: 'list', default_reasoning_level: ownDefault,
+    supported_reasoning_levels: levels?.map(effort => ({ effort, description: `Program says ${effort}` })) })) });
+  if (provider === 'claude') return JSON.stringify({ type: 'control_response', response: { subtype: 'success', response: {
+    models: entries.map(({ name, levels }) => ({ value: name, supportsEffort: Boolean(levels), supportedEffortLevels: levels })) } } });
+  return entries.map(({ name, levels }) => `${name}\n${JSON.stringify({ variants: Object.fromEntries((levels ?? []).map(level => [level, {}])) }, null, 2)}\n`).join('');
+}
+
+const effortEntries = [{ name: 'p/model', levels: ['ponder', 'reflect'], default: 'reflect' }, { name: 'p/plain' }];
+
+function effortArgument(provider, args) {
+  if (provider === 'codex') return args.find(arg => arg.startsWith('model_reasoning_effort=')) ?? null;
+  const index = args.indexOf(provider === 'claude' ? '--effort' : '--variant');
+  return index < 0 ? null : args[index + 1];
+}
+
+test('effort: current catalogue only, explicit choices survive resume, unknown/no-level models fall back with a line', async t => {
+  for (const provider of ['codex', 'claude', 'opencode']) {
+    const ctx = await setup(t, { control: { [provider]: { catalogue: effortCatalogue(provider, effortEntries) } } });
+    const listed = await ctx.runner.models(provider);
+    assert.deepEqual(listed.efforts['p/model'].levels.map(level => level.value), ['ponder', 'reflect']);
+    const first = await ctx.runner.send({ provider, model: 'p/model', text: 'one' });
+    await first.done;
+    assert.equal(effortArgument(provider, (await ctx.calls())[0].args), null, 'the reported default is never passed');
+    await ctx.runner.setModel(first.chatId, 'p/model', 'ponder');
+    await (await ctx.runner.send({ chatId: first.chatId, text: 'two' })).done;
+    assert.equal(effortArgument(provider, (await ctx.calls())[1].args), provider === 'codex' ? 'model_reasoning_effort="ponder"' : 'ponder');
+    assert.equal((await ctx.store.header(first.chatId)).effort, 'ponder');
+    await ctx.runner.setModel(first.chatId, 'p/plain');
+    await (await ctx.runner.send({ chatId: first.chatId, text: 'three' })).done;
+    assert.equal(effortArgument(provider, (await ctx.calls())[2].args), null);
+    const history = await ctx.store.read(first.chatId);
+    assert.match(history.records.find(record => record.code === 'effort_unavailable').text, /no longer lists.*program.s default/i);
+    await ctx.runner.setModel(first.chatId, 'typed-unknown', 'ponder');
+    await (await ctx.runner.send({ chatId: first.chatId, text: 'four' })).done;
+    assert.equal(effortArgument(provider, (await ctx.calls())[3].args), null);
+    await ctx.runner.setModel(first.chatId, null, null);
+    assert.equal((await ctx.store.header(first.chatId)).effort, null);
+    await assert.rejects(ctx.runner.setModel(first.chatId, 'p/model', '--help'), { code: 'bad_request' });
+    await assert.rejects(ctx.runner.send({ provider, model: 'p/model', effort: '-x', text: 'unsafe' }), { code: 'bad_request' });
+    assert.equal((await ctx.listings()).filter(call => call.listing[0] === 'models' || call.listing[1] === 'models'
+      || call.listing.includes('--input-format')).length, 1, 'no discovery on send or model/effort change');
+  }
+});
+
+test('effort: refreshed/failed/missing catalogues omit a saved choice; initial send and old headers are compatible', async t => {
+  const ctx = await setup(t, { control: { codex: { catalogue: effortCatalogue('codex', effortEntries) } } });
+  await ctx.runner.models('codex');
+  const first = await ctx.runner.send({ provider: 'codex', model: 'p/model', effort: 'ponder', text: 'one' });
+  await first.done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[0].args), 'model_reasoning_effort="ponder"');
+  await ctx.setControl({ codex: { catalogue: effortCatalogue('codex', [{ name: 'p/model', levels: ['reflect'] }]) } });
+  await ctx.runner.models('codex');
+  await (await ctx.runner.send({ chatId: first.chatId, text: 'removed choice' })).done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[1].args), null);
+  await ctx.setControl({ codex: { listFail: true } });
+  await assert.rejects(ctx.runner.models('codex'), { code: 'models_unavailable' });
+  await ctx.runner.setModel(first.chatId, 'p/model', 'reflect');
+  await (await ctx.runner.send({ chatId: first.chatId, text: 'failed list' })).done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[2].args), null);
+  const cold = await setup(t);
+  const unknown = await cold.runner.send({ provider: 'codex', model: 'p/model', effort: 'ponder', text: 'no catalogue since restart' });
+  await unknown.done;
+  assert.equal(effortArgument('codex', (await cold.calls())[0].args), null);
+  assert.equal((await cold.store.read(unknown.chatId)).records.filter(record => record.code === 'effort_unavailable').length, 1);
+  const header = await cold.store.create({ provider: 'codex', title: 'old chat' });
+  assert.equal((await cold.store.header(header.chatId)).effort, null);
+});
+
+test('Claude capability discovery sends only initialize; unsupported initialization falls back to help without levels', async t => {
+  const ctx = await setup(t, { control: { claude: { initFail: true, models: ['alias-from-help'] } } });
+  assert.deepEqual(await ctx.runner.models('claude'), { models: ['alias-from-help'], efforts: {} });
+  const log = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const request = log.find(line => line.discoveryInput);
+  assert.equal(JSON.parse(request.discoveryInput).request.subtype, 'initialize');
+  assert.equal(request.discoveryInput.trim().split('\n').length, 1);
+});
+
+test('effort changes during a running turn apply to the next message and wake, with no new listing', async t => {
+  const ctx = await setup(t, { control: { codex: { hold: true, catalogue: effortCatalogue('codex', effortEntries) } } });
+  await ctx.runner.models('codex');
+  const first = await ctx.runner.send({ provider: 'codex', model: 'p/model', effort: 'ponder', text: 'one' });
+  await until(async () => (await ctx.calls()).length === 1);
+  await ctx.runner.setModel(first.chatId, 'p/model', 'reflect');
+  await ctx.setControl({ codex: {} });
+  await writeFile(join(ctx.dir, 'release'), '');
+  await first.done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[0].args), 'model_reasoning_effort="ponder"');
+  await (await ctx.runner.send({ chatId: first.chatId, text: 'next message' })).done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[1].args), 'model_reasoning_effort="reflect"');
+  await (await ctx.runner.startTurn({ chatId: first.chatId, text: '[FAI Browser] Resume approved tab.',
+    record: { role: 'fai', text: 'Resume approved tab.' } })).done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[2].args), 'model_reasoning_effort="reflect"');
+  assert.equal((await ctx.listings()).length, 1, 'a wake uses the same cached catalogue');
+  const path = join(ctx.root, 'chats', first.chatId, 'chat.jsonl');
+  const lines = (await readFile(path, 'utf8')).split('\n');
+  const header = JSON.parse(lines[0]);
+  delete header.effort;
+  lines[0] = JSON.stringify(header);
+  await writeFile(path, lines.join('\n'));
+  assert.equal((await ctx.store.header(first.chatId)).effort, null, 'a real old header has no effort property');
+});
+
+test('Claude discovery without models falls back; timeout kills the discovery process group and uses help', async t => {
+  for (const control of [{ initMissingModels: true }, { initHang: true }]) {
+    const ctx = await setup(t, { discoveryTimeoutMs: 200, control: { claude: { ...control, models: ['help-alias'] } } });
+    const start = Date.now();
+    assert.deepEqual(await ctx.runner.models('claude'), { models: ['help-alias'], efforts: {} });
+    assert.ok(Date.now() - start < 8000);
+    if (control.initHang && process.platform !== 'win32') {
+      const lines = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      const entry = lines.find(line => line.discoveryPid);
+      assert.ok(entry);
+      for (const pid of [entry.discoveryPid, entry.discoveryChild]) await until(async () => {
+        if (!alive(pid)) return true;
+        return (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+      });
+    }
+  }
+});
+
+async function deadProcess(pid) {
+  return !alive(pid) || (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+}
+
+test('review: shutdown awaits hanging discovery and its descendants', async t => {
+  const ctx = await setup(t, { discoveryTimeoutMs: 2000, control: { claude: { initHang: true } } });
+  const listing = ctx.runner.models('claude').catch(() => null);
+  let entry;
+  await until(async () => {
+    const lines = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8').catch(() => '')).trim().split('\n');
+    entry = lines.filter(Boolean).map(JSON.parse).find(line => line.discoveryPid);
+    return Boolean(entry);
+  });
+  try {
+    await ctx.runner.close();
+    assert.ok(await deadProcess(entry.discoveryPid), 'shutdown must await discovery termination');
+    await until(() => deadProcess(entry.discoveryChild));
+    await listing;
+    await assert.rejects(ctx.runner.models('claude'));
+  } finally {
+    for (const pid of [entry.discoveryChild, entry.discoveryPid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    await listing;
+  }
+});
+
+test('review: normal discovery completion and parent exit clean descendants', async t => {
+  // Windows completes initialization before closing input, while the parent can still own its tree.
+  for (const initDescendants of process.platform === 'win32' ? [true] : [true, 'exit']) {
+    const ctx = await setup(t, { control: { claude: { initDescendants, catalogue: effortCatalogue('claude', effortEntries) } } });
+    await ctx.runner.models('claude');
+    const entry = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).find(line => line.discoveryChild);
+    try { await until(() => deadProcess(entry.discoveryChild), 500); }
+    finally { try { process.kill(entry.discoveryChild, 'SIGKILL'); } catch {} }
+  }
+});
+
+test('review: send and wake retain the last completed capabilities while refresh is pending', async t => {
+  const catalogue = effortCatalogue('codex', effortEntries);
+  const ctx = await setup(t, { control: { codex: { catalogue } } });
+  await ctx.runner.models('codex');
+  const first = await ctx.runner.send({ provider: 'codex', model: 'p/model', effort: 'ponder', text: 'one' });
+  await first.done;
+  await ctx.setControl({ codex: { catalogue, listDelay: 1000 } });
+  const refresh = ctx.runner.models('codex');
+  await (await ctx.runner.send({ chatId: first.chatId, text: 'during refresh' })).done;
+  await (await ctx.runner.startTurn({ chatId: first.chatId, text: 'wake', record: { role: 'fai', text: 'wake' } })).done;
+  await refresh;
+  for (const call of await ctx.calls()) assert.equal(effortArgument('codex', call.args), 'model_reasoning_effort="ponder"');
+  assert.equal((await ctx.store.read(first.chatId)).records.some(line => line.code === 'effort_unavailable'), false);
+});
+
+test('review: an existing send carries its own effort even before the header write', async t => {
+  const ctx = await setup(t, { control: { codex: { catalogue: effortCatalogue('codex', effortEntries) } } });
+  await ctx.runner.models('codex');
+  const first = await ctx.runner.send({ provider: 'codex', model: 'p/model', effort: 'ponder', text: 'one' });
+  await first.done;
+  await (await ctx.runner.send({ chatId: first.chatId, effort: 'reflect', text: 'two' })).done;
+  assert.equal(effortArgument('codex', (await ctx.calls())[1].args), 'model_reasoning_effort="reflect"');
+  assert.equal((await ctx.store.header(first.chatId)).effort, 'reflect');
+});
+
+test('review: discovery preserves UTF-8 across stdout chunk boundaries', async t => {
+  const entries = [{ name: 'modèle', levels: ['réfléchir'] }];
+  const ctx = await setup(t, { control: { claude: { catalogue: effortCatalogue('claude', entries), splitUnicode: true } } });
+  const listed = await ctx.runner.models('claude');
+  assert.deepEqual(listed.models, ['modèle']);
+  assert.equal(listed.efforts['modèle'].levels[0].value, 'réfléchir');
+});
+
+test('review: Windows normal initialization cleans the tree while the parent is alive', { skip: process.platform === 'win32' }, async t => {
+  const { mkdir, chmod } = await import('node:fs/promises');
+  const ctx = await setup(t, { control: { claude: { initDescendants: true, catalogue: effortCatalogue('claude', effortEntries) } } });
+  await mkdir(join(ctx.dir, 'System32'));
+  const taskkill = join(ctx.dir, 'System32', 'taskkill.exe');
+  await writeFile(taskkill, `#!${process.execPath}\nconst fs = require('node:fs'); const pid = Number(process.argv[3]);\nfs.writeFileSync(${JSON.stringify(join(ctx.dir, 'tree-cleaned'))}, String(pid));\ntry { process.kill(-pid, 'SIGKILL'); } catch {}\n`);
+  await chmod(taskkill, 0o700);
+  const runner = createChatRunner({ store: ctx.store, root: ctx.root, server: SERVER, tools: TOOLS, programs: standins(),
+    platform: 'win32', env: { ...process.env, STANDIN_DIR: ctx.dir, SystemRoot: ctx.dir },
+    discoverySpawn: (file, args, options) => spawn(file, args, { ...options, detached: true }) });
+  t.after(() => runner.close());
+  await runner.models('claude');
+  assert.ok(await readFile(join(ctx.dir, 'tree-cleaned'), 'utf8'));
+  const entry = (await readFile(join(ctx.dir, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).find(line => line.discoveryChild);
+  try { await until(() => deadProcess(entry.discoveryChild), 500); }
+  finally { try { process.kill(entry.discoveryChild, 'SIGKILL'); } catch {} }
 });

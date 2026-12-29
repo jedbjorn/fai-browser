@@ -18,11 +18,11 @@ test('defaults, partial updates, and a saved file another daemon reads back', as
   const ctx = await setup(t);
   const settings = createChatSettings({ file: ctx.file });
   assert.deepEqual(await settings.get(), { defaultProvider: null, models: { codex: null, claude: null, opencode: null },
-    appearance: 'system' });
+    efforts: { codex: null, claude: null, opencode: null }, appearance: 'system' });
   await settings.set({ models: { opencode: ' ollama-cloud/deepseek-v4.1-flash:1017 ' } });
   const saved = await settings.set({ defaultProvider: 'claude', appearance: 'dark', models: { claude: 'opus' } });
   assert.deepEqual(saved, { defaultProvider: 'claude', models: { codex: null, claude: 'opus',
-    opencode: 'ollama-cloud/deepseek-v4.1-flash:1017' }, appearance: 'dark' });
+    opencode: 'ollama-cloud/deepseek-v4.1-flash:1017' }, efforts: { codex: null, claude: null, opencode: null }, appearance: 'dark' });
   assert.deepEqual(await createChatSettings({ file: ctx.file }).get(), saved);
   assert.deepEqual(JSON.parse(await readFile(ctx.file, 'utf8')), saved);
   assert.deepEqual((await settings.set({ models: { claude: '' } })).models.claude, null, 'empty: the program\'s own default');
@@ -47,7 +47,23 @@ test('a hand-edited file: each bad field falls back alone; a broken file gives t
   await writeFile(ctx.file, JSON.stringify({ defaultProvider: 'nope', appearance: 'light', models: { claude: 'sonnet', codex: '-x' },
     extra: 1 }));
   assert.deepEqual(await createChatSettings({ file: ctx.file }).get(), { defaultProvider: null,
-    models: { codex: null, claude: null, opencode: null }, appearance: 'light' });
+    models: { codex: null, claude: null, opencode: null }, efforts: { codex: null, claude: null, opencode: null }, appearance: 'light' });
   await writeFile(ctx.file, '{not json');
   assert.deepEqual(await createChatSettings({ file: ctx.file }).get(), defaultChatSettings());
+});
+
+test('effort defaults persist as arbitrary plain provider values; old files have no explicit effort', async t => {
+  const ctx = await setup(t);
+  const settings = createChatSettings({ file: ctx.file });
+  assert.deepEqual((await settings.get()).efforts, { codex: null, claude: null, opencode: null });
+  const saved = await settings.set({ efforts: { codex: ' ponder ', opencode: 'custom-variant' } });
+  assert.deepEqual(saved.efforts, { codex: 'ponder', claude: null, opencode: 'custom-variant' });
+  assert.deepEqual((await createChatSettings({ file: ctx.file }).get()).efforts, saved.efforts);
+  await settings.set({ efforts: { codex: null } });
+  assert.equal((await settings.get()).efforts.codex, null);
+  for (const efforts of [[], { nope: 'ponder' }, { codex: '--help' }, { codex: 'a\nb' }, { codex: 3 }, { codex: 'x'.repeat(201) }]) {
+    await assert.rejects(settings.set({ efforts }), { code: 'bad_request' });
+  }
+  await writeFile(ctx.file, JSON.stringify({ models: { codex: 'p/model' } }));
+  assert.deepEqual((await createChatSettings({ file: ctx.file }).get()).efforts, { codex: null, claude: null, opencode: null });
 });

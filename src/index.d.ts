@@ -1678,3 +1678,30 @@ export class FaiBrowserClient {
   reload(): Promise<{ ok: true; secretChanged: boolean }>;
   shutdown(): Promise<{ ok: true; state: 'shutting_down' }>;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Chat model-list metadata and persisted defaults (paired panel protocol)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ChatProvider = 'codex' | 'claude' | 'opencode';
+
+export interface ChatEffortLevel {
+  /** The program's exact effort/variant string; FAI has no fixed vocabulary. */
+  value: string;
+  /** The program's description, or empty when it reports none. */
+  description: string;
+}
+
+export interface ChatModelCatalogue {
+  models: string[];
+  /** Only listed models with reported levels have entries. Unknown/default models have no entry. */
+  efforts: Record<string, { default: string | null; levels: ChatEffortLevel[] }>;
+}
+
+export interface BrowserChatSettings {
+  defaultProvider: ChatProvider | null;
+  models: Record<ChatProvider, string | null>;
+  /** Applied to new chats unless an explicit choice (including null) is sent. */
+  efforts: Record<ChatProvider, string | null>;
+  appearance: 'system' | 'light' | 'dark';
+}

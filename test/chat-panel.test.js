@@ -172,7 +172,7 @@ test('first open: an empty new chat on Codex with the cursor in the composer; a 
   assert.equal(await page.isDisabled('#text'), true);
   assert.equal(await page.isVisible('#browsing'), true);
   const [body] = await sent(page, 'chat_send');
-  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, text: 'Which listing has more memory?', files: [] });
+  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'Which listing has more memory?', files: [] });
   await page.waitForSelector('#send:not([hidden])');
   assert.equal(await page.isVisible('#stop'), false);
   assert.equal(await page.isVisible('#browsing'), false);
@@ -334,7 +334,7 @@ test('a failed turn offers "Start a new chat": same provider and model, the last
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_send'));
   assert.deepEqual(await sent(page, 'chat_send'), [{ type: 'chat_send', provider: 'opencode',
-    model: 'ollama-cloud/deepseek-v4.1-flash-1017', text: 'Which flights leave before noon?', files: [] }]);
+    model: 'ollama-cloud/deepseek-v4.1-flash-1017', effort: null, text: 'Which flights leave before noon?', files: [] }]);
 
   // A chat on the program's own default model starts one on it too, even when Settings now names a model.
   const codex = await open(t, { settings: { ...SETTINGS, models: { codex: 'gpt-5.4', claude: null, opencode: null } },
@@ -420,7 +420,7 @@ test('a message goes to the chat it was written in, even when another chat is op
   await page.click('[data-chat-id="chat_b"]');
   await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_send'));
   const [body] = await sent(page, 'chat_send');
-  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, text: 'What is in this screenshot?', files: ['file_1'] });
+  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'What is in this screenshot?', files: ['file_1'] });
   assert.equal((await sent(page, 'chat_file'))[0].chatId, null);
   // The open chat is untouched: no bubble, not running, the composer usable.
   await page.waitForSelector('#send:not([disabled])');
@@ -815,4 +815,60 @@ test('the popup\'s Chat button opens the side panel in its window', async t => {
   assert.deepEqual(await page.evaluate(() => globalThis.__sidePanelOpened), [{ windowId: 1 }]);
   await page.goto('https://panel.test/popup.html?window=1');
   await page.waitForSelector('#chat', { state: 'hidden' });
+});
+
+test('effort: reported choices in settings/header, next-message selection, hidden absence and stale default notice', async t => {
+  const catalogue = { codex: { 'p/model': { default: null, levels: [{ value: 'ponder', description: 'Program words' }, { value: 'reflect', description: '' }] } } };
+  const settings = { ...SETTINGS, models: { ...SETTINGS.models, codex: 'p/model' } };
+  const page = await open(t, { models: { codex: ['p/model', 'p/plain'] }, efforts: catalogue, settings });
+  const control = page.locator('[aria-label="Effort for this chat"]');
+  await control.focus();
+  assert.equal(await control.evaluate(node => node === document.activeElement), true);
+  await control.selectOption('ponder');
+  assert.match(await control.textContent(), /Program words/);
+  await page.fill('#text', 'first');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_send'));
+  assert.equal((await sent(page, 'chat_send'))[0].effort, 'ponder');
+  await page.waitForSelector('#stop', { state: 'hidden' });
+  await control.selectOption('reflect');
+  await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_model'));
+  assert.equal((await sent(page, 'chat_model')).at(-1).effort, 'reflect');
+  await page.fill('#text', 'next');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => globalThis.__sent.filter(message => message.type === 'chat_send').length === 2);
+  await page.waitForSelector('#stop', { state: 'hidden' });
+  assert.equal(await page.evaluate(() => globalThis.__appliedEfforts.at(-1)), 'reflect');
+  await page.selectOption('[aria-label="Model for this chat"]', 'p/plain');
+  assert.equal(await control.count(), 0);
+  const stale = await open(t, { models: { codex: ['p/model'] }, efforts: catalogue,
+    settings: { ...settings, efforts: { codex: 'removed-choice' }, appearance: 'dark' } });
+  await stale.waitForSelector('[aria-label="Effort for this chat"]');
+  assert.equal(await stale.inputValue('[aria-label="Effort for this chat"]'), '');
+  assert.match(await stale.textContent('#notice'), /no longer lists/);
+  await stale.click('#drawer-toggle');
+  await stale.click('#open-settings');
+  await stale.waitForSelector('[data-setting="effort-codex"]');
+  await stale.selectOption('[data-setting="effort-codex"]', 'reflect');
+  await stale.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_settings_set'));
+  assert.equal((await sent(stale, 'chat_settings_set')).at(-1).settings.efforts.codex, 'reflect');
+  assert.deepEqual(await stale.evaluate(contrastFailures), []);
+  await stale.selectOption('[data-setting="model-codex"]', '');
+  await stale.waitForFunction(() => !document.querySelector('[data-setting="effort-codex"]'));
+  assert.equal(await stale.locator('[data-setting="effort-codex"]').count(), 0);
+});
+
+test('review: send carries the selected effort while a header write is delayed', async t => {
+  const page = await open(t, { headerWriteMs: 1500, efforts: { codex: { 'p/model': { levels: [{ value: 'ponder', description: '' }, { value: 'reflect', description: '' }] } } },
+    models: { codex: ['p/model'] }, settings: { ...SETTINGS, models: { ...SETTINGS.models, codex: 'p/model' } } });
+  await page.fill('#text', 'first');
+  await page.click('#send');
+  await page.waitForSelector('#stop', { state: 'hidden' });
+  await page.selectOption('[aria-label="Effort for this chat"]', 'reflect');
+  await page.waitForTimeout(200);
+  await page.fill('#text', 'next');
+  await page.click('#send');
+  await page.waitForFunction(() => globalThis.__sent.filter(m => m.type === 'chat_send').length === 2);
+  assert.equal((await sent(page, 'chat_send')).at(-1).effort, 'reflect');
+  assert.equal(await page.evaluate(() => globalThis.__appliedEfforts.at(-1)), 'reflect');
 });

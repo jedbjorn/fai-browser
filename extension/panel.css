@@ -226,3 +226,5 @@ body[data-wide] #drawer-close { display: none; }
   .browsing-dot { animation: none; }
   .drawer { animation: none; }
 }
+
+.effort-select { max-width: 90px; }

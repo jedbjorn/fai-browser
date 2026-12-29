@@ -12,9 +12,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { newChatId } from './chat-store.js';
 import { OPENCODE_CONFIG_ARGS, PROVIDERS, PROVIDER_NAMES, MIN_VERSIONS, TURN_TOKEN_ENV, argumentSafe, createOutputParser,
-  findProgram, modelsCommand, opencodeEnv, opencodeServers, parseModels, parseVersion, signedIn, statusArgs, turnCommand,
+  claudeModelsCommand, findProgram, modelsCommand, opencodeEnv, opencodeServers, parseModelCatalogue, parseVersion, signedIn, statusArgs, turnCommand,
   versionSupported } from './chat-providers.js';
 import { CARRIED_ENV } from './resume.js';
+import { checkEffortName } from './chat-settings.js';
 // One cleaner and one template for the user's words, in FAI chats and open agents alike (decision #41).
 import { MAX_CHAT_TEXT, cleanChatText, wakeText } from './wake.js';
 
@@ -123,9 +124,11 @@ const digest = value => createHash('sha256').update(String(value)).digest();
  */
 export function createChatRunner({ store, root, prepare = async () => {}, server, tools, uploads = null,
   env = process.env, platform = process.platform, arch = process.arch, programs = {}, log = () => {},
-  turnLimitMs = TURN_LIMIT_MS, maxRunning = MAX_RUNNING, spawn = spawnProcess }) {
+  turnLimitMs = TURN_LIMIT_MS, discoveryTimeoutMs = CHECK_TIMEOUT_MS, maxRunning = MAX_RUNNING, spawn = spawnProcess, discoverySpawn = spawnProcess }) {
   const baseEnv = childEnv(env);
   const turns = new Map();
+  const catalogues = new Map();
+  const discoveries = new Set();
   let closing = false;
 
   function programFor(provider) {
@@ -134,13 +137,72 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     return file ? { file, prefix: [] } : null;
   }
 
-  function run(program, args, { extraEnv = {}, cwd, maxBuffer = 256 * 1024 } = {}) {
+  function run(program, args, { extraEnv = {}, cwd, maxBuffer = 256 * 1024, input = '', discovery = false } = {}) {
     return new Promise(resolveRun => {
-      execFile(program.file, [...program.prefix, ...args], { env: { ...baseEnv, ...extraEnv }, cwd,
+      if (discovery) {
+        if (closing) { resolveRun({ code: null, stdout: '', stderr: '' }); return; }
+        let stdout = '', stderr = '', failed = false, missing = false, response = false, cleanup;
+        let stopped;
+        const done = new Promise(resolve => { stopped = resolve; });
+        const child = discoverySpawn(program.file, [...program.prefix, ...args], { env: { ...baseEnv, ...extraEnv }, cwd,
+          detached: platform !== 'win32', windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+        const kill = () => cleanup ??= new Promise(resolve => {
+          if (platform === 'win32' && child.pid) {
+            const taskkill = join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
+            execFile(taskkill, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => {
+              child.kill('SIGKILL'); resolve();
+            });
+          } else {
+            if (child.pid) signalGroup(child.pid, 'SIGKILL');
+            child.kill('SIGKILL'); resolve();
+          }
+        });
+        const record = { stop: () => { failed = true; return kill(); }, done };
+        discoveries.add(record);
+        const timer = setTimeout(record.stop, discoveryTimeoutMs);
+        // Decode incrementally: a buffer boundary is not a character boundary.
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        let pending = '';
+        child.stdout.on('data', chunk => {
+          stdout += chunk;
+          if (Buffer.byteLength(stdout) > maxBuffer) { failed = true; kill(); return; }
+          if (!input || response) return;
+          pending += chunk;
+          let end;
+          while ((end = pending.indexOf('\n')) >= 0) {
+            const line = pending.slice(0, end); pending = pending.slice(end + 1);
+            try {
+              if (JSON.parse(line)?.type === 'control_response') {
+                response = true;
+                // Keep stdin open until the reply, so Windows can kill the tree while its parent still exists.
+                kill();
+              }
+            } catch { /* Another event or malformed output is not initialization. */ }
+          }
+        });
+        child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+        child.on('exit', () => { kill(); });
+        child.on('error', error => { failed = true; missing = ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code); });
+        child.on('close', async code => {
+          clearTimeout(timer);
+          await kill();
+          discoveries.delete(record);
+          resolveRun({ code: failed ? null : response ? 0 : code, missing, stdout, stderr });
+          stopped();
+        });
+        child.stdin.on('error', () => {});
+        if (input) child.stdin.write(input);
+        else child.stdin.end();
+        return;
+      }
+      const child = execFile(program.file, [...program.prefix, ...args], { env: { ...baseEnv, ...extraEnv }, cwd,
         timeout: CHECK_TIMEOUT_MS, windowsHide: true, maxBuffer }, (error, stdout, stderr) => {
         resolveRun({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0,
           missing: ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error?.code), stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
       });
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(input);
     });
   }
 
@@ -261,7 +323,17 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
       await mkdir(filesDir, { recursive: true });
       const disable = provider === 'opencode' ? await opencodeUserServers(program, filesDir) : [];
       if (turn.stopReason) return finish(turn, {});
-      const command = turnCommand(provider, { text, model: header.model, conversationId: header.conversationId,
+      // Only a list explicitly fetched by the panel can authorize an effort. Sending never fetches a catalogue.
+      const catalogue = catalogues.get(provider);
+      const levels = header.model && catalogue && Object.hasOwn(catalogue.efforts, header.model)
+        ? catalogue.efforts[header.model].levels : [];
+      const effort = levels.some(level => level.value === header.effort) ? header.effort : null;
+      if (header.effort && !effort) {
+        await store.append(chatId, { role: 'fai', code: 'effort_unavailable',
+          text: "This program no longer lists the saved effort for this model. Using the program's default." });
+      }
+      if (turn.stopReason) return finish(turn, {});
+      const command = turnCommand(provider, { text, model: header.model, effort, conversationId: header.conversationId,
         files, filesDir, root, server, tools, opencodeServers: disable, env: baseEnv, platform });
       child = spawn(program.file, [...program.prefix, ...command.args], {
         cwd: filesDir, env: { ...baseEnv, ...command.env, [TURN_TOKEN_ENV]: turn.token }, shell: false,
@@ -317,7 +389,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
   // the chat's folder, writes the record, starts the process. `compose(paths)` gives {text, record} once the files'
   // paths are known; `files`: waiting files checked by uploads.check. `addendum(chatId)`: more text for this turn (the
   // page beside the chat, spec #84), asked once the turn may start.
-  async function begin(header, compose, files = [], turn = null, addendum = null, fresh = false) {
+  async function begin(header, compose, files = [], turn = null, addendum = null, fresh = false, saveEffort = false) {
     const { chatId, provider } = header;
     if (!turn) {
       checkLimits(chatId);
@@ -330,6 +402,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     let attached = [];
     let composed;
     try {
+      if (saveEffort) await store.updateHeader(chatId, { effort: header.effort });
       if (files.length) attached = await uploads.commit(files, store.filesDir(chatId));
       composed = compose(attached.map(file => file.path));
       const extra = addendum ? await addendum(chatId) : null;
@@ -366,7 +439,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
    * once the turn may start. Resolves {chatId, turnId, done}; rejects with a ChatError (bad_request, too_long: a
    * message is never cut silently).
    */
-  async function send({ chatId: existing = null, provider = null, model = null, text, files = [], addendum = null }) {
+  async function send({ chatId: existing = null, provider = null, model = null, effort = undefined, text, files = [], addendum = null }) {
     const words = cleanChatText(text);
     if (!words) throw new ChatError('bad_request', 'Type a message first.');
     if (words.length > MAX_CHAT_TEXT) throw new ChatError('too_long', `A message can be at most ${MAX_CHAT_TEXT} characters.`);
@@ -375,12 +448,15 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     if (existing) {
       const header = await store.header(existing);
       if (!header) throw new ChatError('unknown_chat', 'No such chat.');
-      return begin(header, compose, files, null, addendum);
+      if (effort !== undefined) header.effort = checkEffortName(effort);
+      return begin(header, compose, files, null, addendum, false, effort !== undefined);
+
     }
     if (!PROVIDERS.includes(provider)) throw new ChatError('bad_request', 'Choose a provider.');
     if (model !== null && (typeof model !== 'string' || !argumentSafe(model.trim()) || model.length > 200)) {
       throw new ChatError('bad_request', 'The model must be a name.');
     }
+    effort = checkEffortName(effort ?? null);
     checkLimits(null);
     if (provider === 'opencode' && !model) throw fail('chat_no_model', provider);
     const available = await availability(provider);
@@ -390,7 +466,7 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
     const turn = reserve(chatId, provider);
     let header;
     try {
-      header = await store.create({ chatId, provider, model: model?.trim() ?? null, title: words });
+      header = await store.create({ chatId, provider, model: model?.trim() ?? null, effort, title: words });
     } catch (error) {
       turns.delete(chatId);
       throw error;
@@ -405,25 +481,43 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
    */
   async function models(provider) {
     if (!PROVIDERS.includes(provider)) throw new ChatError('bad_request', 'Choose a provider.');
+    if (closing) throw new ChatError('chat_start_failed', 'FAI Browser is shutting down.');
     const program = programFor(provider);
-    if (!program) throw fail('chat_not_installed', provider);
+    if (!program) { catalogues.delete(provider); throw fail('chat_not_installed', provider); }
+    if (provider === 'claude') {
+      const command = claudeModelsCommand();
+      const answer = await run(program, command.args, { input: command.input, maxBuffer: LIST_BUFFER, discovery: true });
+      try {
+        if (answer.code !== 0) throw new Error(`exit ${answer.code}`);
+        const catalogue = parseModelCatalogue(provider, answer.stdout);
+        catalogues.set(provider, catalogue);
+        return catalogue;
+      } catch {
+        // Older versions may list aliases only in help. That fallback never supplies effort choices.
+      }
+    }
+    if (closing) throw new ChatError('chat_start_failed', 'FAI Browser is shutting down.');
     const command = modelsCommand(provider, { server });
-    const answer = await run(program, command.args, { extraEnv: command.env, maxBuffer: LIST_BUFFER });
-    if (answer.missing) throw fail('chat_not_installed', provider);
+    const answer = await run(program, command.args, { extraEnv: command.env, maxBuffer: LIST_BUFFER, discovery: true });
+    if (answer.missing) { catalogues.delete(provider); throw fail('chat_not_installed', provider); }
     try {
       if (answer.code !== 0) throw new Error(`exit ${answer.code}`);
-      return { models: parseModels(provider, answer.stdout) };
+      const catalogue = parseModelCatalogue(provider, answer.stdout);
+      catalogues.set(provider, catalogue);
+      return catalogue;
     } catch (error) {
+      catalogues.delete(provider);
       log('chat_models_error', { provider, message: String(error?.message ?? error).slice(0, 200) });
       throw new ChatError('models_unavailable', `${PROVIDER_NAMES[provider]} did not list its models. Type a model name.`);
     }
   }
 
   /** Change a chat's model (null: the program's own default) from its next turn. Resolves the chat's header view. */
-  async function setModel(chatId, model) {
-    if (model !== null && !argumentSafe(model)) throw new ChatError('bad_request', 'The model must be a name.');
+  async function setModel(chatId, model, effort = undefined) {
+    if (model !== null && (!argumentSafe(model) || model.length > 200)) throw new ChatError('bad_request', 'The model must be a name.');
+    const choice = effort === undefined ? {} : { effort: checkEffortName(effort) };
     if (!await store.header(chatId)) throw new ChatError('unknown_chat', 'No such chat.');
-    return store.updateHeader(chatId, { model });
+    return store.updateHeader(chatId, { model, ...choice });
   }
 
   /** Stop the chat's running turn and wait for it to end. Resolves true when one was running. */
@@ -455,6 +549,9 @@ export function createChatRunner({ store, root, prepare = async () => {}, server
   /** Stop every running turn (daemon shutdown); waits up to a few seconds for them to end. */
   async function close() {
     closing = true;
+    const listing = [...discoveries];
+    for (const discovery of listing) discovery.stop();
+    await Promise.all(listing.map(discovery => discovery.done));
     const running = [...turns.values()];
     for (const turn of running) killTree(turn, 'stopped');
     let timer;

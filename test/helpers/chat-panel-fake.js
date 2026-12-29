@@ -16,6 +16,7 @@ export function installFakeChrome(scenario) {
   const fail = (error, code) => ({ error, code });
   const files = new Map();
   globalThis.__sent = sent;
+  globalThis.__appliedEfforts = [];
   globalThis.__scenario = s;
   // Lets a test change what the service says next (a turn ending, an agent turning busy).
   globalThis.__fake = {
@@ -25,7 +26,7 @@ export function installFakeChrome(scenario) {
     // The service drops waiting files (aged out, or restarted): chat_send then answers unknown_file.
     forgetFiles() { files.clear(); },
   };
-  const chatView = chat => ({ chatId: chat.chatId, title: chat.title, provider: chat.provider, model: chat.model ?? null,
+  const chatView = chat => ({ chatId: chat.chatId, title: chat.title, provider: chat.provider, model: chat.model ?? null, effort: chat.effort ?? null,
     ...(chat.reportedModel ? { reportedModel: chat.reportedModel } : {}), running: Boolean(chat.running) });
   const now = () => new Date().toISOString();
   // The service cleans a user's text before the host or the chat runner writes it (main src/wake.js cleanChatText).
@@ -43,7 +44,7 @@ export function installFakeChrome(scenario) {
       case 'chat_settings_set': s.settings = message.settings; return { settings: s.settings };
       case 'chat_models': {
         const models = s.models[message.provider];
-        return Array.isArray(models) ? { models } : fail(`${message.provider} did not list its models`, 'chat_models_failed');
+        return Array.isArray(models) ? { models, efforts: s.efforts?.[message.provider] ?? {} } : fail(`${message.provider} did not list its models`, 'chat_models_failed');
       }
       case 'chat_list': {
         const sorted = [...s.chats].sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
@@ -69,9 +70,11 @@ export function installFakeChrome(scenario) {
         let chat = s.chats.find(item => item.chatId === message.chatId);
         if (!chat) {
           chat = { chatId: `chat_${s.chats.length + 1}`, title: message.text.slice(0, 60), provider: message.provider,
-            model: message.model ?? null, lastActiveAt: now(), running: false };
+            model: message.model ?? null, effort: message.effort ?? null, lastActiveAt: now(), running: false };
           s.chats.push(chat);
         }
+        if (Object.hasOwn(message, 'effort')) chat.effort = message.effort;
+        globalThis.__appliedEfforts.push(chat.effort ?? null);
         const fileMeta = (message.files ?? []).map(id => files.get(id));
         for (const id of message.files ?? []) files.delete(id);
         (s.transcripts[chat.chatId] ??= []).push({ id: `m${Date.now()}`, role: 'user', text: clean(message.text), at: now(), files: fileMeta });
@@ -102,7 +105,7 @@ export function installFakeChrome(scenario) {
         return {};
       case 'chat_model': {
         const chat = s.chats.find(item => item.chatId === message.chatId);
-        if (chat) chat.model = message.model;
+        if (chat) { chat.model = message.model; if (Object.hasOwn(message, 'effort')) chat.effort = message.effort; }
         return {};
       }
       case 'agent_chat': {
@@ -150,6 +153,7 @@ export function installFakeChrome(scenario) {
       getURL: path => `${location.origin}/${path}`,
       // delays: {type: ms} holds that reply back, as a slow upload does.
       async sendMessage(message) {
+        if (message.type === 'chat_model' && s.headerWriteMs) await new Promise(resolve => setTimeout(resolve, s.headerWriteMs));
         const reply = answer(message);
         const ms = s.delays[message.type];
         return ms ? new Promise(resolve => setTimeout(() => resolve(reply), ms)) : reply;
