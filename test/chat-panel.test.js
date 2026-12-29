@@ -312,7 +312,7 @@ test('a refused turn shows FAI\'s line and the chat stays usable; Stop ends a ru
 });
 
 test('a broader chat request keeps the Page draft and offers Review beside the composer refusal', async t => {
-  const message = "This chat's request covers more sites. Review it to change access.";
+  const message = "This chat's request covers other sites. Review it to change access.";
   const page = await open(t, { gecko: true, worker: { panelTab: { tabId: 7, origin: 'https://shop.example' } },
     sendError: { code: 'bad_request', message } });
   await openFromDrawer(page, 'chat_a');

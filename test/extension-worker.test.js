@@ -6582,7 +6582,7 @@ test('panel composer: the returned request must cover exactly the named page bef
         assert.equal(reply.turnId, 'turn-2', JSON.stringify(reply));
         assert.equal(h.sent.find(m => m.type === 'lease')?.level, level);
       } else {
-        assert.match(reply.error, /This chat's request covers more sites/);
+        assert.match(reply.error, /This chat's request covers other sites/);
         assert.equal(h.sent.some(m => m.type === 'lease'), false);
         assert.ok(h.sent.some(m => m.type === 'chat_stop'));
       }

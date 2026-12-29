@@ -1245,7 +1245,7 @@ function renderComposer() {
   // Keep the Review button and its focus while polling an unchanged refusal.
   if (ui.composerError.firstChild?.textContent !== message) {
     ui.composerError.textContent = message;
-    if (message.startsWith("This chat's request covers more sites")) {
+    if (message.startsWith("This chat's request covers other sites")) {
       const review = element('button', 'composer-review', 'Review');
       review.type = 'button';
       review.addEventListener('click', () => chrome.action.openPopup().catch(error => {

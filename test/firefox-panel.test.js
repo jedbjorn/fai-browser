@@ -267,13 +267,15 @@ test('Firefox: captured OpenCode 2 models and variants send through the existing
 test('Firefox: full request facts approve directly; cut labels and page dialogs require Review', { skip }, async () => {
   await marionette.send('WebDriver:SetWindowRect', { width: 1100, height: 800 });
   await panel({ ...scenarios()['first-open'], worker: { panelTab: { tabId: 7, origin: 'https://shop.example' },
-    requests: [{ requestId: 'ff-request', state: 'pending', client: 'Agent', mode: 'read-only', origins: ['https://shop.example'] }] } });
+    requests: [{ requestId: 'ff-request', state: 'pending', owner: { host: 'claude', repo: 'fai-browser' }, mode: 'read-only', origins: ['https://shop.example'] }] } });
   await run(`document.getElementById('panel-strip').style.width = '320px'; window.dispatchEvent(new Event('resize'));`);
   const facts = await run(`const line = document.getElementById('strip-line'); return { width: line.clientWidth, scroll: line.scrollWidth,
     parts: [...line.children].map(n => ({ text: n.textContent, width: n.clientWidth, scroll: n.scrollWidth,
       right: n.getBoundingClientRect().right, edge: line.getBoundingClientRect().right })),
     buttons: [...document.querySelectorAll('#strip-actions button')].map(n => n.textContent) };`);
   assert.deepEqual(facts.buttons, ['Use (asked for)', 'Act', 'Deny'], JSON.stringify(facts));
+  assert.equal(facts.parts[0].text, 'Claude Code');
+  assert.match(await run("return document.getElementById('strip-line').title;"), /Claude Code · fai-browser/);
   const entry = { id: 'entry', kind: 'click', cls: 'delete', label: 'Delete all 4,512 customer records permanently',
     origin: 'https://shop.example', host: 'shop.example' };
   await panel({ ...scenarios()['first-open'], worker: { panelTab: { tabId: 7, origin: entry.origin },
@@ -293,7 +295,7 @@ test('Firefox: full request facts approve directly; cut labels and page dialogs 
 });
 
 test('Firefox: the composer keeps a refused Page draft and Review opens the existing approval popup', { skip }, async () => {
-  const message = "This chat's request covers more sites. Review it to change access.";
+  const message = "This chat's request covers other sites. Review it to change access.";
   await panel({ ...scenarios()['first-open'], gecko: true, worker: { panelTab: { tabId: 7, origin: 'https://shop.example' } },
     sendError: { code: 'bad_request', message } });
   await run(`document.getElementById('page-level').value = 'full'; document.getElementById('text').value = 'Read this page';
