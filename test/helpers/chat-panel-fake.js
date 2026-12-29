@@ -12,6 +12,13 @@ export function installFakeChrome(scenario) {
     chats: [], transcripts: {}, agentReads: {}, sendError: null, agentSendError: null, reply: null, replyMs: 300,
     turnFailure: null, stuck: false, delays: {}, ...scenario,
   };
+  // Firefox serves multiple fixtures at one origin. Keep reload persistence within a fixture without letting a
+  // previous fixture's selected conversation change the opening view of the next one.
+  const storageScope = s.storageScope;
+  if (storageScope && sessionStorage.getItem('fai-panel-fake-scope') !== storageScope) {
+    sessionStorage.removeItem('fai-panel-fake-local');
+    sessionStorage.setItem('fai-panel-fake-scope', storageScope);
+  }
   const sent = [];
   const fail = (error, code) => ({ error, code });
   const files = new Map();
@@ -19,7 +26,9 @@ export function installFakeChrome(scenario) {
   globalThis.__appliedEfforts = [];
   globalThis.__scenario = s;
   // Lets a test change what the service says next (a turn ending, an agent turning busy).
+  const tabListeners = [];
   globalThis.__fake = {
+    activate() { tabListeners.forEach(fn => fn({ windowId: 1 })); },
     push(chatId, message) { (s.transcripts[chatId] ??= []).push(message); },
     finish(chatId) { const chat = s.chats.find(item => item.chatId === chatId); if (chat) chat.running = false; },
     agent(sessionId, change) { Object.assign(s.agentReads[sessionId] ??= { messages: [] }, change); },
@@ -35,9 +44,10 @@ export function installFakeChrome(scenario) {
 
   function answer(message) {
     sent.push(structuredClone(message));
-    const worker = { connection: { connected: s.connected }, requests: s.requests, session: null };
+    const worker = { connection: { connected: s.connected }, requests: s.requests, session: null, ...s.worker };
     switch (message.type) {
       case 'state': return worker;
+      case 'invite': case 'invite_access': case 'start': case 'pause': case 'stop': case 'deny': case 'site_access_begin': case 'track': case 'approval_attempt': case 'bundle_decision': return worker;
       case 'agents': return { ...worker, agents: { sessions: s.agents, invites: [] } };
       case 'chat_providers': return { providers: s.providers, defaultProvider: s.providers.find(item => item.available)?.provider ?? null };
       case 'chat_settings': return { settings: s.settings };
@@ -142,14 +152,21 @@ export function installFakeChrome(scenario) {
   globalThis.__sidePanelOpened = sidePanelOpened;
   globalThis.chrome = {
     storage: {
-      local: { async get() { return { panelPollMs: s.pollMs }; }, async set() {} },
+      local: { async get() { return { panelPollMs: s.pollMs, ...s.local,
+        ...JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}') }; },
+        async set(value) {
+          if (storageScope && sessionStorage.getItem('fai-panel-fake-scope') !== storageScope) return;
+          const saved = JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}');
+          sessionStorage.setItem('fai-panel-fake-local', JSON.stringify({ ...saved, ...value })); } },
       session: { async get() { return {}; } },
       onChanged: { addListener() {} },
     },
-    tabs: { async query() { return s.windowTabs.map(id => ({ id, windowId: 1, url: 'https://shop.example/cart', title: 'Cart' })); } },
+    action: { async openPopup() { globalThis.__reviewOpened = true; } },
+    tabs: { onActivated: { addListener(fn) { tabListeners.push(fn); } }, onUpdated: { addListener(fn) { tabListeners.push(fn); } }, async query() { return s.windowTabs.map(id => ({ id, windowId: 1, url: 'https://shop.example/cart', title: 'Cart' })); } },
+    permissions: { async request() { return true; }, async contains() { return true; } },
     runtime: {
       id: 'fake',
-      getManifest: () => ({ version: '0.11.0' }),
+      getManifest: () => ({ version: '0.11.0', ...(s.gecko ? { browser_specific_settings: { gecko: {} } } : {}) }),
       getURL: path => `${location.origin}/${path}`,
       // delays: {type: ms} holds that reply back, as a slow upload does.
       async sendMessage(message) {
@@ -163,8 +180,11 @@ export function installFakeChrome(scenario) {
   };
 }
 
+const fixtureScopes = new WeakMap();
+let nextFixtureScope = 0;
 export function fakeChromeSource(scenario) {
-  return `(${installFakeChrome})(${JSON.stringify(scenario)});`;
+  if (!fixtureScopes.has(scenario)) fixtureScopes.set(scenario, String(++nextFixtureScope));
+  return `(${installFakeChrome})(${JSON.stringify({ ...scenario, storageScope: fixtureScopes.get(scenario) })});`;
 }
 
 // --- scenarios: the states of spec #84's design review, shared by the tests and the screenshot script ---------------

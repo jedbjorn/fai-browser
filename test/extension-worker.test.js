@@ -233,7 +233,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
     if (message.type === 'chat_send') {
       if (state.chatError) return { ok: false, error: { code: state.chatError, message: 'FAI\'s line' } };
       return { ok: true, data: { chatId: 'c0123456789abcdef0123', turnId: 'turn-1',
-        ...(message.currentTab ? { invite: { inviteId: 'inv-chat2345', tabId: message.currentTab.tabId } } : {}) } };
+        ...(message.currentTab ? { invite: { inviteId: 'inv-chat2345', requestId: 'req_panel_chat', tabId: message.currentTab.tabId } } : {}) } };
     }
     return { ok: true, data: { ok: true } };
   }
@@ -6306,3 +6306,137 @@ for (const patterns of [[`${ORIGIN}/*`], ['https://*.example.com/*'], ['<all_url
     assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
   });
 }
+
+test('panel strip: only the sidebar sender may claim strip clicks; state includes its page', async t => {
+  const h = harness(); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+  const shown = await h.send({ type: 'state' }, panel);
+  assert.equal(shown.panelTab.tabId, 7);
+  assert.equal(shown.panelTab.origin, ORIGIN);
+  for (const sender of [{ ...panel, tab: { id: 7 } }, { id: 'ext', url: ORIGIN, tab: { id: 7 } },
+    { id: 'ext', url: 'chrome-extension://ext/options.html' }, { id: 'ext', url: 'chrome-extension://ext/popup.html' }]) {
+    for (const type of ['start', 'pause', 'stop', 'deny', 'bundle_decision', 'approval_attempt']) {
+      const answer = await h.send({ type, surface: 'panel', tabId: 7, origin: ORIGIN }, sender);
+      assert.match(answer.error, /Only the FAI|Unsupported panel/);
+    }
+  }
+});
+test('panel strip: Use shares the shown tab after the current-tab settle and rejects a switched tab', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } }); t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  const click = { type: 'start', surface: 'panel', currentTab: true, requestId: CURRENT_ASK.requestId,
+    tabId: 7, origin: ORIGIN, level: 'read-only' };
+  assert.match((await h.send(click, panel)).error, /settle/);
+  clock.offset = 1100;
+  assert.match((await h.send({ ...click, tabId: 9 }, panel)).error, /page changed/i);
+  assert.equal((await h.send(click, panel)).status, 'active');
+  assert.equal(h.sent.find(m => m.type === 'lease').tabId, 7);
+});
+
+
+test('panel composer: explicit Page grants use the existing lease path; Off grants nothing; changed tab is refused', async t => {
+  for (const level of ['read-only', 'full']) {
+    const h = harness({ hostGrants: [`${ORIGIN}/*`] }); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+    await h.until(() => h.session.connection?.connected);
+    const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+    const page = { tabId: 7, origin: ORIGIN, intentId: `chat-test-${level}`, level };
+    assert.ok(!(await h.send({ type: 'site_access_begin', surface: 'panel', ...page }, panel)).error);
+    const sent = await h.send({ type: 'chat_send', provider: 'claude', text: 'Read this', page }, panel);
+    assert.equal(sent.turnId, 'turn-1', JSON.stringify(sent));
+    const lease = h.sent.find(m => m.type === 'lease');
+    assert.equal(lease.requestId, 'req_panel_chat');
+    assert.equal(lease.level, level);
+    assert.equal(lease.tabId, 7);
+    const changed = await h.send({ type: 'chat_send', provider: 'claude', text: 'Read this', page: { ...page, tabId: 9 } }, panel);
+    assert.match(changed.error, /page changed|expired/i);
+  }
+  const h = harness(); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  await h.until(() => h.session.connection?.connected);
+  await h.send({ type: 'chat_send', provider: 'claude', text: 'Hello' }, PANEL);
+  assert.equal(h.sent.some(m => m.type === 'lease'), false);
+});
+
+
+test('panel strip: an origin-changed task can still Stop, and a panel in another window reads its own page', async t => {
+  const h = harness(); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  h.push({ type: 'requests', requests: [{ requestId: 'panel-task', state: 'pending', origins: [ORIGIN] }] });
+  await h.send({ type: 'start', requestId: 'panel-task', level: 'read-only' });
+  const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+  const requestId = (await h.send({ type: 'state' })).session.requestId;
+  h.push({ type: 'requests', requests: [{ requestId, state: 'paused', origins: [ORIGIN], lease: { tabId: 7 }, stateReason: 'origin_changed' }] });
+  h.tab.url = 'https://changed.example/';
+  const stop = await h.send({ type: 'stop', surface: 'panel', requestId, tabId: 7, origin: 'https://changed.example' }, panel);
+  assert.equal(stop.status, 'stopped', JSON.stringify(stop));
+  h.chrome.tabs.query = async query => [{ id: query.windowId === 2 ? 8 : 7, windowId: query.windowId ?? 1,
+    url: query.windowId === 2 ? 'https://other.example/' : ORIGIN }];
+  const state = await h.send({ type: 'state', windowId: 2 }, panel);
+  assert.deepEqual(state.panelTab, { tabId: 8, windowId: 2, origin: 'https://other.example' });
+});
+
+
+test('panel invite: only the sidebar or the existing toolbar may invite an exact session to its shown tab', async t => {
+  const h = harness({ hostGrants: [`${ORIGIN}/*`] }); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+  const message = { type: 'invite', surface: 'panel', tabId: 7, origin: ORIGIN, level: 'full', sessionId: 'ses_1', text: 'Read this' };
+  for (const sender of [{ ...panel, tab: { id: 7 } }, { id: 'ext', url: 'chrome-extension://ext/options.html' }]) {
+    assert.match((await h.send(message, sender)).error, /Unsupported panel/);
+  }
+  const invited = await h.send(message, panel);
+  assert.equal(invited.invited.requestId, 'req_inv', JSON.stringify(invited));
+  const grant = h.sent.find(m => m.type === 'invite');
+  assert.equal(grant.sessionId, 'ses_1');
+  assert.equal(grant.level, 'full');
+});
+
+test('panel composer: an in-flight explicit Page click needs no separate request window', async t => {
+  const h = harness(); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  const panel = { id: 'ext', url: 'chrome-extension://ext/panel.html' };
+  await h.send({ type: 'site_access_begin', surface: 'panel', intentId: 'chat-window-test', tabId: 7, origin: ORIGIN }, panel);
+  h.push({ type: 'requests', requests: [{ requestId: 'req_panel_chat', client: 'invite', state: 'pending', origins: [ORIGIN],
+    invite: { automatic: true, tabId: 7, origin: ORIGIN } }] });
+  await sleep(30);
+  assert.equal(h.approvalWindows.length, 0);
+});
+
+test('panel composer: file retry keeps the original click, and a changed page after send cancels the fresh invite', async t => {
+  const h = harness({ hostGrants: [`${ORIGIN}/*`] }); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  await h.until(() => h.session.connection?.connected);
+  const page = { tabId: 7, origin: ORIGIN, level: 'read-only', intentId: 'chat-retry' };
+  await h.send({ type: 'site_access_begin', surface: 'panel', ...page }, PANEL);
+  h.state.chatError = 'unknown_file';
+  assert.equal((await h.send({ type: 'chat_send', provider: 'claude', text: 'Read this', page }, PANEL)).code, 'unknown_file');
+  h.state.chatError = null;
+  assert.equal((await h.send({ type: 'chat_send', provider: 'claude', text: 'Read this', page }, PANEL)).turnId, 'turn-1');
+
+  const other = harness({ hostGrants: [`${ORIGIN}/*`] }); t.after(() => other.dispose()); await other.waitFor(m => m.type === 'hello');
+  await other.until(() => other.session.connection?.connected);
+  await other.send({ type: 'site_access_begin', surface: 'panel', ...page }, PANEL);
+  other.state.replyDelay = { chat_send: 30 };
+  const sending = other.send({ type: 'chat_send', provider: 'claude', text: 'Read this', page }, PANEL);
+  await other.waitFor(m => m.type === 'chat_send');
+  other.tab.url = 'https://changed.example/';
+  assert.match((await sending).error, /page changed/);
+  assert.ok(other.sent.some(m => m.type === 'chat_stop'));
+  assert.ok(other.sent.some(m => m.type === 'invite_cancel'));
+  assert.equal(other.sent.some(m => m.type === 'lease'), false);
+});
+
+test('review: stale strip Pause and Stop cannot affect the replacement request on the same tab', async t => {
+ const h = harness(); t.after(()=>h.dispose()); await h.waitFor(m=>m.type==='hello');
+ h.push({type:'requests',requests:[{requestId:'review-old',state:'pending',origins:[ORIGIN]}]});
+ await h.send({type:'start',requestId:'review-old',level:'read-only'});
+ h.push({type:'requests',requests:[{requestId:'review-new',state:'pending',origins:[ORIGIN]}]});
+ await h.send({type:'start',requestId:'review-new',level:'read-only'});
+ const missing = await h.send({type:'pause',surface:'panel',tabId:7,origin:ORIGIN},PANEL);
+ assert.ok(missing.error);
+ for(const type of ['pause','stop']){
+  const reply=await h.send({type,surface:'panel',requestId:'review-old',tabId:7,origin:ORIGIN},PANEL);
+  assert.ok(reply.error);
+  assert.equal((await h.send({type:'state'})).session.status,'active');
+ }
+});

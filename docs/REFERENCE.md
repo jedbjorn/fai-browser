@@ -1151,7 +1151,7 @@ line, such as "FAI: approved tab request req_…".
 ### Open agents
 
 The panel lists the live agent sessions under **Open agents**, labelled as in the popup ("Claude Code · fai-browser").
-It opens on the session that owns a task tab in this window, else on the only live session; otherwise you pick one. A
+It restores the last selected conversation and scroll offset. Without one, it opens on the session that owns a task tab in this window, otherwise a new chat. A
 session it cannot read or write to yet shows why in a fixed line: a Codex or OpenCode session is "not ready yet" until
 its first FAI tool call (only then is its thread or session known), and a session that cannot be woken shows its
 [wake reason](#invites-and-wakes). A FAI chat's own session is not written to here: "This agent is a FAI chat: write to
@@ -1320,6 +1320,28 @@ on Windows FAI keeps input open until the reply so tree cleanup runs while the p
 streaming UTF-8 decoding. Refresh keeps the previous completed catalogue until success or failure; a failed refresh
 invalidates it. An existing-chat send may carry effort (including explicit null), which is captured for that turn
 and persisted before launch. The panel includes its selected effort even if its separate header write is pending.
+
+#### Page status in the panel
+
+The fixed strip above the chat shows the adjacent site's sharing state, pending Use/Act requests, working tasks,
+pause reasons, and single-use action approvals. It uses the same worker controls as the popup and approval windows;
+the current-tab settle period, version checks and refusal rules still apply. The selected tab and origin are checked
+again when a strip click reaches the worker and when a lease binds. A request elsewhere has a location line only.
+Firefox can request native exact-site permission directly in a sidebar button gesture.
+The composer's **Page: Off | Use | Act** choice makes a new grant only for an explicit Use or Act send, then resets
+to Off. Site access is requested synchronously in Send's gesture, before uploads. A short-lived worker hold keeps
+that access until the automatic chat invite exists; the ordinary lease path grants its returned request id to this
+chat. A changed tab, expired hold or declined native prompt grants nothing. The strip stays within two
+lines at 320 px; its polite live region never focuses the composer or an approval button.
+Open agents have a task field and the same Page choice. Invite uses the popup's addressed invite and wake/join
+state, retained in the list and the strip as Queued, Sent and Joined. The copy line remains available after delivery
+or a failed wake; Sent never means the agent joined. No invitation is made with Off selected.
+Reopening restores the last selected chat or live Open agent and its scroll offset. Only that view id and offset
+are stored locally; conversation text and drafts are not copied into extension storage. A deleted chat or ended
+agent falls back to the usual initial view.
+If the worker supplies `saves` (newest first, `{id, kind, name, bytes, mime, at}`), the newest file appears for five
+seconds alongside the controls and a Files disclosure lists up to five. An absent field has no saved-file UI.
+The extension sidebar remains outside page observation, action lists and captureVisibleTab screenshots.
 
 #### A turn
 

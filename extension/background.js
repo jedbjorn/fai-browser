@@ -996,7 +996,7 @@ async function currentTabClick(requestId, sender) {
   if (!request || !entry) throw new Error('The current-tab request and snapshot have not loaded. Wait for the card.');
   const stored = await chrome.storage.session?.get?.(['approvalWindowId']) ?? {};
   const surface = approvalSurface(sender);
-  if (!(fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
+  if (!(fromChatPanel(sender) || fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
     && (!sender.tab || sender.tab.windowId === stored.approvalWindowId)))) {
     throw new Error('Choose Use or Act in the FAI request window or toolbar popup.');
   }
@@ -1046,7 +1046,11 @@ async function showApproval() {
   // A request the live session already serves needs no window.
   const served = session && ['active', 'paused'].includes(session.status) ? session.requestId : null;
   // Only the requests meant for this browser: another browser shows its own (this popup lists them with Open here).
-  const pending = requests.filter(item => item.state === 'pending' && here(item)).map(item => item.requestId);
+  // The composer already has an explicit grant in flight. Its fast-joining chat must not open another approval
+  // surface while that same click finishes binding; an unanswered or failed click returns to the ordinary flow.
+  const pending = requests.filter(item => item.state === 'pending' && here(item)
+    && !(item.invite?.automatic && !item.currentTab && [...chatPageHolds.values()].some(hold => hold.tabId === item.invite.tabId)))
+    .map(item => item.requestId);
   requestWindowId = stored.approvalWindowId ?? null;
   if (pending.some(id => requests.find(item => item.requestId === id)?.currentTab)) await snapshotCurrentTabs(pending, shown);
   const fresh = pending.filter(id => id !== served && (!shown.includes(id) || (currentTabPages.has(id)
@@ -2178,6 +2182,7 @@ function popupAttemptDone(message) {
 function approvalSurface(sender) {
   const url = typeof sender?.url === 'string' ? sender.url : '';
   if (!url || typeof chrome.runtime.getURL !== 'function') return null;
+  if (fromChatPanel(sender)) return 'popup';
   if (url.startsWith(chrome.runtime.getURL('arm.html'))) return 'page_modal';
   if (url.split('?')[0] !== chrome.runtime.getURL('popup.html')) return null;
   return url.includes('window=1') ? 'window' : 'popup';
@@ -5160,13 +5165,47 @@ function fromChatPanel(sender) {
   return typeof sender?.url === 'string' && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL('panel.html') && !sender.tab;
 }
 
+// A strip click always names what was on screen. Check it again after native permission and at lease binding;
+// changing the selected tab during either await must never approve a different page or another task's controls.
+const PANEL_CONTROLS = new Set(['start', 'pause', 'stop', 'deny', 'approval_attempt', 'bundle_decision']);
+async function panelClick(message) {
+  const recheck = async () => {
+    const page = await tabBesideChat(message.windowId);
+    if (!page || page.tabId !== message.tabId || page.origin !== message.origin) throw new Error('The page changed. Nothing was shared.');
+    const tab = await chrome.tabs.get(page.tabId);
+    if (tab.incognito || originOf(tab.url ?? '') !== page.origin) throw new Error('The page changed. Nothing was shared.');
+    return tab;
+  };
+  const tab = await recheck();
+  if (message.type === 'bundle_decision') {
+    const bundle = bundleViews().find(b => b.id === message.bundleId && b.tabId === tab.id);
+    if (!bundle) throw new Error('This approval is for another tab.');
+  } else {
+    const id = message.requestId ?? session?.requestId;
+    const request = requests.find(r => r.requestId === id);
+    if (!request || !here(request)) throw new Error('This request is not for this browser.');
+    const bound = request.currentTabPage?.tabId ?? currentTabPages.get(id)?.page?.tabId ?? request.lease?.tabId
+      ?? request.invite?.tabId ?? [...armed.values()].find(a => a.requestId === id)?.tabId;
+    const origins = request.currentTab && request.state === 'pending' ? [currentTabPages.get(id)?.page?.origin].filter(Boolean) : request.origins;
+    const onTask = session?.requestId === id && session.tabId === tab.id && session.tabs?.some(entry => entry.tabId === tab.id);
+    if ((bound !== undefined && bound !== tab.id && !onTask)
+      || (['start', 'approval_attempt'].includes(message.type) && !originCovered(message.origin, origins))) {
+      throw new Error('This request is for another tab or site.');
+    }
+    if (['pause', 'stop'].includes(message.type) && (message.requestId !== session?.requestId || session?.requestId !== id || session.tabId !== tab.id)) {
+      throw new Error('This task is for another tab.');
+    }
+  }
+  return { ...tab, approvalGuard: recheck, modalPattern: taskOriginPattern(message.origin) };
+}
+
 // FAI chats (spec #84 "The page beside the chat"). The tab beside the chat panel: the active tab of the window the
-// user last focused (the panel's own), when it is a normal http(s) page this extension can read. The daemon makes a
+// panel names (last-focused for older panels), when it is a normal http(s) page this extension can read. The daemon makes a
 // pending invite for it when a turn starts; only the panel's own chat_send carries it (no page, no client API).
-async function tabBesideChat() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+async function tabBesideChat(windowId = null) {
+  const [tab] = await chrome.tabs.query(Number.isInteger(windowId) ? { active: true, windowId } : { active: true, lastFocusedWindow: true }).catch(() => []);
   if (!Number.isInteger(tab?.id) || tab.incognito || !/^https?:\/\//.test(tab.url ?? '')) return null;
-  return { tabId: tab.id, origin: new URL(tab.url).origin };
+  return { tabId: tab.id, origin: new URL(tab.url).origin, ...(Number.isInteger(windowId) ? { windowId } : {}) };
 }
 
 // Open automatic invites by tab id ({inviteId, origin}): ended when their tab closes or leaves its site.
@@ -5180,14 +5219,56 @@ function endChatInvite(tabId, reason) {
 }
 
 // The panel's message: forwarded with the tab beside it; the invite the daemon made is the worker's to watch.
+const chatPageHolds = new Map();
+function endChatPageHold(id) {
+  const hold = chatPageHolds.get(id);
+  if (!hold) return;
+  chatPageHolds.delete(id);
+  clearTimeout(hold.timer);
+  hold.release?.();
+  ignore(showApproval());
+}
+
 async function sendChatMessage(body) {
-  const currentTab = await tabBesideChat();
-  const reply = await send('chat_send', { ...body, currentTab });
-  const { invite, ...answer } = reply ?? {};
-  if (invite && Number.isInteger(invite.tabId) && typeof invite.inviteId === 'string' && invite.tabId === currentTab?.tabId) {
-    chatInvites.set(invite.tabId, { inviteId: invite.inviteId, origin: currentTab.origin });
-  }
-  return answer;
+  const { page, windowId, ...content } = body;
+  const hold = page ? chatPageHolds.get(page.intentId) : null;
+  const currentTab = await tabBesideChat(page?.windowId ?? windowId);
+  let retryable = false;
+  const validate = async () => {
+    const tab = await tabBesideChat(page?.windowId ?? windowId);
+    if (!hold || chatPageHolds.get(page.intentId) !== hold || page.tabId !== hold.tabId || page.origin !== hold.origin
+      || tab?.tabId !== page.tabId || tab.origin !== page.origin || !['read-only', 'full'].includes(page.level)
+      || !await hasSitePermission([taskOriginPattern(page.origin)])) throw new Error('The page changed or site access expired. Nothing was shared.');
+    const actual = await chrome.tabs.get(tab.tabId);
+    if (actual.incognito || originOf(actual.url ?? '') !== page.origin) throw new Error('The page changed. Nothing was shared.');
+    return actual;
+  };
+  try {
+    if (page) await validate();
+    const reply = await send('chat_send', { ...content, currentTab });
+    const { invite, pageRequestId, ...answer } = reply ?? {};
+    if (invite && Number.isInteger(invite.tabId) && typeof invite.inviteId === 'string' && invite.tabId === currentTab?.tabId) {
+      chatInvites.set(invite.tabId, { inviteId: invite.inviteId, origin: currentTab.origin });
+    }
+    if (page) {
+      try {
+        const tab = await validate();
+        const requestId = invite?.requestId ?? pageRequestId;
+        if (typeof requestId !== 'string') throw new Error('The chat page request is unavailable. Nothing was shared.');
+        await startSession({ requestId, level: page.level, automaticPopups: AUTOMATIC_POPUPS_POLICY },
+          { ...tab, approvalGuard: validate, modalPattern: taskOriginPattern(page.origin) });
+      } catch (error) {
+        await send('chat_stop', { chatId: answer.chatId }).catch(() => {});
+        if (invite?.inviteId) await send('invite_cancel', { inviteId: invite.inviteId }).catch(() => {});
+        throw error;
+      }
+    }
+    return answer;
+  } catch (error) {
+    // The panel retries a discarded upload once. It is still the original click, with its original deadline.
+    retryable = error.code === 'unknown_file';
+    throw error;
+  } finally { if (page && !retryable) endChatPageHold(page.intentId); }
 }
 
 /**
@@ -5310,6 +5391,10 @@ async function inviteAgent(message, restored = null) {
       if (requireAccess && needsAccess && !await hasSitePermission([intent.pattern])) {
         throw new Error('Browser site access was not granted. Nothing was approved.');
       }
+      if (message.surface === 'panel') {
+        const page = await tabBesideChat(message.windowId);
+        if (page?.tabId !== intent.tabId || page.origin !== intent.origin) throw new Error(INVITE_CHANGED);
+      }
       const tab = await chrome.tabs.get(intent.tabId).catch(() => null);
       owns();
       if (Date.now() - intent.at >= waitMs) throw new Error(POPUP_GAVE_UP);
@@ -5317,7 +5402,8 @@ async function inviteAgent(message, restored = null) {
         || (tab.pendingUrl && originOf(tab.pendingUrl) !== intent.origin)) throw new Error(INVITE_CHANGED);
       return tab;
     };
-    const [active] = restored ? [await chrome.tabs.get(intent.tabId)] : await chrome.tabs.query({ active: true, currentWindow: true });
+    const [active] = restored ? [await chrome.tabs.get(intent.tabId)] : await chrome.tabs.query(message.surface === 'panel' && Number.isInteger(message.windowId)
+      ? { active: true, windowId: message.windowId } : { active: true, currentWindow: true });
     if (active?.id !== intent.tabId || originOf(active?.url ?? '') !== intent.origin) {
       throw new Error('This tab changed since the popup opened. Nothing was shared: open the popup again.');
     }
@@ -5422,8 +5508,20 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   (async () => {
     let note = null;
+    if (message.surface === 'panel' && !fromChatPanel(sender)) throw new Error('Unsupported panel control');
+    const stripClick = fromChatPanel(sender) && PANEL_CONTROLS.has(message.type);
+    if (stripClick && message.surface !== 'panel') throw new Error('Unsupported panel control');
+    const panelTab = stripClick ? await panelClick(message) : null;
     if (message.type === 'site_access_begin') {
       await inviteRecovery;
+      if (fromChatPanel(sender) && message.surface === 'panel' && typeof message.intentId === 'string') {
+        const page = await tabBesideChat(message.windowId);
+        if (!page || page.tabId !== message.tabId || page.origin !== message.origin) throw new Error('The page changed. Nothing was shared.');
+        for (const id of chatPageHolds.keys()) endChatPageHold(id);
+        const release = globalThis.faiCompat?.holdOrigin?.(page.origin);
+        const timer = setTimeout(() => endChatPageHold(message.intentId), await siteAccessWaitMs());
+        chatPageHolds.set(message.intentId, { ...page, release, timer });
+      }
       cancelOverlappingInvites(Array.isArray(message.patterns) ? message.patterns.filter(item => typeof item === 'string') : [], message.intentId);
     } else if (message.type === 'arm_begin') {
       modalSender(message, sender);
@@ -5459,14 +5557,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const surface = approvalSurface(sender);
       // Content scripts and daemon command fields cannot opt into automatic work. Only disclosed approval UIs
       // supply this marker; the daemon must echo it in its grant before the session enables the resolver.
-      const approvalMessage = { ...message, automaticPopups: (fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
+      const approvalMessage = { ...message, automaticPopups: (fromChatPanel(sender) || fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
         && (!sender.tab || sender.tab.windowId === requestWindowId))) && ['popup', 'window'].includes(surface)
         && message.automaticPopups === AUTOMATIC_POPUPS_POLICY ? AUTOMATIC_POPUPS_POLICY : null };
       const currentRequest = requests.find(item => item.requestId === message.requestId);
       if (message.currentTab === true && !currentRequest) throw new Error('The current-tab request has not loaded.');
       if (currentRequest?.currentTab && currentRequest.state === 'pending') {
         await startSession(approvalMessage, await tabForCurrentRequest(message.requestId, sender));
-      } else if (message.onSessionTab === true) note = await approveOnSessionTab(approvalMessage);
+      } else if (panelTab) await startSession(approvalMessage, panelTab);
+      else if (message.onSessionTab === true) note = await approveOnSessionTab(approvalMessage);
       else await startSession(approvalMessage, await tabForChatInvite(message.requestId));
       if (['popup', 'window'].includes(surface)) {
         reportApproval({ requestId: message.requestId ?? session?.requestId ?? null, surface, step: 'approved', origin: session?.origin ?? null });
@@ -5584,16 +5683,18 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           entries: [...new Map([...(previous?.entries ?? []), ...entries].map(entry => [entry.requestId, entry])).values()], automatic: previous?.automatic ?? false } });
       }
     } else if (message.type === 'state') {
-      // An open popup re-reading the session after a status change: only the reply below (no connect, no "used").
+      // The sidebar needs the selected page and approval bundles, without connecting or marking a toolbar use.
+      if (fromChatPanel(sender)) return { ...popupState(), panelTab: await tabBesideChat(message.windowId), bundles: bundleViews(),
+        arms: [...armed.values()].map(({ tabId, requestId }) => ({ tabId, requestId })) };
     } else if (message.type === 'invite') {
-      // "Invite agent": only the toolbar popup's click creates an invite (never a page, a content script or the
+      // "Invite agent": only the toolbar popup or sidebar click creates an invite (never a page, a content script or the
       // approval window); the daemon accepts it only over this paired channel.
-      if (!fromToolbarPopup(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
+      if (!fromToolbarPopup(sender) && !fromChatPanel(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
       await inviteRecovery;
       const invited = await inviteAgent(message);
       return { ...popupState(), invited };
     } else if (message.type === 'invite_access') {
-      if (!fromToolbarPopup(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
+      if (!fromToolbarPopup(sender) && !fromChatPanel(sender)) throw new Error('Invite an agent from the FAI Browser popup.');
       await inviteRecovery;
       const intent = inviteIntents.get(message.intentId);
       if (intent && !intent.error) {
@@ -5608,7 +5709,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         else endInviteIntent(intent, 'Browser site access was not granted. Nothing was approved.');
       }
     } else if (message.type === 'invite_cancel') {
-      if (!fromToolbarPopup(sender)) throw new Error('Cancel an invite from the FAI Browser popup.');
+      if (!fromToolbarPopup(sender) && !fromChatPanel(sender)) throw new Error('Cancel an invite from the FAI Browser popup.');
       if (typeof message.inviteId !== 'string' && typeof message.requestId !== 'string') throw new Error('No invite to cancel');
       if (!connected) throw new Error('Connect to the FAI service first.');
       await send('invite_cancel', { inviteId: message.inviteId, requestId: message.requestId });
