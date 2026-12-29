@@ -231,6 +231,7 @@ function askCard(request) {
   const actions = element('div', 'request-actions');
   for (const choice of level.buttons) {
     const approve = element('button', 'primary-button approve-request ask-approve', choice.name);
+    if (choice.asked) approve.append(element('small', 'asked-note', ' (asked for)'));
     approve.type = 'button';
     approve.dataset.level = choice.level;
     approve.disabled = busy || approvalPending || settling || (!own && (!covered || windowMode));
@@ -387,6 +388,7 @@ function requestCard(request, { serving }) {
   const actions = element('div', 'request-actions');
   for (const choice of level.buttons) {
     const approve = element('button', 'primary-button approve-request', choice.name);
+    if (choice.asked) approve.append(element('small', 'asked-note', ' (asked for)'));
     approve.type = 'button';
     approve.dataset.level = choice.level;
     approve.title = `${paused ? 'Resume: ' : ''}${choice.description}`;
@@ -413,7 +415,7 @@ function requestCard(request, { serving }) {
 
 // Explicit Use/Act approvals. Testing is an optional, unchecked modifier on eligible test requests.
 function levelSelector(request) {
-  const { options } = levelChoices(request, permissions);
+  const { options, requested } = levelChoices(request, permissions);
   const wrap = element('div', 'request-level');
   wrap.append(element('p', 'level-help', 'Use: one task tab for reading and navigation. Act: actions and up to eight task tabs.'));
   wrap.append(element('p', 'automatic-popups-help', AUTOMATIC_POPUPS_TEXT));
@@ -429,7 +431,9 @@ function levelSelector(request) {
   let selected = 'read-only';
   const listeners = [];
   testing.addEventListener('change', () => chosenLevels.set(request.requestId, testing.checked ? 'testing' : 'read-only'));
-  return { node: wrap, buttons: options.filter(option => option.level !== 'testing'), value: () => selected,
+  return { node: wrap, buttons: options.filter(option => option.level !== 'testing')
+    // A page the user offered (an invite) carries no level the agent asked for, so neither button is marked.
+    .map(option => ({ ...option, asked: !request.invite && option.level === (requested === 'read-only' ? 'read-only' : 'full') })), value: () => selected,
     pick: level => { selected = level === 'full' && testing.checked ? 'testing' : level; for (const listener of listeners) listener(); return selected; },
     onChange: listener => listeners.push(listener) };
 }

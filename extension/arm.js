@@ -3,7 +3,7 @@
 // Listed test requests may explicitly enable testing with Act. Toolbar approval offers the same choices.
 // It renders from chrome.storage.session (armedTabs, requests) and closes itself once its tab is no longer armed
 // (approved, denied, expired or closed). Everything an agent wrote is rendered with textContent only.
-import { AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT, LEVEL_TEXT, levelChoices, normalizePermissions, startTarget } from './permissions.js';
+import { AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT, LEVEL_TEXT, describeOrigins, levelChoices, normalizePermissions, requestedLevel, startTarget } from './permissions.js';
 import { PIN_HINT, actionShortcut, iconPinned, orShortcut } from './ui.js';
 
 const tabId = Number(new URLSearchParams(location.search).get('tab'));
@@ -13,12 +13,13 @@ const act = document.getElementById('act');
 const help = document.getElementById('level-help');
 const warning = document.getElementById('level-warning');
 const approve = document.getElementById('approve');
+const useLabel = document.getElementById('use-label');
 // The approval the worker prepared for this arm (arm_prepare: {token, pattern, requestId, at}), and the arm_prepare in
 // flight ({arm, job}). Both belong to one arm: a different request or a new arm on the tab needs its own.
 let approval = null;
 let preparing = null;
 let approving = false;
-let restoreApprovalFocus = false;
+let restoreApprovalFocus = null;
 // Which host patterns the browser already held before any click here (chrome.permissions.contains, per pattern): after
 // a grant, the ones that were not held are reported to the worker (arm_track), which tracks and later removes them.
 // Approve waits for this local check only. Any change to the browser's host permissions starts it over (a pattern held
@@ -39,8 +40,7 @@ let arms = [];
 let requests = [];
 let closing = false;
 
-// The status line is below the buttons: with a long request text or the pin hint it is out of the small window's view,
-// so what the click is waiting for is scrolled into view.
+// Long failure messages can scroll within the status line; keep the latest answer in view.
 function say(text) {
   status.textContent = text;
   status.scrollIntoView?.({ block: 'nearest' });
@@ -64,6 +64,18 @@ function render() {
   const reason = typeof request?.reason === 'string' && request.reason ? ` "${request.reason}"` : '';
   detail.textContent = `${client} asks for ${host || 'that page'}:${reason}. Choose Use or Act here or in the toolbar popup.`
     + ' Your browser may ask for site access. Screenshots may still need the toolbar icon.';
+  const requested = requestedLevel(request);
+  const summary = requested === 'read-only' ? 'read and navigate' : requested === 'full'
+    ? 'save, send, submit and delete' : LEVEL_TEXT[requested].description;
+  document.getElementById('requested-level').textContent = request ? `Asks for: ${LEVEL_TEXT[requested].name} (${summary})` : '';
+  const sites = describeOrigins(request?.origins);
+  const siteList = document.getElementById('sites');
+  siteList.textContent = sites.length > 1 ? `Sites: ${sites.join(', ')}` : '';
+  siteList.hidden = sites.length <= 1;
+  document.getElementById('site-help').hidden = siteList.hidden;
+  document.querySelector('main').setAttribute('aria-describedby', `detail requested-level${siteList.hidden ? '' : ' sites site-help'}`);
+  document.getElementById('use-asked').hidden = !request || !!request.invite || requested !== 'read-only';
+  document.getElementById('act-asked').hidden = !request || !!request.invite || requested === 'read-only';
   const options = request ? levelChoices(request, permissions).options : [];
   const canTest = options.some(option => option.level === 'testing');
   document.getElementById('testing-choice').hidden = !canTest;
@@ -72,8 +84,7 @@ function render() {
   help.textContent = 'Use: one task tab for reading and navigation. Act: actions and up to eight task tabs. '
     + AUTOMATIC_POPUPS_TEXT + '.';
   warning.hidden = !testing.checked;
-  approve.textContent = 'Use';
-  act.textContent = 'Act';
+  useLabel.textContent = 'Use';
   // Enabled as soon as the request is known and the held check is in: a click before arm_prepare answers is kept.
   const pattern = request ? (sameArm(approval, arm) ? approval.pattern : sitePattern(arm, request)) : null;
   const asked = pattern ? askedPatterns(sameArm(approval, arm) ? approval : null, pattern, request) : [];
@@ -84,6 +95,11 @@ function render() {
     report(arm, 'shown');
   }
   if (!sameArm(approval, arm) && !sameArm(preparing?.arm, arm) && !approving && request) prepare(arm).catch(() => {});
+  // A retry keeps the user's choice, including when a fresh held check finishes after the failure.
+  if (restoreApprovalFocus && !restoreApprovalFocus.disabled && !approving) {
+    restoreApprovalFocus.focus();
+    restoreApprovalFocus = null;
+  }
 }
 
 // True once every pattern's held state is known; starts the checks that are missing (render runs again when they end).
@@ -143,7 +159,6 @@ function prepare(arm) {
       if (!reply?.approval?.pattern || !reply.approval.token) throw new Error('Use the toolbar icon to approve this request.');
       if (!sameArm(currentArm(), arm)) return null;
       approval = { ...reply.approval, requestId: arm.requestId, at: arm.at };
-      if (restoreApprovalFocus && !approving) { approve.focus(); restoreApprovalFocus = false; }
       return approval;
     } catch (error) {
       if (!approving) status.textContent = error.message;
@@ -223,7 +238,7 @@ function approveChoice(level) {
   const before = new Map(asked.map(item => [item, heldBefore.get(item)]));
   approving = true;
   approve.disabled = true;
-  approve.textContent = 'Approving…';
+  useLabel.textContent = 'Approving…';
   testing.disabled = true;
   act.disabled = true;
   // Native user gesture: no await, messaging or storage read before permissions.request.
@@ -295,11 +310,10 @@ async function complete(arm, prepared, pattern, asked, before, access, level) {
     if (error.local) report(arm, 'failed', error.code);
     say(error.message);
     approval = null;
-    restoreApprovalFocus = true;
+    restoreApprovalFocus = level === 'read-only' ? approve : act;
   } finally {
     approving = false;
     render();
-    if (!closing) approve.focus();
   }
 }
 

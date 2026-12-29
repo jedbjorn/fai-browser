@@ -103,7 +103,8 @@ test('arm.html: one click approves, even before the opened page has committed; a
     return { url: tab?.url ?? null, pendingUrl: tab?.pendingUrl ?? null };
   });
   assert.equal(before.pendingUrl, `${origin}/slow`, `the click lands before the page commits: ${JSON.stringify(before)}`);
-  assert.deepEqual(await prompt.locator('.arm-actions button').allTextContents(), ['Use', 'Act', 'Deny this request']);
+  assert.deepEqual((await prompt.locator('.arm-actions button').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')), ['Use (asked for)', 'Act', 'Deny this request']);
+  assert.match(await prompt.textContent('#requested-level'), /^Asks for: Use/);
   assert.equal(await prompt.locator('select').count(), 0);
   await prompt.click('#approve');
   const outcome = await client.wait({ requestId: created.requestId, maxMs: SLOW_MS + 8000 });
@@ -137,6 +138,7 @@ test('arm.html: one click approves, even before the opened page has committed; a
   await requestPopup.goto(`chrome-extension://${extensionId}/popup.html?window=1`);
   const actButton = requestPopup.locator(`[data-request-id="${direct.requestId}"] .approve-request[data-level="full"]`);
   await actButton.waitFor();
+  assert.equal(await actButton.locator('.asked-note').textContent(), ' (asked for)');
   await actButton.click();
   const directOutcome = await client.wait({ requestId: direct.requestId, maxMs: 8000 });
   assert.equal(directOutcome.state, 'active', 'one Act click opens and approves the requested task page');
