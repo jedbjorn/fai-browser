@@ -65,7 +65,7 @@ not confirmation that the app took a new turn.
 | `codex_no_thread` | Ask Codex to call `fai_browser_status` once. If the app supplies no thread id, use the copy line |
 | `codex_no_queue` | Update the standalone Codex CLI to one with `queue` support |
 | `opencode_no_plugin` | Install FAI's plugin, restart OpenCode and run a FAI command. Existing `opencode.jsonc` is not auto-edited: setup prints a manual snippet and the exact plugin destination; merge the snippet and copy `src/opencode-plugin.js` there without replacing provider/model config |
-| `opencode_version` | Use OpenCode 1.19 or later in the 1.x series; 2.x uses a different plugin API |
+| `opencode_version` | Use OpenCode 1.19 or later; 2.x is supported |
 | `opencode_channel_unbound` | Let OpenCode start FAI directly. The plugin exports `FAI_OPENCODE_PID` and the MCP parent and channel name must match; `OPENCODE_PID` alone no longer binds |
 | `unknown_host` | This host has no supported wake channel. Use the copy line; ordinary Claude/ChatGPT chat is outside coding-session support |
 
