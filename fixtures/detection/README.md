@@ -20,7 +20,9 @@ Purchase refusals are covered separately in `test/approve-gate-extension.test.js
 over contact or newsletter names and opt-in text, at observation and immediately before click or Enter activation,
 including readable same-origin frames and direct text in open shadow roots. Ordinary email signups require a
 footer without checkout names, totals or amounts, plus whole newsletter/contact names or a complete email signup
-with newsletter text. Embedded documents and custom elements veto exemptions. Subscribe retains its purchase label. Search and filter forms without purchase signals keep working anywhere.
+with newsletter text. Embedded documents and custom elements veto exemptions. Subscribe retains its purchase label.
+Search/filter forms require all text-entry fields to identify search. Away from purchase pages, order references
+in searches, filters and named contact forms do not establish purchase context.
 The site receives no FAI click or submit when activation is refused, though movement, focus or key events may have
 already occurred before a late refusal. Classification writes no DOM attributes or page-world globals. These tests
 do not change the native event baseline or claim native parity.

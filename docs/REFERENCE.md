@@ -2089,14 +2089,16 @@ Agents act in the user's own browser profile, so a site that flags the input as 
 **Realistic input** ([extension/input.js](../extension/input.js), injected with `page.js` into the same isolated world: `executeScript` files `['input.js', 'page.js']`; without it `page.js` falls back to its plain dispatch). `page.js` still decides what may run (targets, guardrails, navigation checks); `input.js` decides only how it looks:
 
 Ordinary-form exemptions only remove surrounding purchase context; a control's own purchase label, including
-Subscribe, always keeps its class and approval path. Form-owned purchase signals, cart/order names, hidden
-plan/price/product fields, embedded documents and custom elements veto exemptions. Contact and newsletter forms
-require a footer (or contentinfo role) with no checkout names, totals, currency amounts or order-summary wording.
-Inside that footer, whole-token contact/newsletter names count; newsletter text requires one email field with only
-checkboxes and hidden inputs beside it. Contact text alone does not count. Search/filter forms retain their search
-logic anywhere, subject to the same vetoes. Uncertain forms on a checkout path remain held for purchase approval;
-Add to cart and Update retain their submission class; Remove retains its deletion label class. Click and Enter
-share these checks, including readable same-origin frames, with a final check immediately before activation.
+Subscribe, always keeps its class and approval path. Strong purchase signals, payment-related hidden fields,
+embedded documents and custom elements veto exemptions everywhere. On purchase pages, cart/order references also
+veto exemptions, and contact/newsletter forms require a footer (or contentinfo role) without checkout names, totals,
+currency amounts or order-summary wording. Inside that footer, whole-token contact/newsletter names count;
+newsletter text requires one email field with only checkboxes and hidden inputs beside it. Contact text alone does
+not count. Every text-entry field in a search/filter form must itself identify search. Away from purchase pages,
+search/filter and named contact forms may contain order references without becoming purchases. Uncertain forms on a
+checkout path remain held for purchase approval. Add to cart and Update retain their submission class; Remove
+retains its deletion label class. Click and Enter share these checks, including readable same-origin frames, with a
+final check immediately before activation.
 A refused activation produces no click or form submission from FAI; when the context changes during input, the page
 may already have seen movement, focus or key events. The classification adds no page-world marker or DOM attribute.
 
