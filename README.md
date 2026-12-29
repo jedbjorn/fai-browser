@@ -42,7 +42,7 @@ approval for payments. Login is restricted to your configured test environments.
   result carries a trusted `verdict` and `next {kind, text}`: answer, choose, observe, relay to the
   user, approve or stop.
 - **Invite an agent to a tab you are on.** The toolbar popup's **Invite an agent to this tab** hands the current
-  tab to a live Claude Code, Codex or OpenCode session at the level you pick. Approve and Resume wake that session,
+  tab to a live Claude Code, Codex, OpenCode or pi session at the level you pick. Approve and Resume wake that session,
   so it continues without you typing "done" (other hosts get a copy-paste line).
 - **Several browsers, one service.** Several Firefox installs (the FAI profile and your own Firefox, say) can be paired
   at the same time; each holds its own task tab, and a request opens in the browser you used last (or the one the agent names).
@@ -173,7 +173,7 @@ exercised in CI yet: the CI runners already have both.
 
 1. `npm run setup` saves its settings in `~/.config/fai-browser` (macOS: `~/Library/Application
    Support/fai-browser`), installs browser pairing for every browser it finds, starts the FAI service and asks
-   whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode).
+   whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode, pi).
 2. Pick a browser ([install guide](docs/guide/install.md)):
    - **Firefox, dedicated FAI profile (recommended):** accept setup's last prompt, or run `node src/cli.js launch`.
      It starts Mozilla's unmodified Firefox with a separate profile and the signed add-on, already paired.
@@ -185,7 +185,7 @@ exercised in CI yet: the CI runners already have both.
    also approve directly in the request modal.
 4. Restart your coding agent.
 
-To register an agent later: `node src/cli.js install --host claude|codex|opencode`.
+To register an agent later: `node src/cli.js install --host claude|codex|opencode|pi`.
 
 ### Windows
 
@@ -198,7 +198,7 @@ irm https://raw.githubusercontent.com/jedbjorn/fai-browser/main/scripts/install.
 That is the whole setup. Per user, without administrator rights or Developer mode, it installs a private Node.js
 (checked against nodejs.org's checksums; a Node you already have is left alone) and the latest FAI Browser release under
 `%LOCALAPPDATA%\fai-browser`, then runs setup: the pairing secret, Firefox's pairing helper, the FAI service,
-registration with Claude Code, Codex and OpenCode (including detected desktop apps), and FAI Browser itself: your official
+registration with Claude Code, Codex, pi (tools only on Windows) and OpenCode (including detected desktop apps), and FAI Browser itself: your official
 Firefox, or Mozilla's downloaded into FAI's folder when you have none, with a separate FAI profile and the signed add-on,
 already paired. It adds a **FAI Browser** Start menu entry and the `fai-browser` command.
 
@@ -307,7 +307,7 @@ retention](docs/REFERENCE.md#traces-and-retention).
 
 | | |
 |---|---|
-| **Coding agents** | Claude Code, Codex CLI and OpenCode via `node src/cli.js install --host claude\|codex\|opencode`, with invites and wakes for all three; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
+| **Coding agents** | Claude Code, Codex CLI, OpenCode and pi (1.2.0+, wakes on Linux/macOS) via `node src/cli.js install --host claude\|codex\|opencode\|pi`, with invites and wakes; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
 | **Without MCP** | the CLI (`node src/cli.js`, one JSON line per command) and the SDK client (`FaiBrowserClient`) |
 | **Browser** | Firefox 140+ (the signed add-on); several installs can be paired at once; pairing by native messaging. Chromium browsers are not supported from v0.12.0. See [Browsers](#browsers) |
 

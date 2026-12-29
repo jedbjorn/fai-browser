@@ -174,7 +174,7 @@ async function main() {
     ...(firefox && !windows ? [`Firefox instead: run npm run build:firefox, open about:debugging#/runtime/this-firefox, click Load Temporary Add-on and pick ${join(PACKAGE_ROOT, 'dist', 'firefox', 'manifest.json')} (gone at the next Firefox restart; README "Browsers" has the permanent options)`] : []),
     'Pin FAI Browser: puzzle-piece menu, then the pin. You approve every agent request by clicking it.',
     agents.length ? `Restart ${agents.join(', ')} so it loads FAI Browser.`
-      : `Connect your coding agent: ${cli} install --host claude --scope user (or codex, opencode), then restart it.`,
+      : `Connect your coding agent: ${cli} install --host claude --scope user (or codex, opencode, pi), then restart it.`,
   ];
   console.log('\nNext:');
   steps.forEach((step, index) => console.log(`  ${index + 1}. ${step}`));

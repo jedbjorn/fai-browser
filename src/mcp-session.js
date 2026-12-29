@@ -15,7 +15,7 @@ import { createChatReader, fitPost } from './chat.js';
 import { TURN_TOKEN_ENV } from './chat-providers.js';
 import {
   claudeSocket, codexSupportsQueue, codexThreadId, deliverWake, hostSessionId, opencodeChannel, opencodeSessionId,
-  opencodeVersionOk, repoName, wakeCapability, wakeReason, wakeText,
+  opencodeVersionOk, piSocket, repoName, wakeCapability, wakeReason, wakeText,
 } from './wake.js';
 
 const POLL_MS = 25_000;
@@ -34,7 +34,7 @@ const OPENCODE_KEEP = 64;
 export class AgentSession {
   /**
    * `connect(options)`: FaiBrowserClient.connect (called with autoStart and takeover false). `host`: claude, codex,
-   * opencode or unknown (src/wake.js detectHost).
+   * opencode, pi or unknown (src/wake.js detectHost).
    * `waiting(wake)`: true when this server already showed the agent what the wake is about (a call waiting on that
    * request, or one that saw it become active). `deliver`: the delivery function (tests); `onOutcome(wake, outcome)`: told how each wake went (the server stops
    * promising wakes after a failure); `pollMs`, `backoffMs`, `ppid`: test overrides. OpenCode: `clientVersion` (from
@@ -105,7 +105,7 @@ export class AgentSession {
     return this.ppidOverride ?? process.ppid;
   }
 
-  /** claude-socket, codex-queue, opencode-plugin or none, from the host, its environment and what is known so far. */
+  /** claude-socket, codex-queue, opencode-plugin, pi-socket or none, from the host, its environment and what is known so far. */
   get capability() {
     return wakeCapability(this.wakeOptions());
   }
@@ -140,7 +140,9 @@ export class AgentSession {
       ? 'no messaging socket of its own (Claude Code 2.1.224+, not --bare, the MCP server started by Claude Code itself)'
       : this.host === 'opencode' && (!this.opencodeVersion || !opencodeChannel(this.env, { ppid: this.ppid }))
         ? 'no FAI plugin channel (install --host opencode, OpenCode 1.19+, not --pure, the MCP server started by OpenCode itself)'
-        : this.held ? 'waiting: the daemon runs another version' : null;
+        : this.host === 'pi' && !piSocket(this.env, { ppid: this.ppid })
+          ? 'no wake channel (install --host pi; an mcp.json fai-browser entry overrides the extension)'
+          : this.held ? 'waiting: the daemon runs another version' : null;
     return { sessionId: this.sessionId, host: this.host, repo: this.repo, wake: this.capability,
       wakeReason: this.wakeReason, ...(note ? { note } : {}) };
   }
@@ -388,13 +390,15 @@ export class AgentSession {
         outcome = { outcome: 'skipped' };
       } else {
         const text = wakeText({ kind: wake.kind, inviteId: wake.inviteId, requestId: wake.requestId, level: wake.level,
-          userText: wake.userText, actionId: wake.actionId, revision: wake.revision, items: wake.items });
+          userText: wake.userText, host: this.host, actionId: wake.actionId, revision: wake.revision, items: wake.items });
         const capability = this.capability;
         // OpenCode: Approve and Resume go to the session whose call made (or joined) that request, never a guess; an
         // invite or a chat message to the only session that used FAI lately (the one the chat panel reads).
         const toRecent = wake.kind === 'invite' || wake.kind === 'chat';
         const opencodeSession = capability !== 'opencode-plugin' ? null
           : toRecent ? this.opencodeInviteTarget() : this.opencodeOwnerOf(wake.requestId) ?? null;
+        let confirm;
+        const confirmation = new Promise(resolve => { confirm = resolve; });
         const delivered = capability === 'opencode-plugin' && !opencodeSession
           ? (toRecent
             ? { ok: false, code: 'ambiguous_session', message: wake.kind === 'chat'
@@ -402,17 +406,24 @@ export class AgentSession {
               : 'Several OpenCode sessions use FAI here: paste the line into the one you mean' }
             : { ok: false, code: 'unknown_session', message: 'No OpenCode session of this server made this request' })
           : await this.deliver({ capability, text, env: this.env, threadId: this.threadId, opencodeSession,
-            ppid: this.ppid, clientInfo: this.clientInfo });
+            ppid: this.ppid, clientInfo: this.clientInfo, onConfirmed: confirm });
         outcome = delivered.ok ? { outcome: 'delivered', ...(delivered.reply ? { message: delivered.reply } : {}) }
           : { outcome: 'failed', code: delivered.code ?? 'wake_failed', message: delivered.message ?? 'The wake failed.' };
+        if (delivered.reply === 'handed') outcome.confirmation = confirmation;
         this.log(`wake ${wake.kind} ${outcome.outcome}${delivered.ok ? '' : ` (${outcome.code})`}`);
       }
+      const confirmation = outcome.confirmation;
+      delete outcome.confirmation;
       this.onOutcome(wake, outcome);
       // Reported to the daemon that handed it out, and only while that connection is still the current, verified one:
       // after a shutdown something else may hold the port by now (the daemon then fails the wake as no_report).
       if (client && sessionId && this.client === client) {
         await client.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/wakes/${encodeURIComponent(wake.wakeId)}`,
           outcome, { timeoutMs: 5_000 }).catch(() => null);
+        if (confirmation && await confirmation === 'turn' && this.client === client) {
+          await client.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/wakes/${encodeURIComponent(wake.wakeId)}`,
+            { outcome: 'delivered', message: 'turn' }, { timeoutMs: 5_000 }).catch(() => null);
+        }
       }
     })().catch(error => this.log(`wake failed: ${error?.message ?? error}`));
     this.deliveries.add(task);

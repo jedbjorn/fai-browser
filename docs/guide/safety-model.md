@@ -186,7 +186,7 @@ permission is needed, and screenshot restrictions remain. The automatic invite f
 chat ownership and withholding rules.
 
 To wake an idle agent, FAI's MCP server (the agent's own child process) writes one fixed FAI message to that agent's
-own channel: Claude Code's messaging socket, `codex queue` for its own thread, or FAI's own plugin inside OpenCode. The message names the invite or
+own channel: Claude Code's messaging socket, `codex queue` for its own thread, FAI's own plugin inside OpenCode, or FAI's extension inside pi. The message names the invite or
 request id, the level and the tool to call, and never carries a page title, URL or page text. Each MCP server
 registers with the service under a random key only it holds, so it only receives the wakes addressed to it, and it
 never writes to another session's socket: the socket variables are inherited by everything Claude Code starts, so the
@@ -221,9 +221,25 @@ One OpenCode serves several sessions with one MCP server, so
 Approve and Resume wake exactly the session whose call made or joined that request, never a guess; an invite goes to
 the only session that used FAI in the last 10 minutes, and with two or more the popup shows the copy line instead.
 
+**pi's extension.** `install --host pi` installs a stamped loader for `integrations/pi/fai-browser.js`.
+It runs inside pi with Node built-ins only, listens on `<pi pid>.sock` in a private `0700` directory and mints a
+256-bit token per session. Socket path, token and session id go only to its registered MCP child's environment,
+never pi's own environment or a bash-tool child, and the daemon strips them when it starts. FAI checks that the
+socket names its own parent pid. The extension compares tokens in constant time, accepts one wake per connection,
+at most 12 a minute, matches exact FAI wake templates (with pi tool names) and rejects controls except newline. The 9000-character
+bound fits the chat panel's 4000 characters after quoting; lines are capped at 32768 characters. Text is plain user
+input with template expansion off, never a slash command. An idle wake is acknowledged at `before_agent_start`;
+a busy one at pi's follow-up input event. Matching idle input without a confirmed turn after 2 s is
+reported as handed over, not failed; a later turn upgrades the report. That acknowledgement does not promise a provider answer or
+prevent another pi extension intercepting the input. A session switch fails pending acknowledgements. Missing or
+unsafe channels keep the copy line. Windows registers tools with no wake socket.
+
 **Threat model.** Any process running as your user can already write to Claude Code's messaging socket (its path and
 token are in the session's environment and its child processes) or run `codex queue`, so FAI adds no new way in: it
-uses the same channel, from inside the session's own process tree, with text it authored. A local process with FAI's
+uses the same channel, from inside the session's own process tree, with text it authored. For pi, any such process
+could already drive pi through a planted extension or its RPC mode; the FAI socket is reachable only with a token held
+by pi and in its MCP child's environment. Other processes of the same user on Linux can usually read that
+environment, including commands run by pi's bash tool. The token is not a boundary against the same user. A local process with FAI's
 client token can register as an agent session and join an invite made for no session in particular (as it could
 already request tabs); you see which agent joined in the popup. Claude Code's own `crossSessionInbound` setting
 (accept, hold, refuse) still decides what happens to an inbound message; its socket answers nothing either way, so
@@ -258,3 +274,7 @@ signed in to accounts the task does not need, and never list a production site a
 messaging host trusts that ID. So the host cannot tell an official build from a modified one that carries the same ID. Run only
 builds you made from source or took from the official release or store listing, and see [SECURITY.md](../../SECURITY.md) for
 the full list of what is not covered.
+
+The template check prevents arbitrary control text outside FAI templates. Quoted invite/chat words remain arbitrary
+user input, and a token holder can forge such words and valid FAI wakes. It does not authenticate a user click;
+the daemon and extension approval path enforce browser access.

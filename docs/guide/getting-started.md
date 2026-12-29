@@ -10,7 +10,7 @@ manual is [REFERENCE.md](../REFERENCE.md#one-time-setup).
 - Linux or macOS. On Windows (Firefox only), one PowerShell command installs everything, Node.js included: see
   [install.md](install.md#windows).
 - git, to get the code (on macOS the [installer](../REFERENCE.md#bootstrap-installers) installs git and Node for you).
-- A coding agent that speaks MCP: Claude Code, Codex or OpenCode (any MCP client works through the stdio server).
+- A coding agent that speaks MCP: Claude Code, Codex, OpenCode or pi (any MCP client works through the stdio server).
 
 No account and no API key: by default **your agent drives** and FAI makes no provider calls.
 
@@ -46,7 +46,7 @@ exercised in CI yet: the CI runners already have both.
 - creates a pairing secret in your settings directory, mode 0600. You never see or copy it.
 - installs the **native messaging host** for every browser it finds, so the extension can pair by itself.
 - starts the local service (the "daemon") on `127.0.0.1:4318`.
-- asks whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode), or a detected Windows desktop app. [Windows setup and manual steps](install.md#windows) cover Claude's Code tab, ChatGPT's Codex CLI requirement, and OpenCode's existing JSONC config.
+- asks whether to register FAI Browser with each coding agent on your `PATH` (Claude Code, Codex, OpenCode, pi), or a detected Windows desktop app. [Windows setup and manual steps](install.md#windows) cover Claude's Code tab, ChatGPT's Codex CLI requirement, and OpenCode's existing JSONC config.
 - ends with **Set up the FAI Browser profile for Firefox? [Y/n]** when Firefox is installed (otherwise it prints
   `node src/cli.js launch`, which can download Firefox from Mozilla). Say yes and skip step 2.
 
@@ -72,11 +72,16 @@ The extension should now say it is paired. If not, click **Pair with the FAI ser
 
 ## 3. Restart your agent
 
-Restart Claude Code, Codex or OpenCode so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
+Restart Claude Code, Codex, OpenCode or pi (or run `/reload` in pi) so it loads the `fai-browser` MCP server and the skill. For desktop apps, use Claude's **Code tab**, Codex in ChatGPT, or OpenCode Desktop 1.19+ (including 2.x); ordinary Claude/ChatGPT chat is excluded. Check the popup's wake-reason sentence and run `fai_browser_status` once early in Codex or OpenCode. [Wake support and limits](../REFERENCE.md#invites-and-wakes). To register one later:
 
 ```sh
-node src/cli.js install --host claude     # or codex, opencode; add --scope user for all projects
+node src/cli.js install --host claude     # or codex, opencode, pi; add --scope user for all projects
 ```
+
+Pi needs `@earendil-works/pi-coding-agent` 1.2.0+ (verified with 1.4.0). `install --host pi --scope user` loads
+FAI everywhere from `$PI_CODING_AGENT_DIR/extensions/` (default `~/.pi/agent/extensions/`); project scope needs a trusted
+project. Remove a separate `mcp.json` `fai-browser` entry if it overrides the extension. Automatic pi wakes work on
+Linux and macOS; Windows keeps the copy line. [Details](../REFERENCE.md#coding-agents-mcp-and-skill).
 
 ## 4. First task
 
@@ -100,7 +105,7 @@ What happens:
 4. It answers, or acts (`fai_browser_act`) and gets the next page.
 
 Pause or stop at any time from the top of the popup; the tab sits in the window's one `FAI` tab group while the agent has it. After you
-approve or resume, a Claude Code, Codex or OpenCode session that FAI can wake continues by itself (see
+approve or resume, a Claude Code, Codex, OpenCode or pi session that FAI can wake continues by itself (see
 [troubleshooting](troubleshooting.md) for the versions); otherwise tell the agent to continue.
 
 In your terminal agent you can say “look at my current tab”. FAI opens its request window with the site, page title
