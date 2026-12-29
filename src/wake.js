@@ -380,9 +380,8 @@ export function deliverPiSocket({ path, token, text, timeoutMs = SOCKET_TIMEOUT_
           handed = true;
           clearTimeout(timer);
           resolveDelivery({ ok: true, reply: 'handed' });
-          // Bound the confirmation listener; expiry never reverses the handover report.
-          timer = setTimeout(() => finish({ ok: true, reply: 'handed' }), 120_000);
-          timer.unref?.();
+          // Keep the upgrade channel until the turn or session ends, without keeping an exiting MCP process alive.
+          socket.unref();
         } else if (parsed.type === 'ok') finish({ ok: true, reply: parsed.delivery === 'followUp' ? 'followUp' : 'turn' });
         else finish({ ok: false, code: 'refused', message: String(parsed.code ?? 'refused').split(token).join('[token]').replace(/\s+/g, ' ').trim().slice(0, 200) });
       }

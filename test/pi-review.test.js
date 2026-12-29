@@ -41,3 +41,29 @@ test('pi template checks keep quoted words intact and reject bare tool names and
   const tooLong = `[FAI Browser] The user sent you a message from the FAI chat panel (the user's own words): ${JSON.stringify('mcp__fai_browser__'.repeat(240))}`;
   assert.equal(checkWakeText(tooLong), false);
 });
+
+test('handed delivery can still confirm after a long pre-run check', { skip: process.platform === 'win32' }, async t => {
+  const { createServer } = await import('node:net');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { deliverPiSocket } = await import('../src/wake.js');
+  const dir = await mkdtemp(join(tmpdir(), 'fai-confirm-'));
+  let peer;
+  const server = createServer(socket => {
+    peer = socket;
+    socket.on('error', () => {});
+    socket.once('data', () => socket.write('{"type":"ok","delivery":"handed"}\n'));
+  });
+  await new Promise(resolve => server.listen(join(dir, 'wake.sock'), resolve));
+  t.after(async () => { peer?.destroy(); await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true }); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const confirmed = [];
+  const outcome = await deliverPiSocket({ path: join(dir, 'wake.sock'), token: 'test-token',
+    text: wakeText({ host: 'pi', kind: 'resume', requestId: 'r1' }), onConfirmed: value => confirmed.push(value) });
+  assert.equal(outcome.reply, 'handed');
+  t.mock.timers.tick(180_000);
+  peer.end('{"type":"ok","delivery":"turn"}\n');
+  for (let i = 0; i < 50 && confirmed.length === 0; i += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(confirmed, ['turn']);
+});
