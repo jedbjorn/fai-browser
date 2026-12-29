@@ -5,7 +5,7 @@
 // Contract (spec #84 and spec #80; Sprint 3's panel contract with amendment 1; the daemon work units build the service
 // side). A failure is {error: {code, message}} from the service; the panel shows FAI's own line for a code it knows,
 // else `message`.
-//   state         {}                                    -> worker state: {connection, requests, session}
+//   state         {windowId?}                                    -> worker state: {connection, requests, session}
 //   agents        {}                                    -> {agents: {sessions: [...]}} plus the worker state
 //   chat_providers {}                                   -> {providers: [{provider, name, available, version, code, line}], defaultProvider}
 //   chat_settings {}                                    -> {settings: {defaultProvider, models: {codex, claude, opencode}, appearance}}
@@ -14,7 +14,7 @@
 //   chat_list     {offset, limit}                       -> {chats: [{chatId, title, provider, model, lastActiveAt, running}], next}
 //   chat_history  {chatId, after}                       -> {chat: {chatId, title, provider, model, reportedModel?, running}, messages, cursor}
 //   chat_file     {chatId, name, mime, size, data}      -> {fileId}   one file per call, data in base64
-//   chat_send     {chatId} or {provider, model}, text, files: [fileId] -> {chatId, turnId}
+//   chat_send     {chatId} or {provider, model}, text, files: [fileId], windowId?, page?: {tabId, origin, level, intentId} -> {chatId, turnId}
 //   chat_stop     {chatId}    chat_delete {chatId}    chat_model {chatId, model}
 //   agent_chat    {sessionId, after}                    -> {messages, busy, cursor, readable: true | {code, host, version}, ended,
 //                                                            reset?, sends?: [{wakeId, state, error}]}
@@ -44,7 +44,7 @@ async function call(type, body = {}) {
 }
 
 export const chatApi = Object.freeze({
-  state: () => call('state'),
+  state: windowId => call('state', Number.isInteger(windowId) ? { windowId } : {}),
   agents: () => call('agents'),
   providers: () => call('chat_providers'),
   settings: () => call('chat_settings'),

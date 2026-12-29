@@ -172,7 +172,7 @@ test('first open: an empty new chat on Codex with the cursor in the composer; a 
   assert.equal(await page.isDisabled('#text'), true);
   assert.equal(await page.isVisible('#browsing'), true);
   const [body] = await sent(page, 'chat_send');
-  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'Which listing has more memory?', files: [] });
+  assert.deepEqual(body, { type: 'chat_send', windowId: 1, provider: 'codex', model: null, effort: null, text: 'Which listing has more memory?', files: [] });
   await page.waitForSelector('#send:not([hidden])');
   assert.equal(await page.isVisible('#stop'), false);
   assert.equal(await page.isVisible('#browsing'), false);
@@ -333,7 +333,7 @@ test('a failed turn offers "Start a new chat": same provider and model, the last
   assert.equal(await page.locator('#chips li').count(), 0, 'attachments are not carried');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_send'));
-  assert.deepEqual(await sent(page, 'chat_send'), [{ type: 'chat_send', provider: 'opencode',
+  assert.deepEqual(await sent(page, 'chat_send'), [{ type: 'chat_send', windowId: 1, provider: 'opencode',
     model: 'ollama-cloud/deepseek-v4.1-flash-1017', effort: null, text: 'Which flights leave before noon?', files: [] }]);
 
   // A chat on the program's own default model starts one on it too, even when Settings now names a model.
@@ -420,7 +420,7 @@ test('a message goes to the chat it was written in, even when another chat is op
   await page.click('[data-chat-id="chat_b"]');
   await page.waitForFunction(() => globalThis.__sent.some(message => message.type === 'chat_send'));
   const [body] = await sent(page, 'chat_send');
-  assert.deepEqual(body, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'What is in this screenshot?', files: ['file_1'] });
+  assert.deepEqual(body, { type: 'chat_send', windowId: 1, provider: 'codex', model: null, effort: null, text: 'What is in this screenshot?', files: ['file_1'] });
   assert.equal((await sent(page, 'chat_file'))[0].chatId, null);
   // The open chat is untouched: no bubble, not running, the composer usable.
   await page.waitForSelector('#send:not([disabled])');

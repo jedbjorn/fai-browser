@@ -228,3 +228,42 @@ body[data-wide] #drawer-close { display: none; }
 }
 
 .effort-select { max-width: 90px; }
+
+/* Outside the conversation scroller: one quiet line, or one fact line and one action line. Site names, agent words
+   and errors shorten as whole lines; buttons never wrap or split at the sidebar's minimum width. */
+.panel-strip { flex: 0 0 auto; position: relative; padding: 3px 8px; border-bottom: 1px solid var(--line); background: var(--surface); font-size: 11px; line-height: 20px; }
+.strip-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.strip-actions { display: flex; align-items: center; gap: 6px; height: 24px; white-space: nowrap; }
+.strip-actions:empty { display: none; }
+.strip-actions button { height: 22px; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised); font-size: 11px; white-space: nowrap; }
+
+.page-level { flex: 0 0 auto; width: 82px; height: 36px; padding: 0 3px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--raised); font-size: 11px; }
+
+.agent-row { flex-direction: column; }
+.agent-invite-control { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding: 2px 8px 6px; }
+.agent-invite-control input { grid-column: 1 / -1; width: 100%; min-width: 0; }
+.agent-invite-control input, .agent-invite-control select, .agent-invite-control button { height: 26px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised); padding: 0 5px; font-size: 11px; }
+.agent-invite-status { padding: 0 8px 6px; font-size: 11px; color: var(--muted); }
+.agent-invite-status code { display: block; overflow-wrap: anywhere; }
+
+.strip-top, .strip-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.strip-line, .strip-latest { flex: 1; min-width: 0; }
+.strip-latest { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.strip-files { flex: 0 0 auto; }
+.strip-files summary { cursor: pointer; white-space: nowrap; }
+.strip-files ul { position: absolute; z-index: 5; top: 100%; left: 8px; right: 8px; margin: 0; padding: 6px 8px; list-style: none; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
+.strip-files li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.strip-note { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.page-hint { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.invite-help { grid-column: 1 / -1; color: var(--muted); }
+
+.invite-error { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: 11px; }
+
+/* Keep the state readable when an agent supplies a long name. Each fact shortens independently. */
+.strip-line[data-parts] { display: flex; gap: 2px; }
+.strip-who, .strip-site, .strip-phase { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+.strip-who { flex: 0 1 auto; max-width: 24%; }
+.strip-site { flex: 1 1 0; }
+.strip-phase { flex: 0 1 auto; max-width: 60%; }
+.strip-separator { flex: 0 0 auto; white-space: pre; }

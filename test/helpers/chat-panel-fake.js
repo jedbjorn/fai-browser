@@ -35,9 +35,10 @@ export function installFakeChrome(scenario) {
 
   function answer(message) {
     sent.push(structuredClone(message));
-    const worker = { connection: { connected: s.connected }, requests: s.requests, session: null };
+    const worker = { connection: { connected: s.connected }, requests: s.requests, session: null, ...s.worker };
     switch (message.type) {
       case 'state': return worker;
+      case 'invite': case 'invite_access': case 'start': case 'pause': case 'stop': case 'deny': case 'site_access_begin': case 'track': case 'approval_attempt': case 'bundle_decision': return worker;
       case 'agents': return { ...worker, agents: { sessions: s.agents, invites: [] } };
       case 'chat_providers': return { providers: s.providers, defaultProvider: s.providers.find(item => item.available)?.provider ?? null };
       case 'chat_settings': return { settings: s.settings };
@@ -142,14 +143,18 @@ export function installFakeChrome(scenario) {
   globalThis.__sidePanelOpened = sidePanelOpened;
   globalThis.chrome = {
     storage: {
-      local: { async get() { return { panelPollMs: s.pollMs }; }, async set() {} },
+      local: { async get() { return { panelPollMs: s.pollMs, ...s.local,
+        ...JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}') }; },
+        async set(value) { const saved = JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}');
+          sessionStorage.setItem('fai-panel-fake-local', JSON.stringify({ ...saved, ...value })); } },
       session: { async get() { return {}; } },
       onChanged: { addListener() {} },
     },
     tabs: { async query() { return s.windowTabs.map(id => ({ id, windowId: 1, url: 'https://shop.example/cart', title: 'Cart' })); } },
+    permissions: { async request() { return true; }, async contains() { return true; } },
     runtime: {
       id: 'fake',
-      getManifest: () => ({ version: '0.11.0' }),
+      getManifest: () => ({ version: '0.11.0', ...(s.gecko ? { browser_specific_settings: { gecko: {} } } : {}) }),
       getURL: path => `${location.origin}/${path}`,
       // delays: {type: ms} holds that reply back, as a slow upload does.
       async sendMessage(message) {

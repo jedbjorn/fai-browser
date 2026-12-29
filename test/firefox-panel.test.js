@@ -155,7 +155,7 @@ test('Firefox: a new chat runs a turn, Stop replaces Send while it runs, and rep
   assert.equal(await run('return document.querySelectorAll(\'#messages img\').length;'), 0);
   assert.equal(await run('return window.__pwned ?? null;'), null);
   const [send] = await run('return globalThis.__sent.filter(message => message.type === \'chat_send\');');
-  assert.deepEqual(send, { type: 'chat_send', provider: 'codex', model: null, effort: null, text: 'Which has more memory?', files: [] });
+  assert.deepEqual(send, { type: 'chat_send', windowId: 1, provider: 'codex', model: null, effort: null, text: 'Which has more memory?', files: [] });
 });
 
 test('Firefox: an open agent working in this window, with Browsing… and Sending… then Sent', { skip }, async () => {

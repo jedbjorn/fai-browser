@@ -593,3 +593,16 @@ for (const reason of ['origin_changed', 'tab_closed']) {
     assert.equal(joined.body.error?.code, 'invite_revoked', JSON.stringify(joined.body));
   });
 }
+
+test('panel grant: chat send returns the exact request id for the existing lease approval path', async t => {
+  const ctx = await setup(t);
+  const sent = await ctx.chat('send', { provider: 'claude', text: 'Read this page', currentTab: { tabId: 7, origin: ORIGIN } });
+  assert.equal(typeof sent.invite.requestId, 'string');
+  const grant = await ctx.lease(sent.invite.requestId, { tabId: 7, level: 'full' });
+  assert.equal(grant.requestId, sent.invite.requestId);
+  assert.ok(ctx.hub.published.at(-1).some(request => request.requestId === sent.invite.requestId), 'explicitly shared chat is visible before join');
+  const one = ctx.sessionOf(await ctx.register((await ctx.turn(1)).token));
+  const joined = await ctx.api('POST', `/v1/invites/${sent.invite.inviteId}/join`, {}, { headers: one.headers });
+  assert.equal(joined.body.state, 'active');
+  assert.equal(joined.body.request.grant.level, 'full');
+});

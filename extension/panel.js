@@ -4,16 +4,23 @@
 // settings as a view of its own. It talks to the FAI service only through chat-api.js.
 // Everything the service, an agent or a provider wrote is set with textContent, never as HTML; links are not
 // clickable. The rules (defaults, reason lines, limits) are in chat-view.js.
+import { mountPanelStrip } from './panel-strip.js';
 import { chatApi } from './chat-api.js';
 import {
   agentBlockedLine, APPEARANCES, availableProviders, CHATS_PAGE, cleanChatText, composerProblem, defaultAgent, defaultProvider,
   failedTurn, faiLine, formatSize, MAX_FILES, MAX_PROVIDER_TEXT, needsOpenCodeModel, PROVIDER_ORDER, providerName, reasonLine,
-  effortChoice, readableLine, relativeTime, retryText, unmatchedPending,
+  effortChoice, inviteStage, readableLine, relativeTime, retryText, unmatchedPending,
 } from './chat-view.js';
-import { agentLabel, HOST_NAMES } from './invite-card.js';
-import { element } from './ui.js';
+import { agentLabel, HOST_NAMES, joinLine, wakeLine } from './invite-card.js';
+import { askSiteAccess, element } from './ui.js';
+import { AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT } from './permissions.js';
 
-const stored = await chrome.storage.local.get(['panelPollMs']);
+const [panelTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+const panelWindowId = panelTab?.windowId;
+
+const strip = mountPanelStrip(document.getElementById('panel-strip'));
+
+const stored = await chrome.storage.local.get(['panelPollMs', 'panelLocation']);
 // About every 2 s while the panel is open (spec #80); a test shortens it through storage.local panelPollMs.
 const POLL_MS = Number.isInteger(stored.panelPollMs) && stored.panelPollMs >= 50 ? stored.panelPollMs : 2000;
 const WIDE = window.matchMedia('(min-width: 640px)');
@@ -25,10 +32,13 @@ const ui = {
   agentsEmpty: $('agents-empty'), openSettings: $('open-settings'), title: $('title'), meta: $('meta'), headerControls: $('header-controls'),
   header: document.querySelector('.header'), conversation: $('conversation'), scroller: $('scroller'), empty: $('empty'), messages: $('messages'),
   browsing: $('browsing'), notice: $('notice'), composer: $('composer'), chips: $('chips'), composerError: $('composer-error'),
-  attach: $('attach'), attachHint: $('attach-hint'), fileInput: $('file-input'), text: $('text'), send: $('send'), stop: $('stop'),
+  pageLevel: $('page-level'), attach: $('attach'), attachHint: $('attach-hint'), fileInput: $('file-input'), text: $('text'), send: $('send'), stop: $('stop'),
   settings: $('settings'), settingsBack: $('settings-back'), settingsTitle: $('settings-title'), settingsBody: $('settings-body'),
   settingsStatus: $('settings-status'), confirm: $('confirm'), confirmText: $('confirm-text'),
 };
+
+const inviteDrafts = new Map();
+const inviting = new Set();
 
 const state = {
   connected: false,
@@ -85,8 +95,9 @@ async function loadChats(offset = 0) {
 }
 
 async function start() {
-  const worker = await chatApi.state().catch(() => null);
+  const worker = await chatApi.state(panelWindowId).catch(() => null);
   state.connected = Boolean(worker?.connection?.connected);
+  if (worker) strip.update(worker);
   if (!state.connected) {
     state.view = 'offline';
     render();
@@ -100,6 +111,12 @@ async function start() {
   applyTheme();
   // An agent that works in a tab of this window is what the user opened Chat to watch (spec #80); otherwise a new chat
   // when a provider is available, else the providers with their fix lines (spec #84 "First open").
+  const last = stored.panelLocation;
+  if (last?.view === 'chat' && typeof last.id === 'string') {
+    // The drawer's first page may not include an older chat. Its history is the authoritative existence check.
+    try { await chatApi.history(last.id); return openChat(last.id, last.scroll); } catch { /* deleted or expired */ }
+  }
+  if (last?.view === 'agent' && state.agents.some(agent => agent.sessionId === last.id)) return openAgent(last.id, last.scroll);
   if (state.suggested?.why === 'task') return openAgent(state.suggested.sessionId);
   newChat({ focus: true });
 }
@@ -122,6 +139,8 @@ function normalizeSettings(value) {
 // --- views ----------------------------------------------------------------------------------------------------------
 
 function resetConversation() {
+  rememberConversation();
+  ui.pageLevel.value = '';
   state.opened += 1;
   state.chat = null;
   state.messages = [];
@@ -161,7 +180,7 @@ function newChat({ focus = false, from = null } = {}) {
   if (focus && state.view === 'new') ui.text.focus();
 }
 
-async function openChat(chatId) {
+async function openChat(chatId, scroll = null) {
   resetConversation();
   clearFiles();
   const known = state.chats.find(chat => chat.chatId === chatId);
@@ -171,10 +190,12 @@ async function openChat(chatId) {
   closeSettings({ restore: false });
   render();
   await readChat();
-  ui.text.focus();
+  if (Number.isFinite(scroll)) ui.scroller.scrollTop = Math.max(0, scroll);
+  rememberConversation();
+  ui.text.focus({ preventScroll: true });
 }
 
-async function openAgent(sessionId) {
+async function openAgent(sessionId, scroll = null) {
   resetConversation();
   clearFiles();
   state.agent = state.agents.find(agent => agent.sessionId === sessionId) ?? { sessionId, host: 'unknown', repo: 'unknown' };
@@ -183,7 +204,19 @@ async function openAgent(sessionId) {
   closeSettings({ restore: false });
   render();
   await readAgent();
-  if (!ui.text.disabled) ui.text.focus();
+  if (Number.isFinite(scroll)) ui.scroller.scrollTop = Math.max(0, scroll);
+  rememberConversation();
+  if (!ui.text.disabled) ui.text.focus({ preventScroll: true });
+}
+
+// Save only a view id and scroll offset, never transcripts, drafts or attached files. Serial writes keep a late
+// scroll event from replacing the conversation the user just selected. Closing a sidebar need not fire unload.
+let locationSave = Promise.resolve();
+function rememberConversation() {
+  const id = state.view === 'chat' ? state.chat?.chatId : state.view === 'agent' ? state.agent?.sessionId : null;
+  if (!id) return;
+  const panelLocation = { view: state.view, id, scroll: ui.scroller.scrollTop };
+  locationSave = locationSave.then(() => chrome.storage.local.set({ panelLocation })).catch(() => {});
 }
 
 // --- reading --------------------------------------------------------------------------------------------------------
@@ -249,6 +282,10 @@ async function poll() {
   if (polling || document.hidden) return;
   polling = true;
   try {
+    const worker = await chatApi.state(panelWindowId).catch(() => null);
+    if (worker) strip.update(worker);
+    await loadAgents();
+    renderDrawer();
     if (state.view === 'chat') await readChat();
     else if (state.view === 'agent') await readAgent();
   } finally {
@@ -273,7 +310,7 @@ function errorLine(error, provider) {
 
 // The message goes to the conversation it was written in (spec #84 "A turn"): the chat, or a new one on the provider and
 // model shown, taken once here. Its bubble and the composer change only while that conversation is still open.
-async function sendChat(text) {
+async function sendChat(text, pageAccess = null) {
   const opened = state.opened;
   const chat = state.chat;
   const target = chat?.chatId ?? null;
@@ -287,8 +324,11 @@ async function sendChat(text) {
   state.composerError = null;
   render();
   try {
+    const page = pageAccess ? await pageAccess : null;
     const fileIds = await uploadFiles(items, target);
     const body = chat ? { chatId: chat.chatId, effort, text, files: fileIds } : { provider, model, effort, text, files: fileIds };
+    if (Number.isInteger(panelWindowId)) body.windowId = panelWindowId;
+    if (page) body.page = page;
     const sent = { id: `local-${Date.now()}`, role: 'user', text, at: new Date().toISOString(), local: true,
       files: files.map(file => ({ name: file.name, size: file.size, type: file.type })) };
     let reply;
@@ -308,6 +348,7 @@ async function sendChat(text) {
       state.view = 'chat';
     } else chat.running = true;
     state.messages.push(sent);
+    rememberConversation();
     ui.text.value = '';
     clearFiles({ keepPreviews: true });
   } catch (error) {
@@ -373,6 +414,24 @@ function sendAgent(item) {
   });
 }
 
+// The host prompt must start in Send's gesture, before file uploads or any other await. The worker's short-lived
+// site-access hold keeps Firefox's keeper from removing a newly granted origin before the chat invite exists.
+function preparePage() {
+  const level = ui.pageLevel.value;
+  ui.pageLevel.value = '';
+  if (!level) return null;
+  const tab = strip.current().panelTab;
+  if (!tab) return Promise.reject(new Error('Select an HTTP page to share.'));
+  const intentId = `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const begin = chrome.runtime.sendMessage({ type: 'site_access_begin', surface: 'panel', intentId, ...tab });
+  const access = askSiteAccess(null, { level, origins: [tab.origin], tabMode: 'multiple' });
+  return Promise.all([begin, access.granted]).then(([reply, granted]) => {
+    if (reply?.error) throw new Error(reply.error);
+    if (!granted) throw new Error('Browser site access was not granted. Nothing was shared.');
+    return { ...tab, level, intentId };
+  });
+}
+
 function submit() {
   const text = ui.text.value.trim();
   if (state.sending || (!text && !state.files.length)) return;
@@ -384,6 +443,15 @@ function submit() {
   }
   if (state.view === 'agent') {
     if (!text) return;
+    const level = ui.pageLevel.value;
+    const opened = state.opened;
+    ui.pageLevel.value = '';
+    if (level) {
+      inviteHere(state.agent, level, text).then(() => { if (state.opened === opened) ui.text.value = ''; }, error => {
+        if (state.opened === opened) state.composerError = error.message;
+      }).finally(renderComposer);
+      return;
+    }
     ui.text.value = '';
     state.composerError = null;
     const item = { key: `p${Date.now()}`, text, at: new Date().toISOString(), state: 'sending' };
@@ -396,7 +464,7 @@ function submit() {
     renderComposer();
     return;
   }
-  sendChat(text);
+  sendChat(text, preparePage());
 }
 
 async function stopTurn() {
@@ -587,7 +655,7 @@ function agentEntry(agent) {
   const blocked = agentBlockedLine(agent);
   const line = blocked
     ?? (agent.sessionId === state.suggested?.sessionId && state.suggested.why === 'task' ? 'Working in this window' : relativeTime(agent.lastActiveAt));
-  return { key: agent.sessionId, sig: JSON.stringify([agentLabel(agent), line, Boolean(blocked), current]),
+  return { key: agent.sessionId, sig: JSON.stringify([agentLabel(agent), line, Boolean(blocked), current, agentInvite(agent)?.invite, inviting.has(agent.sessionId), inviteDrafts.get(agent.sessionId)?.error]),
     build: () => agentRow(agent, line, Boolean(blocked), current) };
 }
 
@@ -603,7 +671,83 @@ function agentRow(agent, line, blocked, current) {
   open.append(element('span', 'drawer-open-title', agentLabel(agent)), meta);
   open.addEventListener('click', () => openAgent(agent.sessionId));
   row.append(open);
+  row.classList.add('agent-row');
+  row.append(agentInviteControl(agent));
+  const request = agentInvite(agent);
+  if (request) {
+    const status = element('div', 'agent-invite-status');
+    status.dataset.inviteStatus = request.invite.inviteId;
+    status.setAttribute('role', 'status');
+    const stage = inviteStage(request.invite);
+    status.append(element('span', '', `Queued → Sent → Joined · ${stage}`));
+    status.title = wakeLine(request.invite).text;
+    if (request.invite.state === 'open' && wakeLine(request.invite).fallback) {
+      const code = element('code', '', joinLine(request.invite.inviteId));
+      const copy = element('button', 'link-button', 'Copy');
+      copy.type = 'button';
+      copy.setAttribute('aria-label', 'Copy invite line');
+      copy.addEventListener('click', () => navigator.clipboard.writeText(code.textContent).catch(() => {
+        const range = document.createRange(); range.selectNodeContents(code);
+        const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      }));
+      status.append(code, copy);
+    }
+    row.append(status);
+  }
   return row;
+}
+
+function agentInvite(agent) {
+  return [...state.requests].reverse().find(request => request.invite?.session?.sessionId === agent.sessionId
+    && ['open', 'joined'].includes(request.invite.state));
+}
+
+function agentInviteControl(agent) {
+  const draft = inviteDrafts.get(agent.sessionId) ?? { text: '', level: '' };
+  inviteDrafts.set(agent.sessionId, draft);
+  const form = element('form', 'agent-invite-control');
+  form.dataset.inviteAgent = agent.sessionId;
+  const text = element('input'); text.type = 'text'; text.maxLength = 500;
+  text.placeholder = 'What should it do?'; text.value = draft.text;
+  text.setAttribute('aria-label', `Task for ${agentLabel(agent)}`);
+  const select = element('select');
+  select.setAttribute('aria-label', `Page sharing with ${agentLabel(agent)}`);
+  select.title = AUTOMATIC_POPUPS_TEXT;
+  select.setAttribute('aria-description', AUTOMATIC_POPUPS_TEXT);
+  select.append(option('', 'Page: Off', !draft.level), option('read-only', 'Page: Use', draft.level === 'read-only'),
+    option('full', 'Page: Act', draft.level === 'full'));
+  const send = element('button', '', 'Invite'); send.type = 'submit';
+  send.disabled = !draft.level || inviting.has(agent.sessionId);
+  text.addEventListener('input', () => { draft.text = text.value; });
+  select.addEventListener('change', () => { draft.level = select.value; send.disabled = !draft.level; });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!draft.level || inviting.has(agent.sessionId)) return;
+    const level = draft.level; draft.error = null; draft.level = ''; select.value = ''; send.disabled = true;
+    inviteHere(agent, level, draft.text).then(() => { draft.text = ''; text.value = ''; }, error => {
+      draft.error = error.message; renderDrawer();
+    });
+  });
+  const help = element('small', 'invite-help', AUTOMATIC_POPUPS_TEXT);
+  form.append(text, select, send, help);
+  if (draft.error) form.append(element('p', 'invite-error', draft.error));
+  return form;
+}
+
+function inviteHere(agent, level, text) {
+  const tab = strip.current().panelTab;
+  if (!tab) return Promise.reject(new Error('Select an HTTP page to invite to.'));
+  // askSiteAccess registers the addressed invite before asking native access, keeping both in this click.
+  const asked = askSiteAccess(null, { origins: [tab.origin], tabMode: 'multiple', level,
+    invite: { sessionId: agent.sessionId, level, text, ...tab, surface: 'panel', automaticPopups: AUTOMATIC_POPUPS_POLICY } });
+  inviting.add(agent.sessionId);
+  renderDrawer();
+  renderComposer();
+  return asked.reply.then(reply => {
+    if (reply?.error) throw new Error(reply.error);
+    strip.update({ ...strip.current(), ...reply });
+    return loadAgents();
+  }).finally(() => { inviting.delete(agent.sessionId); renderDrawer(); renderComposer(); });
 }
 
 // --- delete ---------------------------------------------------------------------------------------------------------
@@ -1032,8 +1176,13 @@ function renderComposer() {
   const usable = ['new', 'chat', 'agent'].includes(state.view);
   ui.composer.hidden = !usable;
   // While a turn runs the composer is disabled and Stop replaces Send (spec #84 "Layout").
-  const locked = state.sending || running || (agent && (state.ended || Boolean(blocked)));
+  const locked = state.sending || running || (agent && (state.ended || Boolean(blocked) || inviting.has(state.agent?.sessionId)));
   ui.text.disabled = locked;
+  ui.pageLevel.hidden = false;
+  ui.pageLevel.title = AUTOMATIC_POPUPS_TEXT;
+  ui.pageLevel.setAttribute('aria-description', AUTOMATIC_POPUPS_TEXT);
+  $('page-hint').hidden = !ui.pageLevel.value;
+  ui.pageLevel.disabled = locked;
   ui.attach.hidden = agent;
   ui.attach.disabled = locked;
   ui.send.hidden = running;
@@ -1097,6 +1246,10 @@ function render() {
 }
 
 // --- events ---------------------------------------------------------------------------------------------------------
+
+ui.pageLevel.addEventListener('change', () => { $('page-hint').hidden = !ui.pageLevel.value; });
+ui.scroller.addEventListener('scroll', rememberConversation, { passive: true });
+window.addEventListener('pagehide', rememberConversation);
 
 ui.toggle.addEventListener('click', () => (drawerShown() ? closeDrawer() : openDrawer()));
 ui.drawerClose.addEventListener('click', () => closeDrawer());
