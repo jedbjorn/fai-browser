@@ -11,18 +11,8 @@ export const DETECTION_FINDINGS = {
     observable: 'A site sees mouse boundary events before the first pointermove where native Firefox sends pointermove first.' },
   firefox_boundary_composition: { title: 'pointer and mouse boundary events cross shadow roots', effort: 'medium',
     observable: 'A site sees composed enter and leave events cross a shadow boundary that native Firefox keeps local.' },
-  submit_beforeinput: { title: 'Enter submission omits Firefox beforeinput', effort: 'small', targets: ['q'],
-    observable: 'A site misses the insertLineBreak beforeinput that native Firefox emits before submitting this single-line search field.' },
   footprint_fai: { title: 'Test-site dev hook leaves a non-enumerable FAI marker', effort: 'medium', targets: ['window'],
     observable: 'A site can find window.__faiDevHook with its own-property descriptor even though Object.keys omits it.' },
-  tab_focus_order: { title: 'Tab releases on the old control before moving focus', effort: 'medium', targets: ['sequence-start'],
-    observable: 'A site sees Tab keyup on the old field before blur and focus on the next field.' },
-  named_key_default: { title: 'named arrows omit the editable caret default', effort: 'large', targets: ['sequence-next'],
-    observable: 'A site sees arrow key events without the caret movement native Firefox performs before keyup.' },
-  cancelled_beforeinput: { title: 'typing overrides cancelled beforeinput', effort: 'medium', targets: ['cancel'],
-    observable: 'A site receives input and a changed value after it cancelled beforeinput.' },
-  input_event_kind: { title: 'cancelled typing falls back to generic input events', effort: 'medium', targets: ['cancel'],
-    observable: 'A site receives Event rather than InputEvent when the fill falls back after cancellation.' },
 };
 
 export function unknownDetectionChecks(checks, { scenario = 'ordinary' } = {}) {

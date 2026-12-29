@@ -42,7 +42,8 @@ Measured calibration matters: Firefox places the first `pointermove` before mous
 boundary timestamps can be 1–2 ms newer than the movement dispatched next, and frame entry/exit can hide intermediate
 movement samples from a parent. The scorer allows only observed timestamp transition skew and compares deltas within
 continuous runs. The first native button click contains one on-target movement sample, so two samples are not required.
-Native single-line Enter emits `beforeinput:insertLineBreak` followed by submission without an `input` event.
+Native single-line Enter emits `beforeinput:insertLineBreak` before change and submission, without an `input` event.
+Cancelling that beforeinput still permits submission; cancelling keydown or keypress suppresses both.
 
 Order and event-presence verdicts use the native trace, including editing subtypes and boundary `composed` values.
 Different legitimate editing paths (such as Backspace corrections) are checked for pairing rather than rejected solely
@@ -60,12 +61,7 @@ These are observations of frozen input, not fixes to the extension.
 | Hidden input | Events arrive while `document.hidden` is true. | Medium: suspend dispatch or refuse hidden input. |
 | Firefox pointer entry order | Mouse boundary events precede the first pointermove. | Medium: Firefox boundary sequencing. |
 | Boundary composition | Enter/leave events are composed and cross an open shadow root. | Medium: boundary construction and routing. |
-| Enter beforeinput | Search submission omits Firefox's insertLineBreak beforeinput. | Small: cancellable submission event ordering. |
 | Dev-hook footprint | A non-enumerable `window.__faiDevHook` and changed global function descriptors are visible. | Medium: lifecycle teardown; instrumentation remains observable while enabled. |
-| Tab focus order | Keyup reaches the old field before blur/focus. | Medium: move focus before resolving keyup's target. |
-| Arrow defaults | Left/right/up/down events do not perform the editable caret default. | Large: caret/selection behavior across editable controls. |
-| Cancelled edit | A value changes and input arrives after cancelled beforeinput. | Medium: respect cancellation through fallback/read-back. |
-| Generic fallback input | A cancelled fill uses Event rather than InputEvent. | Medium: preserve the editing contract in fallback. |
 
 Descriptor scanning uses own keys and descriptors, including non-enumerable properties and symbols, without calling
 getters. It detects markers already present at document_start as well as additions/changes after fixture load.
@@ -74,8 +70,19 @@ A clean snapshot cannot prove that every possible extension footprint is absent 
 
 Synthetic `isTrusted: false` and missing manufactured user activation are in `inherent`, outside regression verdicts.
 `navigator.webdriver` belongs to the Marionette/Playwright harness and is asserted separately; FAI does not set it.
-The hidden-input runtime test shims visibility in both worlds. Tab ordering is reproduced by the isolated
-Chromium input test but was not flagged by the approved Firefox smoke; that path's difference remains unconfirmed.
+The hidden-input runtime test shims visibility in both worlds. Tab and Shift+Tab move focus before keyup; releases reach the newly focused control.
+Cancelled beforeinput suppresses that edit and input. Completion is a fresh cancellable edit; a refusal blocks the
+plain setter fallback. The refusal field stays empty
+and reports the existing `fill_not_kept` outcome; a page-owned edit that holds the requested text still succeeds.
+Typing, deletion, line breaks and one-piece fallback use InputEvent with native editing subtypes, data and
+`isComposing: false`. Target ranges are empty for input and textarea edits, as in Firefox.
+Editable arrow, Home and End defaults run before keyup. Shift extends from the selection anchor; cancelled keydown
+moves nothing. Linux single-line Up/Down go to start/end; textarea Up/Down preserve the horizontal caret position
+across lines. Contenteditable uses Selection.modify. Other platforms, bidirectional runs mixed with other scripts,
+complex text shaping and unusual writing modes are not established by these captures. Setting a text control's
+selection also queues a programmatic select event on collapsed moves; native Firefox only sends selectionchange there.
+At a soft wrap, Firefox's selection setter can display End at the start of the next line and scroll it into view;
+the offset matches native End, but its displayed-line affinity and scroll position can differ.
 The dev hook is tested separately from the smoke's ordinary interactive session. Native minimized-window behavior, IME composition,
 other platforms and Firefox versions remain unmeasured; the baseline is not a statistical model of human timing.
 

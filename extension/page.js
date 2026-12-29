@@ -7193,9 +7193,13 @@
         const prototype = el.tagName === 'INPUT' ? realm.HTMLInputElement.prototype : realm.HTMLTextAreaElement.prototype;
         // Use the native setter so framework-controlled inputs (React etc.) see the change.
         const setValue = () => {
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true })) || !el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed key by key (input.js, which reads the value back and corrects it once); the plain set when the field
         // does not show the text afterwards.
@@ -7214,9 +7218,13 @@
         refuseLineBreak(el, action.text);
         const realm = el.ownerDocument.defaultView ?? window;
         const setSecret = () => {
-          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true })) || !el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed like any fill (input.js; sign-in pages watch their key events most), the plain set as the fallback. The
         // rhythm is planned blind (`secret`): its timing, and so inputMs, depend on the value's length only.

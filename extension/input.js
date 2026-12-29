@@ -1180,26 +1180,35 @@
   function inputText(el, data, state) {
     const view = viewOf(el);
     const lineBreak = data === '\n';
-    const init = { bubbles: true, composed: true, view, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : data };
-    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) return;
-    if (!el.isConnected || !insert(el, data, state)) return;
+    const init = { bubbles: true, composed: true, view, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : data, isComposing: false };
+    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) {
+      state.cancelled = true;
+      return false;
+    }
+    if (!el.isConnected || !insert(el, data, state)) return false;
     fire(el, 'input', 'InputEvent', { ...init, cancelable: false });
+    return true;
   }
 
   // What Backspace does to a field: beforeinput, the selection or the character before the caret removed, input.
   function deleteBackward(el, state) {
-    const init = { bubbles: true, composed: true, view: viewOf(el), inputType: 'deleteContentBackward', data: null };
-    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true }) || !el.isConnected) return;
+    const init = { bubbles: true, composed: true, view: viewOf(el), inputType: 'deleteContentBackward', data: null, isComposing: false };
+    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) {
+      state.cancelled = true;
+      return false;
+    }
+    if (!el.isConnected) return false;
     const value = el.value;
     let { start, end } = editRange(el, state);
     state.replaceAll = false;
     if (start === end) {
-      if (start === 0) return;
+      if (start === 0) return false;
       const pair = start >= 2 && /[\uDC00-\uDFFF]/.test(value[start - 1]) && /[\uD800-\uDBFF]/.test(value[start - 2]);
       start -= pair ? 2 : 1;
     }
     setValue(el, value.slice(0, start) + value.slice(end), start);
     fire(el, 'input', 'InputEvent', { ...init, cancelable: false });
+    return true;
   }
 
   async function shortcut(el, letter, state) {
@@ -1504,19 +1513,26 @@
     return !suggests(el);
   }
 
+  // Native event dispatch can run a microtask checkpoint between listeners. Keep the event until the edit call
+  // returns instead of reading defaultPrevented in a capture-listener microtask, before the page refused it.
+  function editCancelled(state) {
+    return state.cancelled || state.events.some(event => event.defaultPrevented);
+  }
+
   // After the keys: a fill that stopped early gets the rest of its text (inserted at the end when what the field
   // shows is the start of it); then, when the field does not hold the value (holds: residue, not a formatter's
   // output), one correction: select all and insert the value (Backspace for an empty one). Trusted when the keys
   // were. Skipped when the whole value cannot be selected (it would add to the value, not replace it). Resolves
-  // whether it corrected.
-  async function completeValue(el, expected, { stopped, trusted, slipped = false }) {
+  // whether it corrected. A refused keystroke (including an incidental typo) may still be corrected by a new edit
+  // the page accepts; each attempt has its own beforeinput, never a setter past a refusal.
+  async function completeValue(el, expected, { stopped, trusted, slipped = false, state }) {
     if (!el.isConnected) return false;
-    if (stopped && el.value !== expected && expected.startsWith(el.value)) {
+    if (stopped && !editCancelled(state) && el.value !== expected && expected.startsWith(el.value)) {
       const rest = expected.slice(el.value.length);
       const done = trusted && focusOn(el) && (await sendTrusted([{ wait: Math.round(jitter(40, 20, 15)) }, { m: 'text', text: rest }])).dispatched;
       if (!done) {
         await pause(jitter(40, 20, 15));
-        const state = { replaceAll: false };
+        state.replaceAll = false;
         try {
           el.setSelectionRange(el.value.length, el.value.length);
         } catch {
@@ -1533,13 +1549,12 @@
       if (!focusOn(el)) return false;
       const steps = expected ? [{ m: 'text', text: expected }]
         : [trustedBackspace('rawKeyDown'), { wait: Math.round(jitter(70, 30, 35)) }, trustedBackspace('keyUp')];
-      if ((await sendTrusted(steps)).dispatched) return true;
+      const firstEdit = state.events.length;
+      if ((await sendTrusted(steps)).dispatched) return !state.events.slice(firstEdit).some(event => event.defaultPrevented);
     }
-    const state = { replaceAll: false };
+    state.replaceAll = false;
     if (!(await selectAll(el, state))) return false;
-    if (expected) inputText(el, expected, state);
-    else deleteBackward(el, state);
-    return true;
+    return expected ? inputText(el, expected, state) : deleteBackward(el, state);
   }
 
   /**
@@ -1550,9 +1565,9 @@
    * A single-line input gets no line breaks. A key the page cancels inserts nothing, as for a person. change is left
    * for the blur or Enter that follows (commitPending).
    * The field is then read back: not holding exactly the value, it is corrected once (completeValue; `corrected`).
-   * `kept()` says whether the field shows the text afterwards; when it does not (a page that swallowed the keys, or
-   * a field that was replaced), `fallback()` sets the value the plain way and the pending change is dropped (the
-   * fallback fires its own).
+   * `kept()` says whether the field shows the text afterwards; when it does not and no edit was refused (swallowed
+   * keys, or a field that was replaced), `fallback()` sets the value the plain way and the pending change is dropped
+   * (the fallback fires its own).
    * `secret` (fill_secret; a password field counts as one) plans the rhythm blind, with no slips.
    * Resolves { typed, chunked, slips, corrected, fallback, ms }.
    */
@@ -1586,46 +1601,57 @@
       session: currentTypist(), random: keyRandom(), blind, slips: !blind && slipsAllowed(el),
       slipRate: Number.isFinite(config.slipRate) ? config.slipRate : RHYTHM.slip,
     });
-    let result = null;
-    if (config.trusted && deepActive(doc) === el) {
-      const trusted = await typeTrusted(el, chars, plan);
-      if (trusted) {
-        // The browser fires change itself on the blur or Enter that follows trusted typing.
-        if (pending?.el === el) pending = null;
-        const corrected = await completeValue(el, expected, { stopped: trusted.late, trusted: true, slipped: plan.slips > 0 });
-        result = { typed: trusted.typed, chunked: trusted.chunked, slips: trusted.late ? 0 : plan.slips, corrected, trusted: true };
+    const state = { replaceAll: false, shift: false, cancelled: false, events: [] };
+    // Native trusted edits do not pass through inputText. Observe cancellation after the page's handlers, too,
+    // so the plain fallback cannot undo a refused edit. Completion remains a fresh cancellable edit, and page-owned
+    // edits are read back as usual.
+    const observeEdit = event => {
+      if (event.composedPath().includes(el)) state.events.push(event);
+    };
+    const view = viewOf(el);
+    view.addEventListener('beforeinput', observeEdit, true);
+    try {
+      let result = null;
+      if (config.trusted && deepActive(doc) === el) {
+        const trusted = await typeTrusted(el, chars, plan);
+        if (trusted) {
+          // The browser fires change itself on the blur or Enter that follows trusted typing.
+          if (pending?.el === el) pending = null;
+          const corrected = await completeValue(el, expected, { stopped: trusted.late, trusted: true, slipped: plan.slips > 0, state });
+          result = { typed: trusted.typed, chunked: trusted.chunked, slips: trusted.late ? 0 : plan.slips, corrected, trusted: true };
+        }
       }
-    }
-    if (!result) {
-      const state = { replaceAll: false, shift: false };
-      if (el.value) {
-        await pause(jitter(90, 40, 30));
-        await selectAll(el, state);
-      }
-      let stopped = false;
-      if (!chars.length) {
+      if (!result) {
         if (el.value) {
-          if (fireKey(el, 'keydown', BACKSPACE)) deleteBackward(el, state);
-          await pause(jitter(70, 30, 35));
-          fireKey(el, 'keyup', BACKSPACE);
+          await pause(jitter(90, 40, 30));
+          await selectAll(el, state);
         }
-      } else {
-        ({ stopped } = await playRhythm(el, plan, state));
-        if (plan.chunked && !stopped && el.isConnected) {
-          await pause(jitter(60, 30, 15));
-          inputText(el, chars.slice(plan.typed).join(''), state);
+        let stopped = false;
+        if (!chars.length) {
+          if (el.value) {
+            if (fireKey(el, 'keydown', BACKSPACE)) deleteBackward(el, state);
+            await pause(jitter(70, 30, 35));
+            fireKey(el, 'keyup', BACKSPACE);
+          }
+        } else {
+          ({ stopped } = await playRhythm(el, plan, state));
+          if (plan.chunked && !stopped && el.isConnected) {
+            await pause(jitter(60, 30, 15));
+            inputText(el, chars.slice(plan.typed).join(''), state);
+          }
         }
+        const corrected = await completeValue(el, expected, { stopped, trusted: false, slipped: plan.slips > 0, state });
+        result = { typed: plan.typed, chunked: plan.chunked && el.isConnected, slips: stopped ? 0 : plan.slips, corrected };
       }
-      const corrected = await completeValue(el, expected, { stopped, trusted: false, slipped: plan.slips > 0 });
-      result = { typed: plan.typed, chunked: plan.chunked && el.isConnected, slips: stopped ? 0 : plan.slips, corrected };
+      let fellBack = false;
+      if (fallback && !editCancelled(state) && !kept()) {
+        fellBack = fallback() !== false;
+        if (fellBack && pending?.el === el) pending = null;
+      }
+      return finish(started, { ...result, fallback: fellBack });
+    } finally {
+      view.removeEventListener('beforeinput', observeEdit, true);
     }
-    let fellBack = false;
-    if (fallback && !kept()) {
-      fallback();
-      fellBack = true;
-      if (pending?.el === el) pending = null;
-    }
-    return finish(started, { ...result, fallback: fellBack });
   }
 
   /**
@@ -1676,6 +1702,12 @@
     let proceeded = fireKey(el, 'keydown', NAMED.Enter);
     if (proceeded) proceeded = fireKey(el, 'keypress', NAMED.Enter);
     if (proceeded) {
+      // Firefox sends this before change and implicit submission in a single-line field. Cancelling it refuses
+      // a line break, but does not cancel submission; cancelling keydown or keypress above does both.
+      fire(el, 'beforeinput', 'InputEvent', {
+        bubbles: true, composed: true, cancelable: true, view: viewOf(el),
+        inputType: 'insertLineBreak', data: null, isComposing: false,
+      });
       if (pending?.el === el) {
         const { start } = pending;
         pending = null;
@@ -1703,6 +1735,171 @@
       || (el.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'submit', 'reset', 'image', 'file', 'range', 'color'].includes(el.type)));
   }
 
+  const verticalCarets = new WeakMap();
+  const caretSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+  // Text controls do not expose their editor's Selection, even in Firefox. Measure their displayed lines without
+  // attaching a mirror to the page. Contenteditable below uses Selection.modify and the browser's own layout.
+  function controlLayout(el) {
+    const style = viewOf(el).getComputedStyle(el);
+    const context = el.ownerDocument.createElement('canvas').getContext('2d');
+    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const spacing = parseFloat(style.letterSpacing) || 0;
+    const tab = (parseFloat(style.tabSize) || 8) * context.measureText(' ').width;
+    const measure = text => {
+      let width = 0;
+      for (const [i, part] of text.split('\t').entries()) {
+        if (i) width = (Math.floor(width / tab) + 1) * tab;
+        width += context.measureText(part).width + Array.from(part).length * spacing;
+      }
+      return width;
+    };
+    const left = parseFloat(style.paddingLeft) || 0;
+    const right = parseFloat(style.paddingRight) || 0;
+    const top = parseFloat(style.paddingTop) || 0;
+    const bottom = parseFloat(style.paddingBottom) || 0;
+    const width = Math.max(1, el.clientWidth - left - right);
+    const text = el.value;
+    const boundaries = [0, ...Array.from(caretSegments.segment(text), part => part.index + part.segment.length)];
+    const lines = [];
+    const wrap = el.tagName === 'TEXTAREA' && el.wrap !== 'off';
+    let start = 0;
+    let lastBreak = 0;
+    for (let i = 1; i < boundaries.length; i++) {
+      const at = boundaries[i - 1];
+      const end = boundaries[i];
+      if (text[at] === '\n') {
+        lines.push({ start, end: at });
+        start = end;
+        lastBreak = start;
+      } else {
+        if (wrap && at > start && measure(text.slice(start, end).trimEnd()) > width) {
+          const stop = lastBreak > start ? lastBreak : at;
+          lines.push({ start, end: stop });
+          start = stop;
+        }
+        if (/\s/u.test(text.slice(at, end))) lastBreak = end;
+      }
+    }
+    lines.push({ start, end: text.length });
+    const metrics = context.measureText('M');
+    const lineHeight = parseFloat(style.lineHeight) || metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent;
+    return { text, style, measure, boundaries, lines, lineHeight, left, right, top, bottom, width };
+  }
+
+  // Scroll the caret's rectangle through its scrollable ancestors, without revealing the whole field or waiting.
+  function revealCaret(el, rectangle) {
+    const rect = { left: rectangle.left, right: rectangle.right, top: rectangle.top, bottom: rectangle.bottom };
+    const doc = el.ownerDocument;
+    for (let node = el; node; node = composedParent(node)) {
+      if (node.nodeType !== 1) continue;
+      const root = node === doc.scrollingElement;
+      const box = root ? { left: 0, top: 0 } : node.getBoundingClientRect();
+      const left = box.left + (root ? 0 : node.clientLeft);
+      const top = box.top + (root ? 0 : node.clientTop);
+      const width = root ? viewOf(el).innerWidth : node.clientWidth;
+      const height = root ? viewOf(el).innerHeight : node.clientHeight;
+      const x = rect.left < left ? rect.left - left : Math.max(0, rect.right - left - width);
+      const y = rect.top < top ? rect.top - top : Math.max(0, rect.bottom - top - height);
+      const beforeX = node.scrollLeft;
+      const beforeY = node.scrollTop;
+      if (x || y) node.scrollBy({ left: x, top: y, behavior: 'instant' });
+      rect.left -= node.scrollLeft - beforeX;
+      rect.right -= node.scrollLeft - beforeX;
+      rect.top -= node.scrollTop - beforeY;
+      rect.bottom -= node.scrollTop - beforeY;
+    }
+  }
+
+  function moveCaret(el, name, mods) {
+    const backward = ['ArrowLeft', 'ArrowUp', 'Home'].includes(name);
+    if (el.isContentEditable) {
+      const selection = el.ownerDocument.getSelection();
+      if (!selection?.rangeCount || !el.contains(selection.focusNode)) return;
+      const anchor = selection.anchorNode;
+      const anchorOffset = selection.anchorOffset;
+      const focus = selection.focusNode;
+      const focusOffset = selection.focusOffset;
+      const direction = name === 'ArrowLeft' ? 'left' : name === 'ArrowRight' ? 'right' : backward ? 'backward' : 'forward';
+      const granularity = name === 'Home' || name === 'End' ? 'lineboundary' : name === 'ArrowUp' || name === 'ArrowDown' ? 'line' : 'character';
+      selection.modify(mods.shift ? 'extend' : 'move', direction, granularity);
+      // A boundary key must not move selection out of this editing host into the surrounding page.
+      if (!el.contains(selection.focusNode)) selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
+      const range = el.ownerDocument.createRange();
+      range.setStart(selection.focusNode, selection.focusOffset);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      if (rect.height) revealCaret(el, rect);
+      return;
+    }
+    if (!hasSelectionApi(el)) return;
+    const layout = controlLayout(el);
+    const { text, lines, boundaries, measure } = layout;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const reverse = el.selectionDirection === 'backward';
+    const anchor = reverse ? end : start;
+    const focus = reverse ? start : end;
+    const prior = verticalCarets.get(el);
+    const sameCaret = prior && prior.start === start && prior.end === end && prior.reverse === reverse && prior.length === text.length;
+    let lineIndex = lines.findIndex((line, i) => focus <= line.end && (focus < lines[i + 1]?.start || i === lines.length - 1));
+    if (lineIndex < 0) lineIndex = lines.length - 1;
+    if (sameCaret && lines[prior.line] && focus >= lines[prior.line].start && focus <= lines[prior.line].end) lineIndex = prior.line;
+    let caretLine = null;
+    let position = focus;
+    const vertical = name === 'ArrowUp' || name === 'ArrowDown';
+    let x = measure(text.slice(lines[lineIndex].start, focus));
+    if (name === 'ArrowLeft' || name === 'ArrowRight') {
+      // Firefox follows visual direction in a right-to-left run. Grapheme boundaries keep accents and emoji whole.
+      const rtl = /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(text) && !/[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u.test(text);
+      const previous = backward !== rtl;
+      if (!mods.shift && start !== end) position = previous ? start : end;
+      else position = previous ? boundaries.filter(at => at < focus).at(-1) ?? 0 : boundaries.find(at => at > focus) ?? text.length;
+    } else if (el.tagName !== 'TEXTAREA') {
+      position = backward ? 0 : text.length;
+    } else if (vertical) {
+      if (sameCaret && prior.x !== null) x = prior.x;
+      const next = lineIndex + (backward ? -1 : 1);
+      if (next < 0 || next >= lines.length) {
+        position = backward ? 0 : text.length;
+        caretLine = backward ? 0 : lines.length - 1;
+      } else {
+        caretLine = next;
+        const line = lines[next];
+        let distance = Infinity;
+        for (const at of boundaries) {
+          if (at < line.start || at > line.end) continue;
+          const delta = Math.abs(measure(text.slice(line.start, at)) - x);
+          if (delta < distance) {
+            position = at;
+            distance = delta;
+          }
+        }
+      }
+    } else {
+      position = backward ? lines[lineIndex].start : lines[lineIndex].end;
+      caretLine = lineIndex;
+    }
+    const nextStart = mods.shift ? Math.min(anchor, position) : position;
+    const nextEnd = mods.shift ? Math.max(anchor, position) : position;
+    const direction = mods.shift && position < anchor ? 'backward' : 'forward';
+    el.setSelectionRange(nextStart, nextEnd, direction);
+    lineIndex = lines.findIndex((line, i) => position <= line.end && (position < lines[i + 1]?.start || i === lines.length - 1));
+    if (lineIndex < 0) lineIndex = lines.length - 1;
+    // At a soft wrap the same offset is the end of one displayed line and the start of the next. End stays on
+    // the old line, including for caret scrolling and the vertical key that follows.
+    if (caretLine !== null) lineIndex = caretLine;
+    verticalCarets.set(el, { start: nextStart, end: nextEnd, reverse: direction === 'backward', length: text.length, x: vertical ? x : null, line: lineIndex });
+    const caretX = measure(text.slice(lines[lineIndex].start, position));
+    const caretY = lineIndex * layout.lineHeight;
+    el.scrollLeft = Math.max(0, Math.min(el.scrollLeft, caretX), caretX - layout.width + 1);
+    el.scrollTop = Math.max(0, Math.min(el.scrollTop, caretY), caretY + layout.top + layout.lineHeight - el.clientHeight);
+    const box = el.getBoundingClientRect();
+    const left = box.left + el.clientLeft + layout.left + caretX - el.scrollLeft;
+    const top = box.top + el.clientTop + layout.top + caretY - el.scrollTop;
+    revealCaret(el, { left, right: left + 1, top, bottom: top + layout.lineHeight });
+  }
+
   // What the browser itself does after an uncancelled synthetic key (which it never does for one): Tab moves focus,
   // the paging keys scroll the page outside a field, Space activates a focused button, checkbox or radio (the caller
   // has cleared that control) or scrolls the page. Ctrl/Cmd shortcuts have no default here: the page's own handlers
@@ -1719,7 +1916,10 @@
       next.focus();
       return;
     }
-    if (editable(el)) return;
+    if (editable(el)) {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(name)) moveCaret(el, name, mods);
+      return;
+    }
     if (name === 'Space' && el !== doc.body && el !== doc.documentElement
       && (el.tagName === 'BUTTON' || ['checkbox', 'radio', 'button', 'submit', 'reset'].includes(el.type) || el.getAttribute('role') === 'button')) {
       keyboardClick(el);
@@ -1776,13 +1976,17 @@
     }
     const proceeded = fireKey(el, 'keydown', key, flags);
     if (proceeded && name === 'Space' && !held.length) fireKey(el, 'keypress', key, flags);
+    const beforeRelease = ['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(name);
+    if (proceeded && beforeRelease && el.isConnected && !flags.ctrl && !flags.meta) keyDefault(el, name, flags);
     await pause(jitter(70, 30, 25));
-    if (el.isConnected) fireKey(el, 'keyup', key, flags);
+    // Tab's default moves focus while the key is held. Key releases, including Shift, reach the current focus.
+    const releaseTarget = () => deepActive(el.ownerDocument) ?? el;
+    if (releaseTarget().isConnected) fireKey(releaseTarget(), 'keyup', key, flags);
     for (const mod of [...held].reverse()) {
       await pause(jitter(40, 20, 10));
-      if (el.isConnected) fireKey(el, 'keyup', mod, {});
+      if (releaseTarget().isConnected) fireKey(releaseTarget(), 'keyup', mod, {});
     }
-    if (proceeded && el.isConnected && !held.some(mod => mod !== NAMED.Shift)) {
+    if (proceeded && !beforeRelease && el.isConnected && !held.some(mod => mod !== NAMED.Shift)) {
       if (stillValid && !(await stillValid())) return finish(started, { proceeded: false, stale: true });
       beforeActivation?.();
       keyDefault(el, name, flags);
