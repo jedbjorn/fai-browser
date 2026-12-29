@@ -39,3 +39,5 @@ Literal guard baseline (pre-existing exact quoted occurrences, fixed before this
 - `src/wake.js`: `none` (4)
 
 These are existing browser/permission/protocol tokens (for example default, none, low/high event priority), HTML autocomplete attributes, numeric API/schema property names, and an existing manual Claude probe (the sole model-name exception: scripts/manual-invite-e2e.mjs uses haiku). No chat model or effort table is exempted. They are not an effort capability table. The guard checks every production JS/TS/HTML/CSS file under src, extension, scripts, integrations, tasks and skills, and forbids any increase, including inside newly added files. Captured model ids, level names and synthetic future words drive the check. It cannot recognize an arbitrary invented name absent from those vocabularies; synthetic parsing tests additionally require new values to work without a code change.
+
+Detection fixture exception: `scripts/detection-findings.mjs` adds `medium` (7), solely as estimated fix complexity for recorded input findings. These are engineering estimates, not model reasoning levels or provider capability names.

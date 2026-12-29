@@ -1,7 +1,8 @@
 // Realistic input (extension/input.js) in headless Chromium, run the way the extension runs it: input.js and page.js
 // evaluated in an isolated world (CDP Page.createIsolatedWorld), actions through __faiPage.execute. Checked against
 // fixtures/detection/detector.html, a stand-in for a bot-detection script's client half: the realistic path trips
-// none of its heuristics (only isTrusted, which no content script can set), the plain path trips the usual ones;
+// its legacy heuristics pass, the stronger native comparisons expose named FINDING todos, and the plain path trips
+// the usual ones; isTrusted and manufactured activation remain inherent limits;
 // every click, submit and change happens exactly once; nothing shows in the page's own world (globals, DOM,
 // console); a controlled input and a key-swallowing field still end up filled; the added latency stays modest.
 // CHROMIUM_PATH overrides the browser binary.
@@ -10,16 +11,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { chromium } from 'playwright-core';
+import { DETECTION_FINDINGS, unknownDetectionChecks } from '../scripts/detection-findings.mjs';
 import { headlessEnv } from '../scripts/headless-env.mjs';
 
 const ROOT = new URL('..', import.meta.url);
 const INPUT_SOURCE = await readFile(new URL('extension/input.js', ROOT), 'utf8');
 const PAGE_SOURCE = await readFile(new URL('extension/page.js', ROOT), 'utf8');
+const NATIVE_BASELINE = await readFile(new URL('fixtures/detection/native-firefox.json', ROOT), 'utf8');
 const DETECTOR = await readFile(new URL('fixtures/detection/detector.html', ROOT), 'utf8');
 const ORIGIN = 'https://detector.test';
 const ALLOW = ['navigate', 'controls', 'submit_safe'];
 
 let browser;
+let realisticChecks;
+let widerChecks;
+let footprintChecks;
+let hiddenChecks;
 test.before(async () => {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
@@ -28,17 +35,20 @@ test.before(async () => {
 });
 test.after(() => browser?.close());
 
-async function open(t, body, { realistic = true, path = '/', origin = ORIGIN } = {}) {
+async function open(t, body, { realistic = true, path = '/', origin = ORIGIN, preload } = {}) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   t.after(() => context.close());
+  if (preload) await context.addInitScript({ content: preload });
   const page = await context.newPage();
   const requests = [];
   await page.route(`${origin}/**`, route => {
     requests.push(new URL(route.request().url()).pathname);
     const url = new URL(route.request().url());
+    if (url.pathname === '/native-firefox.json') return route.fulfill({ contentType: 'application/json', body: NATIVE_BASELINE });
     route.fulfill({ contentType: 'text/html', body: url.pathname === '/next' ? '<!doctype html><title>Next</title><h1>Next</h1>' : body });
   });
   await page.goto(origin + path);
+  if (body === DETECTOR) await page.evaluate(() => window.__detector.ready);
   const consoleMessages = [];
   page.on('console', message => consoleMessages.push(message.text()));
   const cdp = await context.newCDPSession(page);
@@ -141,6 +151,10 @@ test('realistic input trips none of the detector heuristics, once per action, wi
   const results = await runSequence(run);
   await new Promise(resolve => setTimeout(resolve, 150));
   const report = await detector(page);
+  realisticChecks = report.checks;
+  assert.equal(report.baseline.status, 'loaded');
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  t.diagnostic(`sequence checks: ${JSON.stringify(Object.fromEntries(report.checks.map(item => [item.name, `${item.target}: ${item.detail}`])))}`);
   assert.deepEqual(report.flags, {}, report.details.join('\n'));
   assert.ok(report.untrusted > 0, 'isTrusted stays false: the one signal a content script cannot change');
   // Exactly once: each control's click (Enter clicks the form's default button, as a browser does), the one submit,
@@ -802,3 +816,100 @@ test('a control whose own box shifts under the pointer is still refused as movin
   assert.match(result.error ?? '', /^target_unavailable: The control is moving/);
   assert.equal(await page.textContent('#status'), 'Nothing pressed');
 });
+
+test('wider detector matrix captures standalone hover, named keys, point, frame, shadow and cancelled edits', async t => {
+  const { page, run } = await open(t, DETECTOR);
+  await act(run, 'Hover sample', { type: 'hover' });
+  await actOnField(run, 'Sequence start', { type: 'fill_supplied_text', text: 'abcd' });
+  for (const key of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    await run(`__faiInput.press(document.activeElement, ${JSON.stringify(key)})`);
+  }
+  await actOnField(run, 'Cancelled edit', { type: 'fill_supplied_text', text: 'x' });
+  await act(run, 'Shadow sample', { type: 'click' });
+  await act(run, 'Frame sample', { type: 'click' });
+  await run(`__faiInput.click(document.getElementById('point'), { point: { x: innerWidth * .91, y: innerHeight * .06 } })`);
+  const report = await detector(page);
+  widerChecks = report.checks;
+  assert.equal(report.baseline.status, 'loaded');
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  t.diagnostic(`wider checks: ${JSON.stringify(Object.fromEntries(report.checks.map(item => [item.name, `${item.target}: ${item.detail}`])))}`);
+  assert.equal(report.counts.click.hover ?? 0, 0, 'hover never presses');
+  assert.equal(report.counts.change['sequence-start'] ?? 0, 0, 'refilling the same value earns no change');
+  assert.equal(report.counts.change.cancel, 1, 'the current cancelled-fill fallback changes once');
+  for (const id of ['point', 'shadow-button', 'frame/frame-button']) assert.equal(report.counts.click[id], 1, id);
+  const events = report.events;
+  for (const key of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    assert.ok(events.some(e => e.type === 'keydown' && e.key === key), key);
+    assert.ok(events.some(e => e.type === 'keyup' && e.key === key), key);
+  }
+  assert.ok(events.some(e => e.type === 'beforeinput' && e.target === 'cancel' && e.cancelled));
+  assert.ok(events.some(e => e.type === 'click' && e.target === 'shadow-button' && e.observedTarget === 'shadow' && e.path.includes('shadow-button')));
+});
+
+test('descriptor footprint includes hidden markers on all three objects without invoking getters', async t => {
+  const { page } = await open(t, DETECTOR);
+  assert.deepEqual((await detector(page)).footprint.changes, [], 'isolated input and page scripts add no page-world properties');
+  await page.evaluate(() => {
+    for (const object of [window, document, navigator]) Object.defineProperty(object, '__probe', {
+      configurable: true, get() { throw new Error('the descriptor scanner invoked a getter'); },
+    });
+  });
+  const footprint = (await detector(page)).footprint;
+  assert.deepEqual(footprint.changes.map(change => change.object), ['window', 'document', 'navigator']);
+  assert.ok(footprint.changes.every(change => change.descriptor.kind === 'accessor' && !change.descriptor.enumerable));
+  assert.deepEqual(footprint.inherent, []);
+  const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
+  await page.evaluate(hook);
+  const report = await detector(page);
+  footprintChecks = report.checks;
+  assert.equal(report.baseline.status, 'loaded');
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  const marker = report.footprint.changes.find(change => change.name === '__faiDevHook');
+  assert.equal(marker.owner, 'FAI');
+  assert.equal(report.footprint.changes.find(change => change.name === 'fetch').owner, 'FAI');
+  assert.equal(marker.descriptor.enumerable, false);
+  assert.equal(marker.descriptor.configurable, false);
+  assert.equal(await page.evaluate(() => Object.keys(window).includes('__faiDevHook')), false);
+});
+
+test('a dev hook installed at document_start remains visible to the descriptor scan', async t => {
+  const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
+  const { page } = await open(t, DETECTOR, { preload: hook });
+  const marker = (await detector(page)).footprint.changes.find(change => change.name === '__faiDevHook');
+  assert.equal(marker.change, 'present_at_load');
+  assert.equal(marker.descriptor.enumerable, false);
+});
+
+test('hidden-document verdict catches ordinary input with visibility shimmed in both worlds', async t => {
+  const { page, run } = await open(t, DETECTOR);
+  // Deterministic visibility coverage, without minimizing a shared desktop window or switching an approved tab.
+  // This checks the content layer's hidden-document branch; it is not a native window-manager measurement.
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
+  await run(`Object.defineProperty(document, 'hidden', { value: true, configurable: true }); true`);
+  await run(`__faiInput.hover(document.getElementById('hover'))`);
+  hiddenChecks = (await detector(page)).checks;
+  assert.ok(hiddenChecks.some(check => check.name === 'hidden_input'));
+  assert.deepEqual(unknownDetectionChecks(hiddenChecks), []);
+});
+
+test('shadow capture counts a reused composed Event once per dispatch, without losing the second dispatch', async t => {
+  const { page } = await open(t, DETECTOR);
+  await page.evaluate(() => {
+    const button = document.getElementById('shadow').shadowRoot.querySelector('button');
+    const event = new MouseEvent('mousemove', { bubbles: true, composed: true, view: window, clientX: 10, clientY: 10 });
+    button.dispatchEvent(event);
+    button.dispatchEvent(event);
+  });
+  const events = (await detector(page)).events.filter(event => event.type === 'mousemove' && event.target === 'shadow-button');
+  assert.equal(events.length, 2);
+  assert.ok(events.every(event => event.listener === 'window' && event.observedTarget === 'shadow'));
+});
+
+for (const [name, finding] of Object.entries(DETECTION_FINDINGS)) {
+  test(`FINDING: ${finding.title}`, { todo: finding.observable }, () => {
+    const checks = name === 'submit_beforeinput' ? realisticChecks : name === 'footprint_fai' ? footprintChecks
+      : name === 'hidden_input' ? hiddenChecks : widerChecks;
+    assert.ok(Array.isArray(checks), 'the finding scenario ran');
+    assert.deepEqual(checks.filter(check => check.name === name), []);
+  });
+}

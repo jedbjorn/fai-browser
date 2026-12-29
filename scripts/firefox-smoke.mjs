@@ -132,13 +132,13 @@ async function main() {
   check('FAI service started', `port ${daemonPort}`);
 
   const fixtures = new Map([['/index.html', 'index.html'], ['/about.html', 'about.html'],
-    ['/keys.html', 'secrets/keys.html'], ['/fakes.js', 'secrets/fakes.js'], ['/detector.html', 'detection/detector.html']]);
+    ['/keys.html', 'secrets/keys.html'], ['/fakes.js', 'secrets/fakes.js'], ['/detector.html', 'detection/detector.html'], ['/native-firefox.json', 'detection/native-firefox.json']]);
   site = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/report') {
       let body = '';
       for await (const chunk of req) {
         body += chunk;
-        if (body.length > 100_000) throw new Error('Detection report too large');
+        if (body.length > 2_000_000) throw new Error('Detection report too large');
       }
       detection = JSON.parse(body);
       res.writeHead(204);
@@ -149,7 +149,7 @@ async function main() {
       res.writeHead(404);
       return res.end();
     }
-    res.setHeader('Content-Type', name.endsWith('.js') ? 'text/javascript' : 'text/html');
+    res.setHeader('Content-Type', name.endsWith('.json') ? 'application/json' : name.endsWith('.js') ? 'text/javascript' : 'text/html');
     res.end(await readFile(join(root, 'fixtures', name)));
   });
   await new Promise(done => site.listen(0, '127.0.0.1', done));
@@ -347,7 +347,7 @@ async function main() {
   await until('the local detection report', () => detection);
   const capabilityMatrix = evaluateDetection(detection, { webdriver: true, persistentProfile: false });
   console.log(`detection capability matrix ${JSON.stringify(capabilityMatrix)}`);
-  check('Firefox detection fixture: realistic input has no avoidable flags and every action works once');
+  check('Firefox detection fixture: legacy assertions pass, native differences are named FINDINGs, and every action works once');
   check('Firefox detection fixture: no FAI page globals or DOM mutations; inherent signals reported explicitly');
 
   // --- what this Firefox offers (compat.js feature report, read in an extension page) ----------------------------

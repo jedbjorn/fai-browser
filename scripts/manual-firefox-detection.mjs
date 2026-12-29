@@ -9,6 +9,7 @@ import { evaluateDetection, runDetectionMatrix } from './detection-matrix.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const approvalMs = Number(process.env.FAI_MANUAL_SMOKE_APPROVAL_MS) || 180_000;
+const nativeBaseline = await readFile(join(root, 'fixtures', 'detection', 'native-firefox.json'), 'utf8');
 const detector = await readFile(join(root, 'fixtures', 'detection', 'detector.html'), 'utf8');
 let report = null;
 const site = http.createServer(async (req, res) => {
@@ -17,11 +18,15 @@ const site = http.createServer(async (req, res) => {
       let body = '';
       for await (const chunk of req) {
         body += chunk;
-        if (body.length > 100_000) throw new Error('Detection report too large');
+        if (body.length > 2_000_000) throw new Error('Detection report too large');
       }
       report = JSON.parse(body);
       res.writeHead(204);
       return res.end();
+    }
+    if (req.method === 'GET' && req.url === '/native-firefox.json') {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(nativeBaseline);
     }
     if (req.method === 'GET' && (req.url === '/' || req.url === '/detector.html')) {
       res.setHeader('Content-Type', 'text/html');
@@ -74,7 +79,7 @@ Waiting up to ${Math.round(approvalMs / 1000)} s for your approval…`);
   if (!report) throw new Error('The fixture did not post its report to the loopback server.');
   const matrix = evaluateDetection(report, { webdriver: false, persistentProfile: true });
   console.log(`\n${JSON.stringify(matrix, null, 2)}\n`);
-  console.log('PASS: the normal Firefox profile has no avoidable detector flags, no FAI page-world globals or DOM mutations, and navigator.webdriver is false. Content-script events remain untrusted and have no manufactured user activation.');
+  console.log('PASS: legacy assertions hold, native differences are listed as known FINDINGs, no FAI page-world globals or DOM mutations were found, and navigator.webdriver is false. Content-script events remain untrusted and have no manufactured user activation.');
 } catch (error) {
   console.error(`\nFAIL: ${error.message}`);
   process.exitCode = 1;

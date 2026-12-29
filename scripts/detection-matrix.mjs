@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DETECTION_FINDINGS, unknownDetectionChecks } from './detection-findings.mjs';
 import { directResult } from '../src/result.js';
 
 export const DETECTION_TEXT = {
@@ -7,7 +8,7 @@ export const DETECTION_TEXT = {
   query: 'Flights to Oslo',
 };
 
-export function assertDetectionReceipt(response, action, { submit = false, text = '' } = {}) {
+export function assertDetectionReceipt(response, action, { submit = false, text = '', hover = false } = {}) {
   const receipt = directResult(response?.result ?? response);
   assert.ok(['acted', 'completed'].includes(receipt.status),
     `${action.description}: ${JSON.stringify(response).slice(0, 500)}`);
@@ -17,7 +18,8 @@ export function assertDetectionReceipt(response, action, { submit = false, text 
   const label = JSON.stringify(String(action.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80));
   const intended = {
     navigate_allowed_url: `open ${action.url}`,
-    click: `click ${label}`,
+    click: `${hover ? 'hover' : 'click'} ${label}`,
+    reveal: `reveal ${label}`,
     fill_supplied_text: `fill ${label} with supplied ${action.suppliedName}`,
     fill: `fill ${label} (${text.length} chars)`,
     select: `select ${JSON.stringify(action.optionLabel ?? action.value)} in ${label}`,
@@ -44,9 +46,18 @@ export async function runDetectionMatrix(client, requestId, origin) {
     let actions = page.actions ?? [];
     const matches = item => Object.entries(match).every(([key, value]) => item[key] === value);
     let action = actions.find(matches);
-    // The spacer needs several wheel scrolls on a small viewport. Exercise explicit scrolling, as the matrix did
-    // before click actions stopped scrolling implicitly; never click an offscreen control or change the page here.
+    // Reveal changes presentation before a fresh offer is chosen. Explicit wheel scrolls remain a separate case
+    // and a fallback for targets not yet discovered on a small viewport.
     for (let remaining = 12; !action && direction && remaining > 0; remaining--) {
+      const reveal = actions.find(item => item.type === 'reveal' && item.label === match.label);
+      if (reveal) {
+        const revealed = await client.act({ requestId, revision: page.revision, actionId: reveal.id, waitMs: 20_000 });
+        assertDetectionReceipt(revealed, reveal);
+        page = await client.observe({ requestId, suppliedText });
+        actions = page.actions ?? [];
+        action = actions.find(matches);
+        continue;
+      }
       const scroll = actions.find(item => item.type === 'scroll' && item.direction === direction);
       assert.ok(scroll, `a scroll ${direction} toward ${match.label}`);
       const moved = await client.act({ requestId, revision: page.revision, actionId: scroll.id, waitMs: 20_000 });
@@ -69,6 +80,27 @@ export async function runDetectionMatrix(client, requestId, origin) {
   await act({ type: 'fill_supplied_text', suppliedName: 'notes', label: 'Notes' });
   await act({ type: 'fill', label: 'Search' }, { text: suppliedText.query, submit: true, commits: false });
   await act({ type: 'select', label: 'Sort by', value: 'price' });
+  await act({ type: 'click', label: 'Hover sample' }, { hover: true }, 'down');
+  await act({ type: 'fill', label: 'Sequence start' }, { text: 'abcd' }, 'down');
+  for (const key of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+    const response = await client.act({ requestId, revision: page.revision, key, waitMs: 20_000 });
+    const receipt = directResult(response?.result ?? response);
+    assert.equal(receipt.status, 'acted', `named key ${key}: ${JSON.stringify(receipt)}`);
+    assert.deepEqual(receipt.did, [`press ${key}`]);
+    page = await client.observe({ requestId, suppliedText });
+  }
+  await act({ type: 'fill', label: 'Cancelled edit' }, { text: 'x' }, 'down');
+  await act({ type: 'click', label: 'Shadow sample' }, {}, 'down');
+  await act({ type: 'click', label: 'Frame sample' }, {}, 'down');
+  page = await client.observe({ requestId, suppliedText, capture: true });
+  const image = page.image ?? page.screenshot;
+  assert.ok(image?.width > 0 && image?.height > 0, 'point case has screenshot dimensions');
+  const pointed = await client.act({ requestId, revision: page.revision,
+    point: { x: Math.round(image.width * 0.91), y: Math.round(image.height * 0.06) }, waitMs: 20_000 });
+  const pointReceipt = directResult(pointed?.result ?? pointed);
+  assert.equal(pointReceipt.status, 'acted', JSON.stringify(pointReceipt));
+  assert.deepEqual(pointReceipt.did, ['click "Point sample"']);
+  page = await client.observe({ requestId, suppliedText });
   await act({ type: 'scroll', direction: 'down' });
   await act({ type: 'click', label: 'Load more results' }, {}, 'down');
   await act({ type: 'click', label: 'Jump to results' }, {}, 'up');
@@ -79,12 +111,19 @@ export async function runDetectionMatrix(client, requestId, origin) {
 export function evaluateDetection(detection, { webdriver, persistentProfile }) {
   assert.ok(detection && typeof detection === 'object', JSON.stringify(detection));
   assert.deepEqual(detection.report.flags, {}, detection.report.details.join('\n'));
+  assert.equal(detection.report.baseline.status, 'loaded', 'the native Firefox baseline is available');
+  assert.deepEqual(unknownDetectionChecks(detection.report.checks), [], 'unregistered sequence regression');
   assert.ok(detection.report.untrusted > 0, 'content-script events remain honestly untrusted');
   assert.equal(detection.report.counts.submit, 1);
   assert.deepEqual(detection.report.counts.click, {
     show: 1, name: 1, notes: 1, q: 1, go: 1, sort: 1, far: 1, section: 1, finish: 1,
+    'sequence-start': 1, cancel: 1, 'shadow-button': 1, 'frame/frame-button': 1, point: 1,
   });
-  assert.deepEqual(detection.report.counts.change, { name: 1, notes: 1, q: 1, sort: 1 });
+  assert.deepEqual(detection.report.counts.change, { name: 1, notes: 1, q: 1, sort: 1, cancel: 1 });
+  assert.equal(detection.coverage.hoverClicks, 0, 'standalone hover never presses');
+  assert.ok(detection.report.events.some(event => event.target === 'hover' && event.type === 'pointermove'));
+  assert.ok(detection.report.events.some(event => event.target === 'frame/frame-button' && event.type === 'click' && event.context === 'frame'));
+  assert.ok(detection.report.events.some(event => event.target === 'shadow-button' && event.type === 'click' && event.observedTarget === 'shadow' && event.path.includes('shadow')));
   assert.deepEqual(detection.globals, []);
   assert.deepEqual(detection.mutations, []);
   assert.equal(detection.activation, false, 'synthetic events do not manufacture user activation');
@@ -94,7 +133,11 @@ export function evaluateDetection(detection, { webdriver, persistentProfile }) {
     status: 'More results loaded.', hash: '#results',
   });
   return {
-    event_sequences: { status: 'pass', avoidable_flags: detection.report.flags },
+    event_sequences: { status: detection.report.checks.length ? 'known_gaps' : 'pass', avoidable_flags: detection.report.flags,
+      findings: [...new Set(detection.report.checks.map(check => check.name))].map(name => ({ name, ...DETECTION_FINDINGS[name] })) },
+    native_baseline: detection.report.baseline,
+    inherent_synthetic_limits: detection.report.inherent,
+    footprint: detection.report.footprint,
     action_effects: { status: 'pass', counts: detection.report.counts },
     isolated_world: { status: 'pass', fai_globals: detection.globals },
     dom_cleanliness: { status: 'pass', mutations: detection.mutations },
