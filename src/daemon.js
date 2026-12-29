@@ -2625,9 +2625,13 @@ export function createDaemon(options = {}) {
       }
       case 'chat_history': {
         const after = countOf(args.after, 0, Number.MAX_SAFE_INTEGER);
-        const found = await chatStore.read(chatIdOf(args), { after });
+        const chatId = chatIdOf(args);
+        // Whether a turn runs is read before the records. A turn that ends while they are read then shows as still
+        // running (the next read has its answer), never as ended without the answer it just wrote.
+        const running = chats.running(chatId);
+        const found = await chatStore.read(chatId, { after });
         if (!found) throw new ChatError('unknown_chat', 'No such chat.');
-        return { chat: chatView(found.chat), messages: found.records, cursor: found.records.at(-1)?.id ?? after };
+        return { chat: { ...chatView(found.chat), running }, messages: found.records, cursor: found.records.at(-1)?.id ?? after };
       }
       case 'chat_delete': {
         const chatId = chatIdOf(args);
