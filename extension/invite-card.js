@@ -4,7 +4,7 @@
 // is chosen directly with Use or Act; testing is available only on a listed test site. The
 // optional "What should it do?" text is the user's own words: it comes only from this input.
 // Everything the daemon reports (host, repo name, ids, errors) is rendered with textContent only.
-import { askSiteAccess, element, TESTING_WARNING } from './ui.js';
+import { askSiteAccess, element, pressGuard, TESTING_WARNING } from './ui.js';
 import { approvalTabMode, AUTOMATIC_POPUPS_POLICY, AUTOMATIC_POPUPS_TEXT } from './permissions.js';
 
 export const HOST_NAMES = Object.freeze({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', unknown: 'Agent' });
@@ -52,16 +52,21 @@ function since(at) {
  * What the invite's wake did, in a line, and whether the copy fallback is needed (true; `soft` after a sent wake). `invite` is the request view's
  * `invite` ({state, wake: {state, error}, session, joinedBy}).
  */
-export function wakeLine(invite) {
+export function wakeLine(invite, waitingSince = Date.parse(invite?.createdAt ?? '')) {
   const who = invite?.session ? agentLabel(invite.session) : 'your agent';
   if (invite?.state === 'joined') {
-    return { text: `${invite.joinedBy ? agentLabel(invite.joinedBy) : 'The agent'} joined and works in this tab.`, fallback: false };
+    return { text: `${invite.joinedBy ? agentLabel(invite.joinedBy) : 'The agent'} joined this tab.`, fallback: false };
   }
   const wake = invite?.wake?.state ?? 'none';
-  if (wake === 'queued' || wake === 'sent') return { text: `Waking ${who}…`, fallback: false };
+  const slow = Number.isFinite(waitingSince) && Date.now() - waitingSince >= 10_000;
+  if (['queued', 'sent', 'delivered', 'skipped'].includes(wake) && slow) {
+    return { text: `Still waiting for ${who}. No agent has joined after 10 seconds.`, fallback: true };
+  }
+  if (wake === 'queued') return { text: `Waiting for ${who}. Wake queued; no agent has joined yet.`, fallback: false };
+  if (wake === 'sent') return { text: `Waiting for ${who}. Wake sent; no agent has joined yet.`, fallback: false };
   // "Sent", not "received": Claude Code's socket answers nothing, not even to a refused or held message (checked on
   // 2.1.319), so a delivered wake only means the message was written. The copy line stays one tap away.
-  if (wake === 'delivered' || wake === 'skipped') return { text: `Sent to ${who}. It should start in a moment.`, fallback: 'soft' };
+  if (wake === 'delivered' || wake === 'skipped') return { text: `Waiting for ${who}. Wake sent; no agent has joined yet.`, fallback: 'soft' };
   if (wake === 'failed') {
     const why = invite.wake.error?.message ? ` (${String(invite.wake.error.message).slice(0, 120)})` : '';
     return { text: `Could not wake ${who}${why}.`, fallback: true };
@@ -75,7 +80,17 @@ export function wakeLine(invite) {
  * reply; `say(text)` writes the popup's status line.
  */
 export function mountInvite({ root, context, onState, say }) {
-  let agents = [];
+  let agents = null;
+  let refreshing = false;
+  let lastAgent = null;
+  let focusedOnce = false;
+  const waitingSince = new Map();
+  const holdRender = pressGuard(root);
+  chrome.storage.local.get(['lastInvitedAgent']).then(saved => {
+    const item = saved.lastInvitedAgent;
+    if (item && ['sessionId', 'host', 'repo'].every(key => typeof item[key] === 'string')) lastAgent = item;
+    render();
+  }, () => {});
   let testing = false;
   let busy = false;
   let copiedFor = null;
@@ -87,30 +102,33 @@ export function mountInvite({ root, context, onState, say }) {
   text.spellcheck = true;
 
   function refresh() {
-    if (context().windowMode) return Promise.resolve();
+    if (context().windowMode || refreshing) return Promise.resolve();
+    refreshing = true;
     return chrome.runtime.sendMessage({ type: 'agents' }).then(reply => {
       if (reply && !reply.error) agents = Array.isArray(reply.agents?.sessions) ? reply.agents.sessions : [];
       render();
-    }, () => {});
+    }, () => {}).finally(() => { refreshing = false; });
   }
 
   // The click: the browser's own site-access prompt first, synchronously inside the gesture (Firefox needs the exact
   // origin; Chromium's toolbar popup already holds activeTab on this tab), then the worker binds the tab.
   function invite(agent, chosen) {
     const ctx = context();
-    if (busy || !ctx.currentOrigin) return;
+    if (busy || agents === null || !ctx.currentOrigin) return;
     // The explicit button is the grant; remembered invite levels never choose it.
     if (chosen === 'full' && testing && (ctx.testingOrigins ?? []).includes(ctx.currentOrigin)) chosen = 'testing';
-    const asked = askSiteAccess(null, { origins: [ctx.currentOrigin], tabMode: approvalTabMode(chosen), level: chosen });
+    const asked = askSiteAccess(null, { origins: [ctx.currentOrigin], tabMode: approvalTabMode(chosen), level: chosen,
+      invite: { sessionId: agent?.sessionId ?? null, level: chosen, automaticPopups: AUTOMATIC_POPUPS_POLICY,
+        text: text.value.trim(), tabId: ctx.currentTabId, origin: ctx.currentOrigin } });
     busy = true;
     render();
     say(agent ? `Inviting ${agentLabel(agent)}…` : 'Creating the invite…');
-    // The tab and origin shown in this popup: the worker binds nothing if the active tab is no longer that page.
-    asked.granted.then(ok => {
-      if (approvalTabMode(chosen) === 'multiple' && !ok) throw new Error('Act needs browser site access. Nothing was approved.');
-      return chrome.runtime.sendMessage({ type: 'invite', sessionId: agent?.sessionId ?? null, level: chosen,
-      automaticPopups: AUTOMATIC_POPUPS_POLICY, text: text.value.trim(), tabId: ctx.currentTabId, origin: ctx.currentOrigin }); }).then(reply => {
+    asked.reply.then(reply => {
       if (reply?.error) throw new Error(reply.error);
+      if (agent) {
+        lastAgent = { sessionId: agent.sessionId, host: agent.host, repo: agent.repo };
+        chrome.storage.local.set({ lastInvitedAgent: lastAgent }).catch(() => {});
+      }
       text.value = '';
       say('');
       onState(reply);
@@ -156,12 +174,14 @@ export function mountInvite({ root, context, onState, say }) {
       element('span', 'request-age', level ? LEVEL_NAMES[level] ?? String(level) : ''));
     card.append(top);
     card.append(element('p', 'invite-where', `${invite.origin}${request.state === 'paused' ? ' · paused' : ''}`));
-    const { text: line, fallback } = wakeLine(invite);
+    if (!waitingSince.has(invite.inviteId)) waitingSince.set(invite.inviteId, Date.now());
+    const { text: line, fallback } = wakeLine(invite, Number.isFinite(Date.parse(invite.createdAt))
+      ? Date.parse(invite.createdAt) : waitingSince.get(invite.inviteId));
     const said = element('p', 'invite-line', line);
     said.setAttribute('role', 'status');
     card.append(said);
     if (fallback && invite.state === 'open') {
-      const row = element('div', 'invite-copy');
+      const row = element('div', fallback === true ? 'invite-copy invite-copy-prominent' : 'invite-copy');
       const label = element('p', 'invite-copy-text');
       // `soft`: the wake was sent, but a held or refused message cannot be told from a taken one.
       label.append(element('span', '', fallback === 'soft' ? 'If it does not start, tell it: ' : 'Tell your agent: '),
@@ -203,7 +223,16 @@ export function mountInvite({ root, context, onState, say }) {
       wrap.append(label, element('p', 'level-warning', TESTING_WARNING));
     } else testing = false;
     const list = element('div', 'invite-agents');
-    for (const agent of agents.length ? agents : [null]) {
+    if (agents === null) {
+      list.append(element('p', 'field-help invite-loading', 'Looking for agents…'));
+      wrap.append(list);
+      return wrap;
+    }
+    // Remembering an agent only changes the order. The clicked row still supplies the exact session id.
+    const preferred = agents.find(agent => agent.sessionId === lastAgent?.sessionId)
+      ?? agents.find(agent => agent.host === lastAgent?.host && agent.repo === lastAgent?.repo);
+    const ordered = preferred ? [preferred, ...agents.filter(agent => agent !== preferred)] : agents;
+    for (const agent of ordered.length ? ordered : [null]) {
       const row = element('div', 'invite-row');
       row.append(element('p', 'invite-row-name', agent ? agentLabel(agent) : 'Invite agent'));
       const actions = element('div', 'request-actions invite-row-actions');
@@ -222,7 +251,7 @@ export function mountInvite({ root, context, onState, say }) {
     }
     wrap.append(list);
     // One line before the click: an invite here ends the task this browser runs on another tab.
-    const conflicts = (agents.length ? agents : [null]).map(agent => busyTask(ctx, agent)).filter(Boolean);
+    const conflicts = (agents?.length ? agents : [null]).map(agent => busyTask(ctx, agent)).filter(Boolean);
     const other = conflicts[0];
     if (other) {
       const line = element('p', 'level-warning invite-supersede', other.owner
@@ -259,7 +288,17 @@ export function mountInvite({ root, context, onState, say }) {
   }
 
   function render() {
+    if (holdRender(render)) return;
     const ctx = context();
+    // Building the picker moves the shared field into a new card, so capture focus before building it.
+    const active = document.activeElement;
+    const typing = active === text;
+    const focus = !typing && root.contains(active) ? {
+      sessionId: active.dataset.sessionId, level: active.dataset.level, className: active.className,
+      requestId: active.closest('[data-request-id]')?.dataset.requestId,
+      checkbox: active.type === 'checkbox',
+    } : null;
+    const caret = typing ? [text.selectionStart, text.selectionEnd] : null;
     // An active invited tab gets this status card; a paused one keeps its usual request card (Resume, Release).
     const live = (ctx.requests ?? []).filter(request => request.invite && LIVE_INVITE.has(request.invite.state)
       && request.state === 'active' && ctx.here(request));
@@ -269,11 +308,22 @@ export function mountInvite({ root, context, onState, say }) {
     const showPicker = Boolean(ctx.connected && ctx.currentOrigin && !ctx.windowMode && !onSessionTab && !invitedHere);
     const cards = live.map(statusCard);
     if (showPicker) cards.unshift(picker(ctx));
-    // Re-rendering moves the text field: keep the user's caret where it was.
-    const typing = document.activeElement === text;
-    const caret = typing ? [text.selectionStart, text.selectionEnd] : null;
     root.replaceChildren(...cards);
     root.hidden = cards.length === 0;
+    if (!focusedOnce && ctx.focusReady !== false && showPicker && text.isConnected && !busy) {
+      focusedOnce = true;
+      // Do not move focus from another control, a pending approval or an error in this popup.
+      if ((!document.activeElement || document.activeElement === document.body) && ctx.canFocus !== false) {
+        text.focus({ preventScroll: true });
+      }
+    }
+    if (focus) {
+      const next = [...root.querySelectorAll('button, input')].find(node => !node.disabled
+        && node.className === focus.className && node.dataset.sessionId === focus.sessionId
+        && node.dataset.level === focus.level && (node.type === 'checkbox') === focus.checkbox
+        && node.closest('[data-request-id]')?.dataset.requestId === focus.requestId);
+      next?.focus({ preventScroll: true });
+    }
     if (typing && text.isConnected) {
       text.focus({ preventScroll: true });
       text.setSelectionRange(...caret);
@@ -281,5 +331,11 @@ export function mountInvite({ root, context, onState, say }) {
   }
 
   refresh();
+  // Popup lifetime only: sessions may register or leave while it is open; this never sends another wake.
+  setInterval(() => {
+    refresh();
+    // Progress still advances if the daemon's next agent-list reply is slow.
+    if ((context().requests ?? []).some(request => request.invite?.state === 'open')) render();
+  }, 2_000);
   return { render, refresh };
 }

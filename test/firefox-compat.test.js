@@ -355,3 +355,43 @@ test('the manual Firefox detection matrix is loopback-only, normally approved an
   assert.match(fixture, /fetch\('\/report'/);
   assert.match(fixture, /document\.addEventListener\('DOMContentLoaded', watchMutations/);
 });
+
+test('compat keeper: a held invite keeps prompted access until binding or cancellation', async () => {
+  const ff = compatContext();
+  await ff.settle();
+  const origin = 'https://invite.example';
+  const pattern = `${origin}/*`;
+  const release = ff.context.faiCompat.holdOrigin(origin);
+  await ff.chrome.storage.session.set({ compatExpectedOrigins: { [pattern]: Date.now() } });
+  await ff.chrome.permissions.request({ origins: [pattern] });
+  await ff.settle();
+  assert.ok(ff.permissions.has(pattern), 'no request exists while the permission prompt is open');
+  await ff.chrome.storage.session.set({ requests: [{ requestId: 'invited', state: 'active', origins: [origin] }] });
+  release();
+  await ff.settle();
+  assert.ok(ff.permissions.has(pattern), 'the bound request takes over');
+  await ff.chrome.storage.session.set({ requests: [] });
+  await ff.settle();
+  assert.ok(!ff.permissions.has(pattern));
+  const cancel = ff.context.faiCompat.holdOrigin(origin);
+  await ff.chrome.permissions.request({ origins: [pattern] });
+  await ff.settle();
+  cancel();
+  await ff.settle();
+  assert.ok(!ff.permissions.has(pattern), 'a cancelled intent retains no site access');
+});
+
+test('review: keeper retains a durable intent before worker recovery and drops it on cancellation', async () => {
+  const ff = compatContext();
+  await ff.settle();
+  const origin = 'https://recover.example';
+  const pattern = `${origin}/*`;
+  const record = { message: { origin }, state: 'awaiting', deadline: Date.now() + 30000 };
+  await ff.chrome.storage.session.set({ pendingInvites: { click: record }, compatExpectedOrigins: { [pattern]: Date.now() } });
+  await ff.chrome.permissions.request({ origins: [pattern] });
+  await ff.settle();
+  assert.ok(ff.permissions.has(pattern));
+  await ff.chrome.storage.session.set({ pendingInvites: { click: { ...record, state: 'cancelled' } } });
+  await ff.settle();
+  assert.ok(!ff.permissions.has(pattern));
+});

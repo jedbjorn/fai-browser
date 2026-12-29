@@ -56,6 +56,19 @@ See [REFERENCE.md: Invites and wakes](../REFERENCE.md#invites-and-wakes) for the
 fixed sentence; `fai-browser status` / `fai_browser_status` also exposes its `wakeReason` code. `ok` means ready,
 not confirmation that the app took a new turn.
 
+The invite list says **Looking for agents…** until it has loaded, then stays live while the popup is open. The last
+invited agent sorts first, but every grant still uses the row and **Use** or **Act** you click; no level is remembered.
+If Firefox covers its site-access prompt with the popup, close the popup and choose **Allow** within 45 seconds.
+The invite remains held after popup closure: Allow within the original 45 seconds completes the click without
+reopening. Another FAI request for overlapping access cancels it first; a matching manual grant in Firefox settings
+can complete it. A denial reported by an open popup cancels immediately. After closure a denial cannot be observed,
+so the intent expires at its original deadline. Timeout, closing the tab or leaving its origin ends the attempt;
+invite again from the tab you mean. A late Allow after the deadline cannot revive it.
+
+Until the agent joins, the popup and icon title say **Waiting for …**, and the tab badge is `…`. After about
+10 seconds the card says no agent has joined and highlights the copy line. Paste it into the intended agent; FAI
+does not resend automatically. **Joined** (badge `ON`) means the agent joined the tab, not that it finished the task.
+
 | Wake reason | What to do |
 |---|---|
 | `wakes_off` | Remove `FAI_WAKE=0` from the host environment and restart it |
@@ -82,7 +95,7 @@ OpenCode Desktop no longer supports free models", so it never takes a turn and F
 | The agent says `invite_for_another_session`, `invite_not_joined` or `not_owner` | The invite was made for another agent session, or this one is trying to use an invited tab it did not join. Invite this agent from the popup (its own row), or use the copy line |
 | A Codex or OpenCode session shows "not ready: ask it to run any FAI command" | Codex names its thread, and FAI's OpenCode plugin its session, only on a tool call. Ask it to run `fai_browser_status` once; the row is then one tap |
 | "Could not wake …" and a **Tell your agent: join FAI invite inv-…** line | The wake failed: copy the line into the agent. The reason is in brackets: `no_socket` (a `--bare` Claude Code session, or one older than 2.1.224; the token needs 2.1.228), `refused` (see the next row), `unknown_thread` (Codex does not know the thread: it was started with another `CODEX_HOME`, or ended), `no_codex` (no `codex` on the MCP server's `PATH`: set `FAI_CODEX_BIN`), `not_polling` (the agent session froze or ended) |
-| "Sent to …" but Claude Code does nothing | Its `crossSessionInbound` setting holds or refuses messages from other processes (a repository or managed setting can impose it), or the session bypasses permission prompts. FAI cannot tell: Claude Code's socket answers nothing either way, so "Sent" means written, not received. Claude Code shows a held message for you to accept; set `crossSessionInbound` to `accept` in your Claude Code settings, or tell the agent `join FAI invite inv-…` (the id is in the popup's invite card and in `fai_browser_status`). A session busy with a turn takes the invite when that turn ends |
+| "Waiting for …" with a sent wake, but Claude Code does nothing | Its `crossSessionInbound` setting holds or refuses messages from other processes (a repository or managed setting can impose it), or the session bypasses permission prompts. FAI cannot tell: Claude Code's socket answers nothing either way, so "Sent" means written, not received. Claude Code shows a held message for you to accept; set `crossSessionInbound` to `accept` in your Claude Code settings, or tell the agent `join FAI invite inv-…` (the id is in the popup's invite card and in `fai_browser_status`). A session busy with a turn takes the invite when that turn ends |
 | The agent says the invite expired, was used or was revoked | An invite lives 10 minutes, is used once, and ends when the tab closes or leaves its site before an agent joined. Invite again from the popup |
 | After Resume the agent did not continue | Only the session that made the request is woken, and only Claude Code (with its messaging socket or Windows named pipe), Codex (with the standalone queue-capable CLI and after its first FAI call) and OpenCode 1.19 to 1.x (with FAI's plugin, after its first FAI call). Tell the agent to continue; it calls `fai_browser_observe` with the requestId |
 

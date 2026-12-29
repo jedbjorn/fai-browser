@@ -5,6 +5,17 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
+## Unreleased
+
+### Fixed
+
+- **Toolbar invites survive Firefox popup closure.** The worker holds the exact clicked tab, origin, level, session and user text for up to 45 seconds. An exact permission-addition event completes the click even after the popup closes. Other FAI prompts for overlapping access cancel it first. An open popup reports denial immediately; an unobservable denial after closure expires at the original deadline. Matching manual site access in Firefox settings is accepted. Pending operations and original deadlines survive event-page restarts, and a newer click for the tab supersedes the older one. Timeout, closing the tab or leaving the origin ends the click; late access cannot revive a terminated intent.
+- **Invite progress waits for a join.** The popup and badge distinguish a sent wake from an agent joining; after about 10 seconds without a join, the copy line becomes prominent. Fixed wake-reason sentences reach the popup and panel. The agent list loads before grant buttons appear and stays live while open. Unjoined invites keep their waiting badge across resume. Keyboard controls retain their exact session/action focus through list refreshes. The task field takes focus when appropriate, and the last invited agent sorts first without remembering a level or Test site.
+
+### Verification
+
+- Worker tests cover held intents, exact grant values, cancellation, timeout, tab changes, single use, fixed wake reasons and the waiting/joined badge. Headless popup tests cover loading, live sessions, focus, agent ordering and progress; Firefox keeper tests cover temporary access through the intent. Disposable Firefox 162.0.1 profiles verify native Allow, popup closure before Allow, and Deny through Marionette; the closed-popup case grants Act once. Live host wakes are not exercised.
+
 ## 0.13.0 (2026-11-23)
 
 ### Added

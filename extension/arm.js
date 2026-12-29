@@ -226,9 +226,10 @@ function approveChoice(level) {
   approve.textContent = 'Approving…';
   testing.disabled = true;
   act.disabled = true;
-  // Native user gesture: no await, messaging or storage read before permissions.request.
+  // Keep the native request in this gesture: announce competing access without awaiting it.
   let access;
   let threw = false;
+  chrome.runtime.sendMessage({ type: 'site_access_begin', patterns: asked }).catch(() => {});
   try { access = chrome.permissions.request({ origins: asked }); }
   catch { access = Promise.resolve(false); threw = true; }
   report(arm, 'attempt', threw ? 'site_access_request_threw' : null);
