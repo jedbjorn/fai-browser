@@ -14,7 +14,6 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 ### Fixed
 
 - **Request windows say what is being approved.** The task page's small request modal names the requested Use/Act level and every site on a multi-site request, including sites the browser already permits. It explains that the agent may move between them. The matching button says **asked for** in the modal and toolbar popup without taking focus or selecting a choice. Long descriptions scroll above the buttons. A failed attempt returns keyboard focus to the button pressed, so Enter retries the same approval.
-- **Quiet pages need one observation.** Automatic cookie and newsletter handling skips extra page calls when the page read finds nothing to handle, including in approved frames. Quiet observe uses 1 call and 1 full read instead of 3 of each; quiet act retains its lightweight dispatch check. Cookie observe goes from 5 calls / 7 full / 1 lightweight read to 3 / 2 / 6; cookie act goes from 5 / 7 / 2 to 3 / 2 / 7. Total cookie page walks are unchanged; clearing skips block, record and view extraction. The hint derives from collected consent and overlay data outside the main reader; only readable same-origin frames need the separate newsletter check. Popup clearing batches both operations where frame ordering permits and returns receipts without an unused page payload. Cookie-first order, grants, settings and dismissal rules are unchanged.
 
 ## 0.13.0 (2026-11-23)
 
