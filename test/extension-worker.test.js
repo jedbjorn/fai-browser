@@ -607,6 +607,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
     tabBadge(id) { return tabBadges.get(id); },
     tabBadges,
     chrome,
+    set browser(api) { context.browser = api; },
     groupOf,
     groups,
     groupWindow,
@@ -916,7 +917,7 @@ test('after a socket blip the worker reconnects and its hello carries the sessio
   h.socket.close();
   await h.until(() => h.sockets.length === 2 && h.sent.filter(m => m.type === 'hello').length === 2);
   const hello = h.sent.filter(m => m.type === 'hello')[1];
-  assert.deepEqual(hello.session, { requestId: 'req_1', leaseId: LEASE_ID, tabId: 7, origin: ORIGIN, status: 'active', level: 'read-only', scope: 'origin', tabMode: 'single' });
+  assert.deepEqual(hello.session, { requestId: 'req_1', leaseId: LEASE_ID, tabId: 7, origin: ORIGIN, status: 'active', level: 'read-only', scope: 'origin', tabMode: 'single', saves: [] });
 });
 
 test('the worker pings every 20 s on the open socket', async () => {
@@ -6306,3 +6307,148 @@ for (const patterns of [[`${ORIGIN}/*`], ['https://*.example.com/*'], ['<all_url
     assert.equal(h.sent.filter(m => m.type === 'invite').length, 0);
   });
 }
+
+test('print: a beforeprint notice ends a blocked page call immediately without pausing the lease', async () => {
+  const h = await started({ level: 'full' });
+  h.scriptOverride = method => method === 'execute' ? () => new Promise(() => {}) : undefined;
+  const id = h.command('execute', { action: { type: 'click', target: '1' }, expectedRevision: 'doc:1' });
+  await h.until(() => h.pageArgs.some(call => call.method === 'execute') || h.pageCalls > 0);
+  await h.send({ kind: 'fai.beforeprint' }, { id: 'ext', tab: { id: 7 }, frameId: 0, url: ORIGIN + '/' });
+  const reply = await h.waitFor(m => m.type === 'result' && m.id === id, 1000);
+  assert.equal(reply.error?.code, 'print_dialog');
+  assert.equal((await h.send({ type: 'state' })).status, 'active');
+  assert.equal(paused(h), false);
+});
+
+test('PDF: an unreadable .pdf address is described honestly and keeps the approved lease', async () => {
+  const h = await started({ level: 'full' });
+  h.tab.url = ORIGIN + '/document.pdf';
+  h.scriptOverride = () => () => { throw new Error('Missing host permission for the tab'); };
+  const id = h.command('observe');
+  const reply = await h.waitFor(m => m.type === 'result' && m.id === id);
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.result.url, h.tab.url);
+  assert.equal(reply.result.pdf, true);
+  assert.ok(reply.result.warnings.includes('pdf_type_unconfirmed'));
+  assert.match(reply.result.text, /PDF/);
+  assert.match(reply.result.text, /save/i);
+  assert.equal(paused(h), false);
+});
+
+test('save PDF: native API receipt has no path or contents, and task state is bounded metadata', async () => {
+  const h = await started({ level: 'full' });
+  const settings = [];
+  h.chrome.tabs.saveAsPDF = async options => { settings.push(options); return 'saved'; };
+  for (let i = 0; i < 21; i++) {
+    const id = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+    const reply = await h.waitFor(m => m.type === 'result' && m.id === id);
+    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    assert.equal(reply.result.saved.length, 1);
+    assert.equal(reply.result.saved[0].userChosen, true);
+    assert.equal(reply.result.saved[0].path, undefined);
+    assert.equal(reply.result.saved[0].bytes, null);
+  }
+  assert.equal(settings.length, 21);
+  assert.equal(settings[0].toFileName, 'FAI page.pdf');
+  assert.equal(settings[0].headerLeft, '');
+  const state = (await h.send({ type: 'state' })).session;
+  assert.equal(state.saves.length, 20);
+  assert.deepEqual(Object.keys(state.saves[0]).sort(), ['at', 'bytes', 'id', 'kind', 'mime', 'name']);
+  assert.equal(state.saves[0].kind, 'pdf');
+  assert.equal(new Set(state.saves.map(s => s.id)).size, 20);
+});
+
+for (const level of ['read-only', 'reversible', 'interactive']) {
+  test(`save PDF: ${level} cannot dispatch a save even under a full lease`, async () => {
+    const h = await started({ level: 'full' });
+    let called = false;
+    h.chrome.tabs.saveAsPDF = async () => { called = true; return 'saved'; };
+    const id = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level });
+    const reply = await h.waitFor(m => m.type === 'result' && m.id === id);
+    assert.equal(reply.error?.code, 'save_requires_act');
+    assert.equal(called, false);
+  });
+}
+
+test('save PDF: cancellation, failure, stale revisions and missing APIs never produce a save receipt', async () => {
+  const h = await started({ level: 'full' });
+  for (const status of ['canceled', 'not_saved', 'not_replaced']) {
+    h.chrome.tabs.saveAsPDF = async () => status;
+    const id = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+    const reply = await h.waitFor(m => m.type === 'result' && m.id === id);
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result.saved, undefined);
+    assert.equal(reply.result.save.state, status === 'canceled' ? 'cancelled' : 'failed');
+  }
+  h.chrome.tabs.saveAsPDF = async () => { throw new Error('test failure'); };
+  const failed = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === failed)).result.save.state, 'failed');
+  let called = false;
+  h.chrome.tabs.saveAsPDF = async () => { called = true; return 'saved'; };
+  const stale = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:old', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === stale)).error?.code, 'stale');
+  assert.equal(called, false);
+  delete h.chrome.tabs.saveAsPDF;
+  const missing = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === missing)).error?.code, 'unsupported');
+  assert.deepEqual((await h.send({ type: 'state' })).session.saves, []);
+});
+
+test('save PDF: a picker beyond the act budget is pending, then completes on a later observe without another save', async () => {
+  const h = await started({ level: 'full' });
+  let finish, calls = 0;
+  h.chrome.tabs.saveAsPDF = () => { calls++; return new Promise(done => { finish = done; }); };
+  const id = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' },
+    { deadline: Date.now() + 1200 });
+  const pending = await h.waitFor(m => m.type === 'result' && m.id === id);
+  assert.equal(pending.result.save.state, 'pending');
+  assert.equal(pending.result.saved, undefined);
+  const read = h.command('observe', { level: 'full' });
+  const waiting = await h.waitFor(m => m.type === 'result' && m.id === read);
+  assert.ok(waiting.result.warnings.includes('pdf_save_pending'));
+  const second = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === second)).error?.code, 'save_pending');
+  assert.equal(calls, 1);
+  finish('saved');
+  await h.until(() => h.session.savedFiles?.length > 0);
+  const observed = h.command('observe', { level: 'full' });
+  const later = await h.waitFor(m => m.type === 'result' && m.id === observed);
+  assert.equal(later.result.saves.length, 1);
+  assert.equal(calls, 1);
+});
+
+test('save PDF: the browser-wide reservation covers validation and focus, and cancellation prevents dispatch', async () => {
+  const h = await started({ level: 'full' });
+  let focus, calls = 0;
+  const update = h.chrome.windows.update;
+  h.chrome.windows.update = async (id, info) => {
+    if (info.focused) await new Promise(done => { focus = done; });
+    return update(id, info);
+  };
+  h.chrome.tabs.saveAsPDF = async () => { calls++; return 'saved'; };
+  const first = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  await h.until(() => Boolean(focus));
+  const second = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === second)).error?.code, 'save_pending');
+  assert.equal(calls, 0);
+  h.push({ type: 'cancel', id: first });
+  focus();
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === first)).error?.code, 'timeout');
+  assert.equal(calls, 0);
+  h.chrome.windows.update = update;
+  const next = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  assert.equal((await h.waitFor(m => m.type === 'result' && m.id === next)).result.save.state, 'saved');
+  assert.equal(calls, 1);
+});
+
+
+test('save PDF: the Firefox browser API takes precedence over a legacy chrome alias', async () => {
+  const h = await started({ level: 'full' });
+  let calls = 0;
+  h.chrome.tabs.saveAsPDF = () => { assert.fail('use the Firefox browser API'); };
+  h.browser = { tabs: { saveAsPDF: async () => { calls++; return 'saved'; } } };
+  const id = h.command('execute', { action: { type: 'save_page_pdf' }, expectedRevision: 'doc:1', level: 'full' });
+  const result = await h.waitFor(m => m.type === 'result' && m.id === id);
+  assert.equal(result.result.save.state, 'saved');
+  assert.equal(calls, 1);
+});

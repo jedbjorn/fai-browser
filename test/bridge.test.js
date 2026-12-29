@@ -350,3 +350,32 @@ test('commands time out and close rejects pending work as disconnected', async (
     await companion.close();
   }
 });
+
+test('native PDF metadata rides on execute results and never forwards contents or a guessed path', async () => {
+  const { companion, poll, post, lease } = await setup();
+  try {
+    await lease();
+    const execution = companion.bridge.execute({ type: 'save_page_pdf' }, 'doc:1', { capture: false });
+    const command = await poll();
+    await post('/results', { id: command.id, result: { observation: { revision: 'doc:1' },
+      save: { state: 'saved', contents: 'private' }, saved: [{ kind: 'pdf', userChosen: true,
+        name: 'guessed name', path: '/unexpected/file.pdf', contents: 'private' }] } });
+    const result = await execution;
+    assert.deepEqual(result.save, { kind: 'pdf', state: 'saved' });
+    assert.deepEqual(result.saved, [{ kind: 'pdf', userChosen: true, name: 'PDF (user-chosen name)',
+      bytes: null, mime: 'application/pdf' }]);
+  } finally { await companion.close(); }
+});
+
+test('native PDF commands carry the act deadline instead of the longer bridge timeout', async () => {
+  const { companion, poll, post, lease } = await setup();
+  try {
+    await lease();
+    const deadline = Date.now() + 5000;
+    const execution = companion.bridge.execute({ type: 'save_page_pdf' }, 'doc:1', { capture: false, deadline });
+    const command = await poll();
+    assert.equal(command.deadline, deadline);
+    await post('/results', { id: command.id, result: { observation: { revision: 'doc:1' }, save: { state: 'pending' } } });
+    assert.equal((await execution).save.state, 'pending');
+  } finally { await companion.close(); }
+});

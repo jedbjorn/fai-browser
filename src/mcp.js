@@ -11,6 +11,7 @@ export { INSTRUCTIONS, PI_INSTRUCTIONS } from './mcp-instructions.js';
 // No image is sent unless the host asks with returnImages; full detail stays in trace.json and behind evidence.
 //
 // Stdout carries protocol messages only. Diagnostics go to stderr and never contain tokens, secrets or page text.
+import { saveEvidence, saveHistory } from './saves.js';
 import { currentTabRefusal } from './current-tab.js';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -926,6 +927,11 @@ export function directText(structured, previous = null) {
   if (result.notice) lines.push(`notice: ${result.notice}`);
   const verified = result.verification ? `, verified: ${result.verification.passed === true}` : '';
   lines.push(`status: ${result.status}${result.code ? ` (${result.code})` : ''}${verified}`);
+  const files = saveEvidence(result);
+  if (files.save) lines.push(`save: pdf ${files.save.state}`);
+  if (files.saved?.length) lines.push(`saved: ${JSON.stringify(files.saved)}`);
+  const saves = saveHistory(result.saves);
+  if (saves.length) lines.push(`saves: ${JSON.stringify(saves)}`);
   if (result.verification?.expectation) lines.push(`expectation: ${JSON.stringify(result.verification.expectation)}`);
   if (result.verification?.hint) lines.push(`verification: ${oneLine(result.verification.hint, 300)}`);
   if (result.verification?.passed === true && Number.isInteger(result.verification.seenAfterMs)) {

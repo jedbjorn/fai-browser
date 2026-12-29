@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { URL_HOP_REFUSED, namedUrls, sameSite, siteRoots, urlCovered } from './origins.js';
 
 export { namedUrls };
+import { saveEvidence } from './saves.js';
 import {
   checkDeclarative, describeExpectation, evaluateExpectation, expectationHint, expectationTexts, lintExpectation, validateExpectation,
 } from './expectation.js';
@@ -893,12 +894,15 @@ export function offeredActions(observation, options = {}) {
   // Page-level actions are reserved so they survive the cap on busy pages. The browser's own error page has nothing to
   // scroll (no page script runs there): only wait, history moves and approved URLs apply.
   const reserved = [
-    ...(observation?.browserErrorPage === true ? [] : [
+    ...((observation?.browserErrorPage === true || observation?.pdf === true) ? [] : [
       { type: 'scroll', direction: 'down', label: 'scroll down', description: 'Scroll down to see more of the page' },
       { type: 'scroll', direction: 'up', label: 'scroll up', description: 'Scroll up' },
     ]),
     { type: 'wait', label: 'wait', description: 'Wait briefly for page content to finish loading' },
   ];
+  if (observation?.canSavePDF === true && ['full', 'testing'].includes(guard.level)) {
+    reserved.push({ type: 'save_page_pdf', label: 'Save this page as PDF', description: 'Save this page as PDF (user chooses where in the save dialog)' });
+  }
   // A secret handle onto the OS clipboard (local programs, the agent included, can read it), approved each time.
   for (const secret of secrets.slice(0, SECRET_COPY_HANDLES)) {
     reserved.push({ type: 'copy_secret', handle: secret.handle, label: secret.label, source: secretSource(secret), needsApproval: 'secret',
@@ -1002,7 +1006,7 @@ export function actionKey(action) {
 export function actionClass(action) {
   if (action?.consent) return 'consent';
   if (['navigate_allowed_url', 'open_tab'].includes(action?.type)) return 'link';
-  if (['scroll', 'reveal', 'wait', 'history', 'switch_tab'].includes(action?.type)) return 'page';
+  if (['scroll', 'reveal', 'wait', 'history', 'switch_tab', 'save_page_pdf'].includes(action?.type)) return 'page';
   if (action?.type === 'click' && action.role === 'link') return 'link';
   return 'control';
 }
@@ -1862,12 +1866,13 @@ class Session {
       changed: false,
     };
     this.result.steps.push(step);
-    const capture = this.capturesEachAction();
+    const capture = action.type !== 'save_page_pdf' && this.capturesEachAction();
 
     let execution;
     try {
       const { forbid, level } = this.config.guardrails.wire();
       const options = forbid ? { capture, forbid, level } : { capture, level };
+      if (action.type === 'save_page_pdf') options.deadline = this.budgetEnds;
       execution = scrubSecrets(await this.bounded(() => this.bridge.execute(command, before.revision, options, this.signal)),
         this.runtime.secretIds);
       validateObservation(execution?.observation);
@@ -1884,6 +1889,7 @@ class Session {
       throw error;
     }
 
+    Object.assign(this.result, saveEvidence(execution));
     const executedAt = Date.now();
     const after = execution.observation;
     const popupEvidence = automaticPopupEvidence(after);
@@ -1916,7 +1922,7 @@ class Session {
     // `deferred`: capture 'last' on a bridge with capture(); the screenshot is requested only if this step is final.
     const pending = {
       step, observation: after, executedAt, decisionStart, capturedAt: null, screenshot: null,
-      deferred: this.config.capture === 'last' && !capture,
+      deferred: action.type !== 'save_page_pdf' && this.config.capture === 'last' && !capture,
     };
     pending.screenshot = capture
       ? Promise.resolve(execution.screenshot).then(
@@ -1931,6 +1937,10 @@ class Session {
       )
       : Promise.resolve(null);
     this.pending = pending;
+    if (execution.save && execution.save.state !== 'saved') {
+      const code = { pending: 'save_pending', cancelled: 'save_cancelled', failed: 'save_failed' }[execution.save.state];
+      if (code) throw bridgeError(code, 'PDF save did not complete', false);
+    }
     return { step, observation: after };
   }
 
@@ -2412,7 +2422,7 @@ class Session {
     const pending = automaticPopupEvidence(final).nuisancePending;
     if (pending) this.result.nuisancePending = pending;
     else delete this.result.nuisancePending;
-    if (final) Object.assign(this.result, pageExtras({ tabs: final.tabs, frames: final.frames, ...(this.config.level === 'testing' ? { dialog: final.dialog } : {}) }));
+    if (final) Object.assign(this.result, pageExtras({ tabs: final.tabs, frames: final.frames, saves: final.saves, ...(this.config.level === 'testing' ? { dialog: final.dialog } : {}) }));
     try {
       await this.rankAnswer();
     } catch (error) {

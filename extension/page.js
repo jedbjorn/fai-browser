@@ -6,6 +6,11 @@
 (() => {
   if (globalThis.__faiPage) return;
 
+  // Print blocks the click's script call until the user closes Firefox's dialog. Tell the worker before it blocks.
+  window.addEventListener('beforeprint', event => {
+    if (event.isTrusted) chrome.runtime.sendMessage({ kind: 'fai.beforeprint' }).catch(() => {});
+  });
+
   const MAX_CONTROLS = 100;
   const MAX_TEXT = 8000;
   const CONTROL_SELECTOR = [

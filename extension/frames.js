@@ -141,7 +141,7 @@
       return value;
     }
     // An act may take long (realistic typing, a settle): only a frame that stops answering altogether is given up.
-    const call = callFrameOnce(tabId, frame, method, args, context);
+    const call = printAware(tabId, () => callFrameOnce(tabId, frame, method, args, context));
     let watch;
     const watchdog = new Promise((_, reject) => {
       watch = setTimeout(async () => {

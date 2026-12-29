@@ -2,7 +2,7 @@ Read-only, isolated probes on 2026-12-29. Codex capture retains only model ident
 
 Literal guard baseline (pre-existing exact quoted occurrences, fixed before this change):
 
-- `extension/background.js`: `default` (1), `none` (17), `off` (1)
+- `extension/background.js`: `default` (1), `none` (19), `off` (1)
 - `extension/chat-view.js`: `none` (1)
 - `extension/input.js`: `none` (3)
 - `extension/invite-card.js`: `none` (2)
@@ -39,3 +39,6 @@ Literal guard baseline (pre-existing exact quoted occurrences, fixed before this
 - `src/wake.js`: `none` (4)
 
 These are existing browser/permission/protocol tokens (for example default, none, low/high event priority), HTML autocomplete attributes, numeric API/schema property names, and an existing manual Claude probe (the sole model-name exception: scripts/manual-invite-e2e.mjs uses haiku). No chat model or effort table is exempted. They are not an effort capability table. The guard checks every production JS/TS/HTML/CSS file under src, extension, scripts, integrations, tasks and skills, and forbids any increase, including inside newly added files. Captured model ids, level names and synthetic future words drive the check. It cannot recognize an arbitrary invented name absent from those vocabularies; synthetic parsing tests additionally require new values to work without a code change.
+
+The PDF save changes add two `none` settle reasons in the worker: a native picker does not settle a page, and an
+observe while that picker is open returns its earlier observation. These are browser protocol values.

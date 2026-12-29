@@ -152,6 +152,11 @@ export interface Observation extends AutomaticPopupEvidence {
    * no controls, a fixed text, the `browser_error_page` warning and no httpStatus (unknown).
    */
   browserErrorPage?: boolean;
+  /** A PDF document; pdf_type_unconfirmed warns when only the address suggests its type. */
+  pdf?: boolean;
+  /** Whether the browser exposes tabs.saveAsPDF; offered only at full or testing. */
+  canSavePDF?: boolean;
+  saves?: SaveRecord[];
 }
 
 /** Observation returned by observe(): no bounds, sensitive controls removed. */
@@ -175,6 +180,7 @@ export type ActionType =
   | 'select'
   | 'scroll'
   | 'open_tab'
+  | 'save_page_pdf'
   | 'navigate_allowed_url'
   | 'wait'
   | 'fill_secret'
@@ -259,6 +265,10 @@ export type BridgeErrorCode =
   | 'stopped'
   /** The page stopped answering while a JavaScript dialog (alert, confirm, prompt) is most likely open. */
   | 'js_dialog'
+  /** The page opened Firefox printing; the user can save from its dialog. */
+  | 'print_dialog'
+  /** Saving requires Act, or a previous native save dialog is still open. */
+  | 'save_requires_act' | 'save_pending'
   /** A fill with a line break aimed at a single-line input: refused before anything was typed. */
   | 'line_break_input';
 
@@ -315,7 +325,29 @@ export interface Settle {
   url?: string;
 }
 
-export interface ExecuteResult {
+/** Native save-dialog receipts have unknown name/size and no path; Firefox returns only a status. */
+export interface SavedFile {
+  kind: 'download' | 'pdf';
+  name: string;
+  path?: string;
+  bytes: number | null;
+  mime: string;
+  userChosen?: true;
+}
+export interface SaveRecord {
+  id: string;
+  kind: 'download' | 'pdf';
+  name: string;
+  bytes: number | null;
+  mime: string;
+  at: string;
+}
+export interface SaveEvidence {
+  saved?: SavedFile[];
+  save?: { kind: 'pdf'; state: 'saved' | 'pending' | 'cancelled' | 'failed' };
+}
+
+export interface ExecuteResult extends SaveEvidence {
   /** The settled post-action page. */
   observation: Observation;
   settle: Settle;
@@ -336,7 +368,7 @@ export interface CaptureDetails {
 export interface BrowserBridge {
   /** `options.terms`: lower-cased instruction words the page script uses to order controls under its cap. */
   observe(signal?: AbortSignal, options?: { terms?: string[] }): Promise<Observation>;
-  execute(action: Action, expectedRevision: string, options: { capture: boolean }, signal?: AbortSignal):
+  execute(action: Action, expectedRevision: string, options: { capture: boolean; deadline?: number }, signal?: AbortSignal):
     Promise<ExecuteResult>;
   /**
    * Optional on-demand capture of the current page, used by capture 'last' for the final step only. Without it
@@ -823,7 +855,7 @@ export type OutcomeCode =
   | 'fill_not_kept'
   | 'stale' | 'target_unavailable' | 'capture_failed' | 'stopped' | 'cancelled' | 'paused' | 'cross_origin'
   | 'blocked' | 'login' | 'child_tab' | 'tab_changed' | 'origin_changed' | 'session_inactive'
-  | 'disconnected' | 'js_dialog'
+  | 'disconnected' | 'save_requires_act' | 'save_pending' | 'save_cancelled' | 'save_failed' | 'js_dialog' | 'print_dialog'
   /** A fill with a line break aimed at a single-line input, refused (needs_host; fill without it, then submit_field). */
   | 'line_break_input'
   /**
@@ -846,7 +878,8 @@ export type OutcomeCode =
   | 'error_page'
   | 'timeout' | 'invalid_observation' | 'config' | 'failed';
 
-export interface RunResult extends AutomaticPopupEvidence {
+export interface RunResult extends AutomaticPopupEvidence, SaveEvidence {
+  saves?: SaveRecord[];
   v: 2;
   /** Null only for daemon results decided without a run (select_tab, request_closed, config). */
   runId: string | null;
@@ -1060,7 +1093,8 @@ export interface PointRecord {
   control?: { ref: string; label: string; offered: boolean };
 }
 
-export interface AgentResult extends AutomaticPopupEvidence {
+export interface AgentResult extends AutomaticPopupEvidence, SaveEvidence {
+  saves?: SaveRecord[];
   v: 2;
   runId: string | null;
   status: RunStatus;
@@ -1116,6 +1150,7 @@ export interface AgentResult extends AutomaticPopupEvidence {
  * read-only and reversible, 80 from interactive up, plus page actions and consent buttons).
  */
 export interface LeanObserveResult {
+  saves?: SaveRecord[];
   revision: string;
   page: { url: string; title: string; digest: string[] };
   /** Machine warning codes (password_field, login_wall, controls_capped:<n>, cross_origin_frame, browser_error_page). */

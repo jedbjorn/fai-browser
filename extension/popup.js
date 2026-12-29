@@ -372,6 +372,11 @@ function requestCard(request, { serving }) {
   if (serving) card.append(element('p', 'field-help tab-access', tabs === 'multiple'
     ? 'Multiple task tabs: up to eight tabs on the approved site. Browser site access required.'
     : 'One task tab: a new tab or popup pauses the task.'));
+  if (request.requestId === view.session?.requestId) {
+    for (const save of (view.session.saves ?? []).slice(0, 20)) {
+      card.append(element('p', 'level-help task-save', `Saved ${save.name} · ${save.bytes === null ? 'size unknown' : `${save.bytes} bytes`}`));
+    }
+  }
   if (serving) {
     const granted = view.session?.level;
     if (LEVEL_TEXT[granted]) {
@@ -890,6 +895,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     return;
   }
   if (area !== 'session') return;
+  if (changes.savedFiles) refreshState();
   applyState({
     requests: changes.requests ? changes.requests.newValue ?? [] : undefined,
     connection: changes.connection?.newValue,

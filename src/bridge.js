@@ -36,6 +36,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { guardUpgradeSocket, acceptUpgrade, offeredProtocols, rejectUpgrade } from './ws.js';
 import { LEVELS, clampLevel, isLevel, levelRank } from './guardrails.js';
+import { saveEvidence } from './saves.js';
 import { automaticPopupScope } from './automatic-popups.js';
 
 export const PROTOCOL_VERSION = 3;
@@ -83,7 +84,7 @@ export const BRIDGE_ERROR_CODES = Object.freeze([
   // Point clicks (locate): nothing clickable at the point, a point outside the viewport, a frame page.js cannot read.
   'no_control', 'point_outside', 'point_frame',
   // The page stopped answering while a JavaScript dialog (alert, confirm, prompt) is most likely open.
-  'js_dialog',
+  'js_dialog', 'print_dialog', 'save_requires_act', 'save_pending',
   // A fill with a line break aimed at a single-line input: refused before anything was typed.
   'line_break_input',
 ]);
@@ -807,13 +808,14 @@ export function createHub({
     };
   }
 
-  function request(leaseId, method, args, signal, onQueued, timeoutMs = commandTimeoutMs) {
+  function request(leaseId, method, args, signal, onQueued, timeoutMs = commandTimeoutMs, absoluteDeadline) {
     if (closed) return Promise.reject(new BridgeError('disconnected', 'Companion closed'));
     const lease = leaseId ? leases.get(leaseId) : null;
     if (!lease || lease.status !== 'active') return Promise.reject(inactiveError(lease));
+    const deadline = Math.min(Date.now() + timeoutMs, Number.isFinite(absoluteDeadline) ? absoluteDeadline : Infinity);
     return new Promise((resolve, reject) => {
       const id = randomBytes(16).toString('hex');
-      const timer = setTimeout(() => finish(new BridgeError('timeout', 'Browser command timed out')), timeoutMs);
+      const timer = setTimeout(() => finish(new BridgeError('timeout', 'Browser command timed out')), Math.max(0, deadline - Date.now()));
       const abort = () => finish(signal.reason ?? new Error('Aborted'));
       function finish(error, result) {
         const entry = pending.get(id);
@@ -838,7 +840,7 @@ export function createHub({
       queue.push({
         version: PROTOCOL_VERSION,
         id,
-        deadline: Date.now() + timeoutMs,
+        deadline,
         method,
         args,
         lease: { id: lease.leaseId, tabId: lease.tabId, requestId: lease.requestId, tabMode: lease.tabMode ?? 'single' },
@@ -866,7 +868,7 @@ export function createHub({
       if (!capture) return;
       // Reserved before the command is sent, so a screenshot that beats the result is not lost.
       screenshot = new Promise(resolve => screenshots.set(id, { resolve, timer: null }));
-    });
+    }, commandTimeoutMs, action?.type === 'save_page_pdf' ? options?.deadline : undefined);
     return { ...result, screenshot };
   }
 
@@ -977,7 +979,7 @@ export function createHub({
       const result = body.result ?? {};
       // The screenshot arrives separately (possibly before this result).
       armScreenshotTimeout(body.id);
-      const forwarded = { observation: result.observation, settle: result.settle ?? { reason: 'none', ms: 0 } };
+      const forwarded = { observation: result.observation, settle: result.settle ?? { reason: 'none', ms: 0 }, ...saveEvidence(result) };
       if (result.fill && typeof result.fill === 'object') {
         const fill = {};
         for (const key of ['kept', 'empty', 'corrected']) {

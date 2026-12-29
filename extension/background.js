@@ -98,7 +98,7 @@ const WAIT_ACTION_MS = 500;
 // back, forward or reload of the leased tab (same-origin entries only where the page can tell); switch_tab: another tab
 // of this lease (a popup or new tab it followed); dialog: a JavaScript dialog's answer (Test site, the main-world hook).
 const ACTION_TYPES = new Set(['click', 'reveal', 'fill_supplied_text', 'select', 'scroll', 'navigate_allowed_url', 'wait',
-  'submit_field', 'fill_secret', 'copy_secret', 'press', 'hover', 'history', 'switch_tab', 'open_tab', 'dialog', 'upload']);
+  'submit_field', 'fill_secret', 'copy_secret', 'press', 'hover', 'history', 'switch_tab', 'open_tab', 'dialog', 'upload', 'save_page_pdf']);
 const HISTORY_MOVES = new Set(['back', 'forward', 'reload']);
 // Errors that mean the grant no longer covers what the user selected; they end the session.
 // Everything else (stale, target_unavailable, cross_origin, blocked_risky, a blocked child-tab link, ...) is
@@ -110,7 +110,7 @@ const KNOWN_CODES = new Set([
   // Point clicks (locate): nothing clickable at the point, a point outside the viewport, a frame page.js cannot read.
   'no_control', 'point_outside', 'point_frame',
   // The page stopped answering while a JavaScript dialog (alert, confirm, prompt) is most likely open (callPage).
-  'js_dialog',
+  'js_dialog', 'print_dialog', 'save_requires_act', 'save_pending',
   // A fill with a line break aimed at a single-line input (page.js refuseLineBreak): refused, nothing typed.
   'line_break_input',
 ]);
@@ -1549,7 +1549,7 @@ function sessionView() {
   const { requestId, leaseId, tabId, origin, status } = session;
   return { requestId, leaseId, tabId, origin, status, level: grantedLevel(), scope: session.scope ?? 'origin', tabMode: session.tabMode ?? 'single',
     ...(session.automaticPopups === AUTOMATIC_POPUPS_POLICY ? { automaticPopups: AUTOMATIC_POPUPS_POLICY } : {}),
-    ...(session.inviteId ? { inviteId: session.inviteId } : {}) };
+    ...(session.inviteId ? { inviteId: session.inviteId } : {}), saves: taskSaves.get(requestId) ?? [] };
 }
 
 // --- permission levels -------------------------------------------------------------------------------------------
@@ -2489,6 +2489,7 @@ function reportedText(text) {
 
 // Runs inside the page (serialized by chrome.scripting); must not reference anything outside itself.
 function pageCall(method, args, secrets) {
+  if (globalThis.document?.contentType === 'application/pdf') return { pdf: true };
   const page = globalThis.__faiPage;
   if (!page) return { missing: true };
   if (secrets && typeof page.useSecrets === 'function') page.useSecrets(secrets);
@@ -2514,7 +2515,7 @@ const PAGE_SLOW_MS = 6_000;
 const PAGE_PROBE_MS = 2_000;
 
 function callPage(tabId, method, args = []) {
-  const call = callPageOnce(tabId, method, args);
+  const call = printAware(tabId, () => callPageOnce(tabId, method, args));
   let timer;
   const watchdog = new Promise((_, reject) => {
     timer = setTimeout(async () => {
@@ -2529,12 +2530,48 @@ function callPage(tabId, method, args = []) {
 
 // chrome.scripting.executeScript for a page call. On the browser's own error page no page script runs: observe paths
 // turn that into an error page observation (observePage); anything else fails that command only, never the session.
+// beforeprint arrives over extension messaging while the original executeScript is still blocked in print().
+// Only pending calls in the approved tab are affected; an idle page cannot manufacture a command result.
+const printCalls = new Map();
+function printAware(tabId, run) {
+  const calls = printCalls.get(tabId) ?? new Set();
+  printCalls.set(tabId, calls);
+  let rejectPrint;
+  const notice = new Promise((_, reject) => { rejectPrint = reject; });
+  calls.add(rejectPrint);
+  return Promise.race([Promise.resolve().then(run), notice]).finally(() => {
+    calls.delete(rejectPrint);
+    if (!calls.size) printCalls.delete(tabId);
+  });
+}
+
+function printNotice(sender) {
+  if (sender.id !== chrome.runtime.id || session?.status !== 'active'
+    || !leaseTab(sender.tab?.id) || !sessionCovers(sender.url)) return false;
+  const calls = printCalls.get(sender.tab.id);
+  for (const reject of calls ?? []) reject(new ExtensionError('print_dialog',
+    'The page opened Firefox printing; the user can save a PDF from the print dialog or close it.'));
+  return Boolean(calls?.size);
+}
+
+// A URL ending in .pdf is a hint, not a MIME check. Firefox gives the same injection error for its PDF viewer and a
+// missing host grant, so this fallback keeps that uncertainty in the observation instead of inventing a MIME type.
+function pdfAddress(url) {
+  try { return /\.pdf$/i.test(new URL(url).pathname); } catch { return false; }
+}
+
 async function scriptPage(details) {
   try {
     return await chrome.scripting.executeScript(details);
   } catch (error) {
     if (BROWSER_ERROR_PAGE.test(String(error?.message || error))) {
       throw new ExtensionError('target_unavailable', BROWSER_ERROR_MESSAGE, { browserErrorPage: true });
+    }
+    if (/Missing host permission|Cannot access/i.test(String(error?.message || error))) {
+      const tab = await chrome.tabs.get(details.target.tabId).catch(() => null);
+      if (sessionCovers(tab?.url) && pdfAddress(tab.url)) {
+        throw new ExtensionError('unsupported', 'This address may show a PDF', { pdf: true, inferred: true });
+      }
     }
     throw error;
   }
@@ -2550,6 +2587,7 @@ async function callPageOnce(tabId, method, args = []) {
     [injection] = await scriptPage({ target, func: pageCall, args: [method, args, secrets] });
   }
   const outcome = injection?.result;
+  if (outcome?.pdf) throw new ExtensionError('unsupported', 'This tab shows a PDF', { pdf: true });
   if (outcome?.error) throw new ExtensionError(outcome.error.code, numberSecrets(outcome.error.message));
   if (!outcome?.value) throw new ExtensionError('unsupported', 'Page returned no result', { teardown: true });
   // The values page.js redacted go into the vault here and nowhere else (after the result is numbered, so a value's
@@ -2605,16 +2643,33 @@ async function browserErrorObservation(tabId) {
   };
 }
 
+async function pdfObservation(tabId, inferred) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!sessionCovers(tab.url)) throw new ExtensionError('origin_changed', 'Origin changed; select this tab again');
+  const text = (inferred ? 'The address suggests this tab shows a PDF; its content type could not be confirmed. '
+    : 'This tab shows a PDF. ') + 'Firefox does not expose its PDF viewer to the page reader. '
+    + (['full', 'testing'].includes(grantedLevel()) ? 'At Act, choose Save this page as PDF when offered, or ask the user to save it.'
+      : 'Ask the user for Act to save it.');
+  return { revision: `pdf:${shortHash(String(reportedUrl(tab.url)))}`, documentId: 'pdf', url: reportedUrl(tab.url),
+    title: 'PDF document', text, blocks: [{ t: 'p', text }], controls: [], consent: null, pdf: true,
+    warnings: ['pdf_document', ...(inferred ? ['pdf_type_unconfirmed'] : [])],
+    viewport: { width: Number(tab.width) || 0, height: Number(tab.height) || 0, dpr: 1 }, scroll: { top: 0, height: 0 } };
+}
+
 // observe or settleAndObserve through page.js, or, where the tab shows the browser's own error page, that page as an
 // observation (the session goes on: the agent can report it, wait, or reload once the site is back).
 async function observePage(tabId, method, args) {
+  if (pdfPicker?.tabId === tabId && pdfPicker.requestId === session?.requestId) {
+    const observation = { ...pdfPicker.observation, warnings: [...(pdfPicker.observation.warnings ?? []), 'pdf_save_pending'] };
+    return method === 'settleAndObserve' ? { observation, settle: { reason: 'none', ms: 0 } } : observation;
+  }
   try {
     const value = await callPage(tabId, method, args);
     const frames = globalThis.faiFrames;
     return frames ? await frames.withFrames(tabId, value, frames.optionsOf(method, args)) : value;
   } catch (error) {
-    if (!error?.browserErrorPage) throw error;
-    const observation = await browserErrorObservation(tabId);
+    if (!error?.browserErrorPage && !error?.pdf) throw error;
+    const observation = error.pdf ? await pdfObservation(tabId, error.inferred === true) : await browserErrorObservation(tabId);
     return method === 'settleAndObserve' ? { settle: { reason: 'none', ms: 0 }, observation } : observation;
   }
 }
@@ -2783,7 +2838,8 @@ function checkedObservation(observation, tabId) {
   const reachable = (session?.reachable ?? []).filter(origin => origin !== session.origin);
   const { nuisancePresent: _nuisance, ...reported } = observation;
   return { ...reported, tabId, ...(secrets.length ? { secrets } : {}), ...(tabs ? { tabs } : {}),
-    ...(reachable.length ? { reachable } : {}) };
+    ...(reachable.length ? { reachable } : {}), canSavePDF: typeof pdfSaveAPI() === 'function',
+    saves: taskSaves.get(session.requestId) ?? [] };
 }
 
 // --- Dev logs and JavaScript dialogs, Test site only (docs/REFERENCE.md "Dev logs and JavaScript dialogs") ---------
@@ -3323,6 +3379,7 @@ async function observeCommand(command) {
   const sites = sessionSites();
   const observationOptions = { terms: session?.terms ?? [], forbid, allow, sites, expectText };
   let observation = await observePage(tab.id, 'observe', [observationOptions]);
+  if (pdfPicker?.tabId === tab.id) return checkedObservation(observation, tab.id);
   observation = await automaticPopupStage(tab, observation, observationOptions, command.id);
   // Test site: the dialog the page opened since the last read, and the dev logs when the observe asks for them.
   const dev = await devRead(tab.id, command.args?.logs === true);
@@ -3955,6 +4012,71 @@ async function writeClipboard(text) {
   throw new ExtensionError('unsupported', 'This browser gives the extension no clipboard access');
 }
 
+// The native picker owns the destination. Keep one picker open per browser and remember completion even when the
+// agent's act budget expires first, so a later observe can report it without opening a second picker.
+// Prefer Firefox's browser namespace; a source-loaded development build may expose only chrome.
+function pdfSaveAPI() { return globalThis.browser?.tabs?.saveAsPDF ?? chrome.tabs.saveAsPDF; }
+
+let pdfPicker = null;
+let pdfSaveReserved = false;
+let saveSequence = 0;
+const taskSaves = new Map();
+const DIALOG_PDF_NAME = 'PDF (user-chosen name)';
+
+async function rememberPDFSave(requestId) {
+  const record = { id: `s-${Date.now().toString(36)}-${++saveSequence}`, kind: 'pdf', name: DIALOG_PDF_NAME,
+    bytes: null, mime: 'application/pdf', at: new Date().toISOString() };
+  const saves = [record, ...(taskSaves.get(requestId) ?? [])].slice(0, 20);
+  taskSaves.delete(requestId);
+  taskSaves.set(requestId, saves);
+  while (taskSaves.size > 50) taskSaves.delete(taskSaves.keys().next().value);
+  // The popup reads the current session on this change. Only the six metadata fields above enter shared state.
+  await chrome.storage.session.set({ savedFiles: saves }).catch(() => {});
+}
+
+async function savePagePDF(command, tab, options) {
+  const effective = minLevel(cleanLevel(command.args?.level) ?? 'read-only', grantedLevel());
+  if (!['full', 'testing'].includes(effective)) throw new ExtensionError('save_requires_act', 'Ask the user for Act to save a file');
+  if (typeof pdfSaveAPI() !== 'function') throw new ExtensionError('unsupported', 'This browser has no Save as PDF API');
+  if (pdfPicker || pdfSaveReserved) throw new ExtensionError('save_pending', 'A PDF save dialog is already open; finish it before saving again');
+  pdfSaveReserved = true;
+  try {
+    const current = session;
+    const observation = checkedObservation(await observePage(tab.id, 'observe', [options]), tab.id);
+    if (observation.revision !== command.args.expectedRevision) throw new ExtensionError('stale', 'Stale observation');
+    // Firefox prints the active tab of the top window. Recheck after focusing; never switch away from a tab the user
+    // selected meanwhile, and never invoke the browser API for a different lease or an expired command.
+    await chrome.windows.update(tab.windowId, { focused: true });
+    const active = await assertTab();
+    const focused = await chrome.windows.get(tab.windowId);
+    checkCommand(command);
+    if (focused.focused !== true) throw new ExtensionError('target_unavailable', 'Keep the task window focused to save its PDF');
+    if (!['full', 'testing'].includes(minLevel(cleanLevel(command.args?.level) ?? 'read-only', grantedLevel()))) {
+      throw new ExtensionError('save_requires_act', 'Ask the user for Act to save a file');
+    }
+    if (session !== current || active.id !== tab.id || active.url !== tab.url || cancelled.has(command.id)) {
+      throw new ExtensionError('timeout', 'Command cancelled or expired');
+    }
+    const job = { requestId: current.requestId, tabId: tab.id, observation, state: 'pending', finished: null };
+    pdfPicker = job;
+    job.finished = Promise.resolve().then(() => pdfSaveAPI()({ toFileName: 'FAI page.pdf',
+      headerLeft: '', headerCenter: '', headerRight: '', footerLeft: '', footerCenter: '', footerRight: '' }))
+      .then(async status => {
+        job.state = ['saved', 'replaced'].includes(status) ? 'saved' : status === 'canceled' ? 'cancelled' : 'failed';
+        if (job.state === 'saved') await rememberPDFSave(job.requestId);
+      }, () => { job.state = 'failed'; })
+      .finally(() => { if (pdfPicker === job) pdfPicker = null; });
+    // Leave time for the worker and bridge to deliver the pending result before the act's deadline.
+    await resolvesWithin(job.finished, Math.max(0, command.deadline - Date.now() - 500));
+    const saved = job.state === 'saved' ? [{ kind: 'pdf', name: DIALOG_PDF_NAME,
+      bytes: null, mime: 'application/pdf', userChosen: true }] : null;
+    return { observation: checkedObservation(observation, tab.id), settle: { reason: 'none', ms: 0 },
+      save: { kind: 'pdf', state: job.state }, ...(saved ? { saved } : {}) };
+  } finally {
+    pdfSaveReserved = false;
+  }
+}
+
 async function executeCommand(command) {
   const { action, expectedRevision, capture } = command.args ?? {};
   validateAction(action);
@@ -3990,6 +4112,7 @@ async function executeCommand(command) {
     throw new ExtensionError('blocked_risky', 'That secret handle is no longer available');
   }
   if (action.type === 'fill_secret') pageAction.text = secret.value;
+  if (action.type === 'save_page_pdf') return savePagePDF(command, tab, { terms, forbid, allow, sites, expectText });
   const navigation = watchNavigation(tab);
   const dispatchedAt = Date.now();
   try {
@@ -4384,7 +4507,7 @@ async function handleCommand(command) {
     if (command.method === 'observe') {
       reply = { id: command.id, result: await observeCommand(command) };
     } else if (command.method === 'execute') {
-      const { observation, settle, navigated, captureDetails, fill, reveal, automatic, nuisancePending } = await executeCommand(command);
+      const { observation, settle, navigated, captureDetails, fill, reveal, automatic, nuisancePending, saved, save } = await executeCommand(command);
       // Following a navigation can keep a command busy for seconds. One cancelled meanwhile, or whose session
       // ended or changed, reports no navigation and starts no capture.
       if (cancelled.has(command.id) || session !== current || session?.status !== 'active') {
@@ -4397,6 +4520,7 @@ async function handleCommand(command) {
       // A navigation is reported at the top level and inside `settle` (the field the bridge forwards).
       reply = { id: command.id, result: { observation, settle, ...(navigated ? { navigated: true, url: observation.url } : {}),
         ...(fill ? { fill } : {}), ...(reveal ? { reveal } : {}),
+        ...(saved ? { saved } : {}), ...(save ? { save } : {}),
         ...(automatic?.length ? { automatic } : {}), ...(nuisancePending?.length ? { nuisancePending } : {}) } };
     } else if (command.method === 'capture') {
       reply = { id: command.id, result: await captureCommand(command) };
@@ -5402,6 +5526,10 @@ function popupState() {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'annotate') return;
+  if (message?.kind === 'fai.beforeprint') {
+    respond({ ok: printNotice(sender) });
+    return;
+  }
   if (message?.kind === 'fai.framePoint') {
     framePointCheck(message, sender).then(respond, () => respond({ ok: false }));
     return true;
