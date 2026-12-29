@@ -1428,7 +1428,8 @@ export interface TabRequestBody {
    * The request modal lists every site when there is more than one, including sites the browser already permits.
    */
   origins?: string[];
-  /** Requested level, named in the approval UI; its matching Use/Act button is marked, never preselected. */
+  /** Requested level, named in the request window and panel strip; the matching Use/Act button is marked,
+   * never preselected. */
   mode?: AccessMode;
   /** 1-200 characters. */
   reason: string;

@@ -206,3 +206,11 @@ export function effortChoice(catalogue, model, saved) {
   return { levels, value, stale: Boolean(saved) && !value && !catalogue?.loading,
     notice: "This program no longer lists the saved effort for this model. Using the program's default." };
 }
+
+/** Wake delivery is not a join: these three stages stay visible until the invite ends. */
+export function inviteStage(invite) {
+  if (invite?.state === 'joined') return 'Joined';
+  if (['sent', 'delivered', 'skipped'].includes(invite?.wake?.state)) return 'Sent';
+  if (invite?.automatic) return 'working';
+  return invite?.wake?.state === 'queued' ? 'Queued' : 'Not sent: paste this line';
+}

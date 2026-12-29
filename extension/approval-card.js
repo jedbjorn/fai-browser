@@ -238,7 +238,7 @@ export function bundleList(items) {
  * refused, nothing is sent and nothing is approved. Rejects with the worker's error (`code` bundle_changed: the bundle
  * changed under the user).
  */
-export function decideBundle(bundle, decision) {
+export function decideBundle(bundle, decision, surface = {}) {
   const apply = bundle.ask?.apply;
   const access = decision === 'approve' && apply && (apply.origins.length || apply.patterns.length)
     ? askSiteAccess(apply.patterns.length ? { value: () => 'domain', patterns: apply.patterns, prompt: () => null } : null,
@@ -246,7 +246,7 @@ export function decideBundle(bundle, decision) {
     : Promise.resolve(true);
   return access.then(async granted => {
     if (!granted) throw new Error(BUNDLE_TEXT.noSiteAccess);
-    const reply = await chrome.runtime.sendMessage({ type: 'bundle_decision', bundleId: bundle.id, version: bundle.version, decision });
+    const reply = await chrome.runtime.sendMessage({ ...surface, type: 'bundle_decision', bundleId: bundle.id, version: bundle.version, decision });
     if (reply?.error) throw Object.assign(new Error(reply.error), { code: reply.code });
   });
 }

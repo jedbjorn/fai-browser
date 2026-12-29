@@ -11,14 +11,28 @@ The menu (the button at the top left of the panel) lists:
 - **Open agents**: Claude Code, Codex or OpenCode sessions you already run, once they have used FAI.
 - **Settings**: the default provider, a model per provider, and Appearance (System, Light, Dark).
 
-The panel shows messages only: what you typed and what the agent wrote, once it has written it. No tool calls, no
+A compact strip stays above the conversation. It names the page beside the panel and whether it is shared. A
+waiting request offers **Use**, **Act** (the asked level is marked) and **Deny**. A working task offers **Pause** and
+**Stop**; a paused task names the reason and offers **Resume** at its held level and **Stop**. Purchases and credential
+approvals use **Approve once** and **Deny**, with the same single-use rules as the approval window. Requests for another
+tab or browser show their location without controls. Site access is requested directly from the sidebar click.
+When the worker reports saved files, the latest name and size appear briefly. **Files** lists the five newest.
+Keyboard users can Tab to the strip; changes are announced without moving focus from the message field. The agent
+observes and screenshots only the page beside it, never this panel or its controls.
+
+The conversation shows messages only: what you typed and what the agent wrote, once it has written it. No tool calls, no
 thinking, no formatting: text as plain text, links not clickable. **Browsing…** under the last message means the agent
 is working. A message is at most 4,000 characters.
 
 ## Talk to an agent you already run
 
-Pick it under **Open agents**. The panel opens on the agent that holds a task tab in this window, or on the only one
-running. Its conversation appears as its program writes it, and what you send goes to it on the same channel FAI uses
+Under **Open agents**, enter a task, choose **Page: Use** or **Page: Act** and click **Invite** to share the current
+tab with that exact session. **Page: Off** is the initial choice. The list and the top strip keep **Queued → Sent →
+Joined** visible; if it does not join, copy the offered invite line into that agent. A delivered wake means Sent,
+not Joined. The selected agent's composer offers the same Page choice; Off sends an ordinary message.
+
+Pick an agent's name under **Open agents** to read its conversation. Reopening restores your last conversation.
+Without one, the panel opens on the agent holding a task tab in this window, otherwise on a new chat. The agent's conversation appears as its program writes it, and what you send goes to it on the same channel FAI uses
 to wake it ([Invites and wakes](../REFERENCE.md#invites-and-wakes)):
 
 | Agent | Needs |
@@ -31,7 +45,7 @@ Your message shows **Sending…**, then **Sent**, or **Not delivered** with the 
 send while the agent is working: Codex and OpenCode take it as the next turn, and Claude Code's own settings decide
 what it does with a message while busy. If the panel says
 `Can't read this conversation (…)`, FAI could not find or read that program's conversation (a newer version may store
-it differently); your messages still reach the agent. Nothing is kept after the panel closes. Details:
+it differently); your messages still reach the agent. The panel remembers the selected conversation and its scroll position; the agent's program keeps its transcript. Details:
 [Open agents](../REFERENCE.md#open-agents).
 
 ## Start a FAI chat
@@ -42,9 +56,10 @@ shell, cannot write files, and reads only the files you attach. Codex is the one
 cannot be switched off, and on Windows its image viewer can read any image your user account can read
 ([Tools and files](../REFERENCE.md#tools-and-files)).
 
-- **The page beside the chat.** When you ask about the page you are on, the agent can join that tab. FAI's usual
-  request window opens: click **Use** or **Act**, or **Deny**. Nothing is granted before you click, and the agent
-  learns the site only after you do. A question that needs no page opens nothing.
+- **The page beside the chat.** Beside Send, choose **Page: Use** or **Page: Act** to share this page with this chat
+  as you send. Firefox asks for site access there if needed. The choice starts at **Page: Off** and returns to Off
+  after every send; Off makes no new grant. An existing grant lasts until you stop or release the task. The agent can
+  still ask for a page later; answer in the top strip or the existing request window.
 - **Provider and model.** A new chat uses your default provider, or the first available of Codex, Claude and OpenCode;
   pick another before the first message. Each program uses its own default model unless you choose one in Settings,
   whose lists come from the programs themselves (or type a name). OpenCode always needs a model chosen. Changing the
@@ -63,8 +78,8 @@ cannot be switched off, and on Windows its image viewer can read any image your 
   way: click **Start a new chat** under the failed turn (same provider and model, your message ready to send again,
   attachments not carried over).
 - **Stop** ends a running turn. A turn also stops after 30 minutes. Up to three chats can run at once.
-- **Come back later.** Open the chat from **Chats** and carry on: the agent continues the same conversation, also after
-  a restart.
+- **Come back later.** Reopening the panel restores the last conversation and its scroll position. Open another
+  from **Chats** at any time: the agent continues the same conversation, also after a restart.
 - **Delete** in the menu removes FAI's copy of the chat and its files from `FAI-Local-Chats`. The provider's program
   keeps its own copy of the conversation, which FAI does not remove.
 

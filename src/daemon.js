@@ -1379,6 +1379,8 @@ export function createDaemon(options = {}) {
     record.runtime.noteSeenText?.(record.reason);
     record.runtime.noteSeenText?.(record.instruction);
     record.bridge = hub.bridgeFor(leaseId);
+    // An explicit composer grant is visible before the chat joins, so its strip can pause or stop it immediately.
+    delete record.unlisted;
     setState(record, 'active', null);
     // origins: what the lease covers. The extension follows a consent wall's redirect only to one of these
     // (followConsentRedirect) and, with `domain` scope, keeps the session across the roots' subdomains.
@@ -2556,7 +2558,7 @@ export function createDaemon(options = {}) {
       expiresAt: t + INVITE_TTL_MS, state: 'open', endReason: null, wakeId: null, joinedBy: null });
     log('invite_created', { inviteId, requestId: record.requestId, level: null, wake: 'chat_turn' });
     changed();
-    return { inviteId, tabId: tab.tabId, sentence: chatInviteText(inviteId) };
+    return { inviteId, requestId: record.requestId, tabId: tab.tabId, sentence: chatInviteText(inviteId) };
   }
 
   async function chatOp(type, args, event = {}) {
@@ -2591,7 +2593,10 @@ export function createDaemon(options = {}) {
         const sent = await chats.send({ chatId, provider, model, ...(!chatId || Object.hasOwn(args, 'effort') ? { effort } : {}), text: stringOf(args.text, 'text', Number.MAX_SAFE_INTEGER),
           files, addendum });
         return { chatId: sent.chatId, turnId: sent.turnId,
-          ...(invited ? { invite: { inviteId: invited.inviteId, tabId: invited.tabId } } : {}) };
+          ...(invited ? { invite: { inviteId: invited.inviteId, requestId: invited.requestId, tabId: invited.tabId } } : {}),
+          ...(!invited && tab ? { pageRequestId: [...requests.values()].find(record => record.ownerChat === sent.chatId
+            && LIVE.has(record.state) && sameBrowser(record, tab.browserId)
+            && (record.lease?.tabId === tab.tabId || invites.get(record.invite)?.tabId === tab.tabId))?.requestId ?? null } : {}) };
       }
       case 'chat_settings':
         return { settings: await chatSettings.get() };
