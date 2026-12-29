@@ -155,6 +155,7 @@ button:disabled { cursor: default; opacity: .55; }
 .attach-hint { display: none; margin: 0 0 6px; color: var(--muted); font-size: 11px; }
 .composer[data-files="yes"] .attach-hint { display: block; }
 .composer-error { margin: 0 0 6px; color: var(--danger); font-size: 12px; font-weight: 600; }
+.composer-review { border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised); padding: 0 5px; font: inherit; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; padding: 0; list-style: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); font-size: 11px; }
 .chip-preview { width: 26px; height: 26px; border-radius: 4px; object-fit: cover; }
@@ -263,7 +264,7 @@ body[data-wide] #drawer-close { display: none; }
 /* Keep the state readable when an agent supplies a long name. Each fact shortens independently. */
 .strip-line[data-parts] { display: flex; gap: 2px; }
 .strip-who, .strip-site, .strip-phase { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
-.strip-who { flex: 0 1 auto; max-width: 24%; }
+.strip-who { flex: 0 1 auto; max-width: 45%; }
 .strip-site { flex: 1 1 0; }
 .strip-phase { flex: 0 1 auto; max-width: 60%; }
 .strip-separator { flex: 0 0 auto; white-space: pre; }

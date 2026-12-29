@@ -40,6 +40,174 @@ const keyAction = (page, action, revision, allow = FULL) => page.evaluate(([a, r
   { quietMs: 10, capMs: 50 }, [], [], caps).then(() => ({ ok: true }), error => ({ code: error.code, message: error.message })),
   [action, revision, allow]);
 
+const OPT_IN = '<label><input type="checkbox" name="optin"> Email me offers and the newsletter</label>';
+const NAME = '<label>Name <input value="Example"></label>';
+const CARD = '<label>Card number <input autocomplete="cc-number"></label>';
+const PURCHASE_FORMS = [
+  ['checkout-contact Continue', '/checkout', 'id="checkout-contact"', NAME, 'Continue'],
+  ['checkout-contact Confirm', '/checkout', 'id="checkout-contact"', NAME, 'Confirm'],
+  ['newsletter checkbox Confirm', '/checkout', 'id="order"', NAME + OPT_IN, 'Confirm'],
+  ['newsletter checkbox order summary', '/basket', '', '<h2>Order summary</h2><p>Total $42.00</p>' + NAME + OPT_IN, 'Continue'],
+  ['newsletter checkbox Place order', '/checkout', 'id="order"', NAME + OPT_IN, 'Place order'],
+  ['newsletter checkbox card', '/checkout', 'id="order"', NAME + CARD + OPT_IN, 'Confirm'],
+  ['newsletter checkbox action', '/cart', 'action="/checkout/complete"', NAME + OPT_IN, 'Continue'],
+  ['plain checkout control', '/checkout', 'id="order"', NAME, 'Confirm'],
+  ...['contact-information', 'contact_details', 'order-newsletter', 'contact', 'newsletter'].map(id =>
+    [id, '/checkout', `id="${id}"`, NAME, 'Continue']),
+  ...['checkout-contact', 'contact-information', 'contact_details', 'order-newsletter'].map(id =>
+    [id + ' footer', '/checkout', `id="${id}"`, NAME, 'Continue', 'footer']),
+  ['contact_information name', '/checkout', 'name="contact_information"', NAME, 'Continue', 'footer'],
+  ['contact-information aria-label', '/checkout', 'aria-label="contact-information"', NAME, 'Continue', 'aside'],
+  ['newsletter shape in main', '/checkout', 'id="newsletter"', '<label>Name <input type="email" value="Example"></label>', 'Continue'],
+  ['name and address opt-in', '/checkout', '', NAME + '<label>Address <input name="address"></label>' + OPT_IN, 'Confirm'],
+  ['footer name and address opt-in', '/checkout', '', NAME + '<label>Address <input name="address"></label>' + OPT_IN, 'Continue', 'footer'],
+  ['card opt-in without order name', '/checkout', '', NAME + CARD + OPT_IN, 'Confirm'],
+  ['contact order id', '/checkout', 'id="contact"', NAME + '<input type="hidden" name="order_id">', 'Continue'],
+  ['newsletter cart total', '/checkout', 'id="newsletter"', NAME + '<input type="hidden" name="cart_total">', 'Continue'],
+  ['footer contact payment', '/checkout', 'id="contact"', NAME + CARD, 'Continue', 'footer'],
+  ['search payment', '/checkout', 'role="search"', NAME + CARD, 'Continue'],
+  ['filter order number', '/checkout', 'id="filter"', NAME + '<input type="hidden" name="order_number">', 'Continue'],
+  ['contact purchase label', '/checkout', 'id="contact"', NAME, 'Pay now', 'aside'],
+  ['contact action', '/cart', 'id="contact" action="/checkout/complete"', NAME, 'Continue', 'nav'],
+  ['contact text in checkout', '/checkout', '', '<h2>Contact us</h2>' + NAME, 'Continue'],
+  ['feedback text in checkout', '/checkout', '', '<h2>Send feedback</h2>' + NAME, 'Continue'],
+  ['buttonless checkout-named form', '/checkout', 'id="checkout-contact"', NAME, null],
+];
+
+// Readable same-origin frames use the top document's approved origin and the same classification code.
+async function loadPurchaseForm(t, path, body, framed) {
+  if (!framed) return load(t, path, body);
+  const page = await load(t, path, '<iframe src="/form" style="width:100%;height:700px"></iframe>');
+  await page.frames()[1].setContent(doc(body));
+  return page;
+}
+
+for (const framed of [false, true]) {
+  for (const [name, path, attrs, fields, label, region = 'main'] of PURCHASE_FORMS) {
+    test(`purchase evidence wins: ${name}${framed ? ' in same-origin frame' : ''}`, async t => {
+      const body = `<${region}><form ${attrs} onsubmit="event.preventDefault();window.sent=true">${fields}${label ? `<button>${label}</button>` : ''}</form></${region}>`;
+      const page = await loadPurchaseForm(t, path, body, framed);
+      const o = await observe(page);
+      const field = byLabel(o, 'Name');
+      assert.equal(field.enter, 'purchase', 'observation guards Enter');
+      if (label) {
+        const button = byLabel(o, label);
+        assert.equal(button.risk, 'purchase', 'observation guards click');
+        assert.notEqual(button.region, 'navigation');
+        assert.equal((await execute(page, button.id, o.revision)).code, 'blocked_risky');
+      }
+      assert.equal((await keyAction(page, { type: 'submit_field', target: field.id }, o.revision)).code, 'blocked_risky');
+      const target = framed ? page.frames()[1] : page;
+      assert.equal(await target.evaluate(() => window.sent === true), false);
+      assert.deepEqual(await target.evaluate(() => clicked), []);
+    });
+  }
+}
+
+// Approve once is for the purchase itself. A routine form on a checkout, cart, billing or order page keeps the class
+// its own button has, as in 0.13.0, so the user is not asked about a coupon or an address.
+const ROUTINE_FORMS = [
+  ['coupon Apply', '/checkout', 'id="coupon"', '<label>Name <input name="coupon" value="SAVE"></label>', 'Apply'],
+  ['gift message Save', '/checkout', '', '<label>Name <textarea name="gift">hi</textarea></label>', 'Save'],
+  ['estimate shipping', '/checkout', '', '<label>Name <input name="zip" value="12345"></label>', 'Estimate shipping'],
+  ['address Save', '/checkout', '', NAME + '<input name="address" value="1 St">', 'Save address'],
+  ['company Save on billing settings', '/settings/billing', '', NAME, 'Save'],
+  ['order note Save', '/order/123', '', '<label>Name <textarea name="note">x</textarea></label>', 'Save note'],
+  ['pricing calculator', '/plans', '', '<label>Name <input name="seats" value="5"></label>', 'Calculate'],
+  ['buttonless field without purchase signals', '/checkout', 'id="contact-information"', NAME, null],
+];
+for (const [name, path, attrs, fields, label] of ROUTINE_FORMS) {
+  test(`routine form on a purchase page keeps its own class: ${name}`, async t => {
+    const page = await load(t, path, `<main><h1>Checkout</h1><form ${attrs} onsubmit="event.preventDefault();window.sent=true">${fields}${label ? `<button>${label}</button>` : ''}</form></main>`);
+    const o = await observe(page);
+    if (!label) return assert.equal(byLabel(o, 'Name').enter, 'submit');
+    const button = byLabel(o, label);
+    assert.equal(button.risk, 'submit');
+    assert.equal((await execute(page, button.id, o.revision)).ok, true);
+    assert.equal(await page.evaluate(() => window.sent === true), true);
+  });
+}
+
+for (const framed of [false, true]) {
+  for (const type of ['click', 'submit_field']) {
+    test(`finalActivation rechecks every purchase form for ${type}${framed ? ' in same-origin frame' : ''}`, async t => {
+      for (const [name, path, attrs, fields, label, region = 'main'] of PURCHASE_FORMS) {
+        await t.test(name, async t => {
+          // Keep the activated nodes and their labels: only the surrounding form facts arrive during input.
+          const page = await loadPurchaseForm(t, path, `<footer><form id="contact" onsubmit="event.preventDefault();window.sent=true">${NAME}<button>Continue</button></form></footer>`, framed);
+          const o = await observe(page);
+          assert.equal(byLabel(o, 'Name').enter, 'submit', name);
+          const target = framed ? page.frames()[1] : page;
+          await page.evaluate(({ attrs, fields, region, label }) => {
+            const mutate = el => {
+              const document = el.ownerDocument;
+              const form = document.querySelector('form');
+              const field = form.querySelector('input');
+              const button = form.querySelector('button');
+              const template = document.createElement('template');
+              template.innerHTML = `<form ${attrs}>${fields}</form>`;
+              const replacement = template.content.firstChild;
+              for (const attr of Array.from(form.attributes)) if (attr.name !== 'onsubmit') form.removeAttribute(attr.name);
+              for (const attr of replacement.attributes) form.setAttribute(attr.name, attr.value);
+              replacement.querySelector('input').replaceWith(field);
+              form.replaceChildren(...replacement.childNodes, button);
+              if (label && label !== 'Continue') {
+                const other = document.createElement('button');
+                other.textContent = label;
+                form.append(other);
+              }
+              const landmark = document.createElement(region);
+              form.parentElement.replaceWith(landmark);
+              landmark.append(form);
+            };
+            // These hooks run after execute's fresh observation, immediately before the final activation check.
+            globalThis.__faiInput = { enabled: true, stats: () => ({ ms: 0 }),
+              click: async (el, { beforeActivation }) => { mutate(el); beforeActivation(); el.click(); return {}; },
+              enter: async (el, submit, validate) => { mutate(el); el.focus(); await validate(); submit(); },
+            };
+          }, { attrs, fields, region, label });
+          const control = byLabel(o, type === 'click' ? 'Continue' : 'Name');
+          const r = await keyAction(page, { type, target: control.id }, o.revision);
+          assert.equal(r.code, 'blocked_risky', name);
+          assert.equal(await target.evaluate(() => window.sent === true), false, name);
+          assert.deepEqual(await target.evaluate(() => clicked), [], name);
+          await page.close();
+        });
+      }
+    });
+  }
+}
+
+const ORDINARY_FORMS = [
+  ...['Sign up', 'Continue'].map(label => ['newsletter ' + label, 'footer', 'id="newsletter"',
+    '<label>Email <input type="email" value="example"></label><input type="checkbox"><input type="hidden">', label, 'Email']),
+  ['newsletter text', 'footer', '', '<p>Join our newsletter</p><label>Email <input type="email" value="example"></label>', 'Continue', 'Email'],
+  ...['footer'].map(region => ['contact ' + region, region, 'id="contact"',
+    NAME + '<label>Email <input type="email"></label><label>Message <textarea></textarea></label>', 'Continue', 'Name']),
+  ...['main', 'footer', 'aside'].flatMap(region => [
+    ['search ' + region, region, 'role="search"', '<label>Query <input type="search" value="example"></label>', 'Search', 'Query'],
+    ['filter ' + region, region, 'id="filter"', '<label>Category <input type="search" value="example"></label><select aria-label="Sort"><option>Recent</option></select>', 'Filter', 'Category'],
+  ]),
+];
+
+for (const framed of [false, true]) {
+  for (const [name, region, attrs, fields, label, fieldLabel] of ORDINARY_FORMS) {
+    test(`plainly ordinary on checkout: ${name}${framed ? ' in same-origin frame' : ''}`, async t => {
+      const page = await loadPurchaseForm(t, '/checkout', `<h1>Checkout</h1><${region}><form ${attrs} novalidate onsubmit="event.preventDefault();window.sent=(window.sent||0)+1">${fields}<button>${label}</button></form></${region}>`, framed);
+      let o = await observe(page);
+      const button = byLabel(o, label);
+      assert.notEqual(button.risk, 'purchase');
+      assert.equal(button.region, 'navigation');
+      assert.notEqual(byLabel(o, fieldLabel).enter, 'purchase');
+      assert.deepEqual(await execute(page, button.id, o.revision), { ok: true });
+      o = await observe(page);
+      assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(o, fieldLabel).id }, o.revision), { ok: true });
+      const target = framed ? page.frames()[1] : page;
+      assert.equal(await target.evaluate(() => window.sent), 2);
+    });
+  }
+}
+
 test('Enter uses the default button purchase and credential gates, including at dispatch', async t => {
   for (const [path, heading, button, expected] of [
     ['/checkout', '', 'Confirm', 'purchase'],
@@ -164,6 +332,47 @@ test('purchase page by an order summary total, and by a payment field', async t 
   assert.equal(byLabel(await observe(field), 'Next').risk, 'purchase');
   const plain = await load(t, '/orders', `<p>Order 112-1, total $41.99.</p><button>Track package</button>`);
   assert.equal(byLabel(await observe(plain), 'Track package').risk, 'reversible', 'an order history line is no summary');
+});
+
+test('purchaseContext includes direct shadow text at observation and final activation', async t => {
+  for (const delayed of [false, true]) {
+    for (const type of ['click', 'submit_field']) {
+      const page = await load(t, '/basket', '<div id="summary"></div><form><label>Name <input value="Example"></label><button>Continue</button></form>');
+      await page.evaluate(delayed => {
+        const summary = document.querySelector('#summary').attachShadow({ mode: 'open' });
+        const reveal = () => { summary.textContent = 'Order summary\nTotal $42.00'; };
+        if (!delayed) reveal();
+        else globalThis.__faiInput = { enabled: true, stats: () => ({ ms: 0 }),
+          click: async (el, { beforeActivation }) => { reveal(); beforeActivation(); el.click(); return {}; },
+          enter: async (el, submit, validate) => { el.focus(); reveal(); await validate(); submit(); },
+        };
+      }, delayed);
+      const o = await observe(page);
+      if (!delayed) {
+        assert.equal(byLabel(o, 'Continue').risk, 'purchase');
+        assert.equal(byLabel(o, 'Name').enter, 'purchase');
+      }
+      const target = byLabel(o, type === 'click' ? 'Continue' : 'Name');
+      assert.equal((await keyAction(page, { type, target: target.id }, o.revision)).code, 'blocked_risky');
+      assert.deepEqual(await page.evaluate(() => clicked), []);
+      await page.close();
+    }
+  }
+});
+
+test('a newsletter Subscribe control preserves other names and credential gates', async t => {
+  for (const title of ['Sign in', 'Delete account', 'Create API key']) {
+    const page = await load(t, '/checkout', `<footer><form id="newsletter"><label>Email <input type="email" value="Example"></label><button title="${title}">Subscribe</button></form></footer>`);
+    const o = await observe(page, REVERSIBLE);
+    const button = byLabel(o, 'Subscribe');
+    assert.ok(button.risk === 'purchase' || button.gate === 'secret', title);
+    const field = byLabel(o, 'Email');
+    assert.ok(['purchase', 'secret'].includes(field.enter), title);
+    assert.equal((await execute(page, button.id, o.revision, { allow: REVERSIBLE })).code, 'blocked_risky');
+    assert.equal((await keyAction(page, { type: 'submit_field', target: field.id }, o.revision, REVERSIBLE)).code, 'blocked_risky');
+    assert.deepEqual(await page.evaluate(() => clicked), []);
+    await page.close();
+  }
 });
 
 test('commit dialog: its committing button is a delete, its back-out is not; a picker dialog is untouched', async t => {
@@ -411,7 +620,7 @@ test('implicit submission binds the checked external formaction', async t => {
 
 test('ordinary buttonless footer forms keep their class on checkout pages', async t => {
   for (const name of ['newsletter', 'contact', 'search', 'filter']) {
-    const page = await load(t, '/checkout', `<h1>Checkout</h1><footer><form id="${name}" onsubmit="event.preventDefault();window.sent=true"><label>${name} <input value="Example"></label></form></footer>`);
+    const page = await load(t, '/checkout', `<h1>Checkout</h1><footer><form id="${name}" novalidate onsubmit="event.preventDefault();window.sent=true"><label>${name} <input ${name === 'newsletter' ? 'type="email"' : ''} value="Example"></label></form></footer>`);
     const o = await observe(page);
     const f = byLabel(o, name);
     assert.equal(f.enter, ['search','filter'].includes(name) ? 'submit_safe' : 'submit');
@@ -490,22 +699,22 @@ test('trusted click reaches the shared validator after pointerdown changes conte
 });
 
 
-test('ordinary footer submitters do not inherit the checkout URL as their own purchase signal', async t => {
+test('named contact and newsletter forms in the main checkout region remain purchases', async t => {
   for (const name of ['newsletter', 'contact']) {
     const page = await load(t, '/checkout', `<form id="${name}" onsubmit="event.preventDefault();window.sent=true"><label>Email <input value="example"></label><button>Continue</button></form>`);
     const o = await observe(page);
     const field = byLabel(o, 'Email');
-    assert.notEqual(field.enter, 'purchase');
-    assert.deepEqual(await keyAction(page, { type: 'submit_field', target: field.id }, o.revision), { ok: true });
-    assert.equal(await page.evaluate(() => window.sent), true);
+    assert.equal(field.enter, 'purchase');
+    assert.equal((await keyAction(page, { type: 'submit_field', target: field.id }, o.revision)).code, 'blocked_risky');
+    assert.equal(await page.evaluate(() => window.sent === true), false);
   }
 });
 
 
-test('order fields identify a buttonless checkout while an explicit contact form stays ordinary', async t => {
-  for (const [id, expected] of [['', 'purchase'], ['contact', 'submit']]) {
+test('order fields identify a buttonless checkout even when the form is named contact', async t => {
+  for (const id of ['', 'contact']) {
     const page = await load(t, '/checkout', `<form id="${id}" onsubmit="event.preventDefault()"><input type="hidden" name="order_id" value="example"><label>Name <input value="Example"></label></form>`);
-    assert.equal(byLabel(await observe(page), 'Name').enter, expected);
+    assert.equal(byLabel(await observe(page), 'Name').enter, 'purchase');
   }
 });
 
@@ -526,4 +735,105 @@ test('credential-field Enter checks the resolved submitter before the field clas
     assert.equal(result.code, 'blocked_risky');
     assert.equal(await page.evaluate(() => window.sent === true), false);
   }
+});
+
+const REVIEW_FORMS = [
+  ['paid Subscribe', '/plans', '<aside><form><h2>Subscribe to Pro</h2><p>$9/month</p><input type="hidden" name="plan" value="pro"><label>Name <input type="email" value="Example"></label><iframe src="about:blank"></iframe><button>Subscribe</button></form></aside>', 'Subscribe', 'purchase'],
+  ['aside order note', '/checkout', '<aside><h2>Order summary</h2><p>Total $42</p><form><label>Name <input value="Example"></label><label>Order note <textarea></textarea></label><p>Questions? Contact us</p><button>Confirm</button></form></aside>', 'Confirm', 'purchase'],
+  ['aside newsletter email step', '/checkout', '<aside><form><label>Name <input type="email" value="Example"></label><label><input type="checkbox">Sign up for our newsletter</label><button>Continue</button></form></aside>', 'Continue', 'purchase'],
+  ['page-wide form with footer', '/checkout', '<form><label>Name <input value="Example"></label><input autocomplete="cc-number"><footer><p>Newsletter</p><input type="email"></footer><button>Confirm</button></form>', 'Confirm', 'purchase'],
+  ...['iframe', 'object', 'embed', 'payment-widget'].map(tag => ['embedded ' + tag, '/checkout', `<footer><form id="newsletter"><label>Name <input type="email" value="Example"></label><${tag}></${tag}><button>Continue</button></form></footer>`, 'Continue', 'purchase']),
+  ['customized input', '/checkout', '<footer><form id="newsletter"><label>Name <input type="email" is="payment-field" value="Example"></label><button>Continue</button></form></footer>', 'Continue', 'purchase'],
+  ...['plan', 'price', 'amount', 'subscription', 'sku', 'product'].map(name => ['hidden ' + name, '/checkout', `<footer><form id="newsletter"><label>Name <input type="email" value="Example"></label><input type="hidden" name="${name}"><button>Continue</button></form></footer>`, 'Continue', 'purchase']),
+  ...['<p>Total $42</p>', '<h2>Order summary</h2>', '<p>$9/month</p>'].map(text => ['checkout footer ' + text, '/checkout', `<footer>${text}<form id="contact"><label>Name <input value="Example"></label><button>Confirm</button></form></footer>`, 'Confirm', 'purchase']),
+  ['named checkout footer', '/checkout', '<footer id="checkout"><form id="contact"><label>Name <input value="Example"></label><button>Confirm</button></form></footer>', 'Confirm', 'purchase'],
+  ['Add to cart', '/product', '<form action="/cart/add"><label>Name <input value="Example"></label><button>Add to cart</button></form>', 'Add to cart', 'submit'],
+  ...['Update', 'Remove'].map(label => [label + ' cart', '/product', `<form action="/cart/add"><label>Name <input value="Example"></label><button>${label}</button><button>Checkout</button></form>`, label, label === 'Remove' ? 'delete' : 'submit']),
+  ['footer contact Send', '/checkout', '<footer><form id="contact"><label>Name <input value="Example"></label><textarea></textarea><button>Send</button></form></footer>', 'Send', 'submit'],
+];
+for (const [name, path, body, label, expected] of REVIEW_FORMS) {
+  test(`review regression: ${name}`, async t => {
+    const page = await load(t, path, body.replaceAll('<form', '<form novalidate onsubmit="event.preventDefault();window.sent=true"'));
+    const o = await observe(page);
+    assert.equal(byLabel(o, label).risk, expected);
+    assert.equal(byLabel(o, 'Name').enter, expected);
+    const click = await execute(page, byLabel(o, label).id, o.revision);
+    assert.equal(click.code, expected === 'purchase' ? 'blocked_risky' : undefined);
+    const next = await observe(page);
+    const enter = await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Name').id }, next.revision);
+    assert.equal(enter.code, expected === 'purchase' ? 'blocked_risky' : undefined);
+    assert.equal(await page.evaluate(() => window.sent === true), expected !== 'purchase');
+  });
+}
+
+test('footer Subscribe keeps its purchase class and accepts the matching approval', async t => {
+  const page = await load(t, '/checkout', '<footer><form id="newsletter" novalidate onsubmit="event.preventDefault();window.sent=true"><label>Email <input type="email" value="Example"></label><button>Subscribe</button></form></footer>');
+  const o = await observe(page);
+  const button = byLabel(o, 'Subscribe');
+  assert.equal(button.risk, 'purchase');
+  assert.equal(byLabel(o, 'Email').enter, 'purchase');
+  const info = await page.evaluate(([id, revision]) => __faiPage.approvalInfo(id, revision), [button.id, o.revision]);
+  assert.equal(info.cls, 'purchase');
+  assert.deepEqual(await execute(page, button.id, o.revision, { approval: { target: button.id, cls: info.cls, labelHash: info.labelHash } }), { ok: true });
+  assert.equal(await page.evaluate(() => window.sent), true);
+});
+
+const FORM_SCOPE_CASES = [
+  ['order search', '<form action="/your-orders/search"><input type="search" name="search" aria-label="Value" value="Example"><button>Search orders</button></form>', 'Search orders', 'submit_safe'],
+  ['contact order reference', '<form id="contact" action="/contact"><input name="order_number" aria-label="Value" value="Example"><textarea></textarea><button>Send</button></form>', 'Send', 'submit'],
+  ['order list filter', '<form id="orders-filter"><input type="search" aria-label="Value" value="Example"><select><option>Recent</option></select><button>Filter</button></form>', 'Filter', 'submit_safe'],
+];
+for (const [name, markup, label, expected] of FORM_SCOPE_CASES) {
+  for (const checkout of [false, true]) {
+    test(`form scope: ${name}, checkout=${checkout}`, async t => {
+      const page = await load(t, checkout ? '/checkout' : '/account', markup.replace('<form', '<form onsubmit="event.preventDefault();window.sent=true"'));
+      const o = await observe(page);
+      assert.equal(byLabel(o, label).risk, checkout ? 'purchase' : 'submit');
+      assert.equal(byLabel(o, 'Value').enter, checkout ? 'purchase' : expected);
+      const caps = !checkout && expected === 'submit_safe' ? [...REVERSIBLE, 'submit_safe'] : FULL;
+      assert.equal((await execute(page, byLabel(o, label).id, o.revision, { allow: caps })).code, checkout ? 'blocked_risky' : undefined);
+      const next = await observe(page);
+      assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Value').id }, next.revision, caps)).code, checkout ? 'blocked_risky' : undefined);
+      assert.equal(await page.evaluate(() => window.sent === true), !checkout);
+    });
+  }
+}
+for (const attrs of ['', 'id="search"', 'id="filter"', 'role="search"']) {
+  test(`address finder is not a search form: ${attrs}`, async t => {
+    const page = await load(t, '/checkout', `<form ${attrs} onsubmit="event.preventDefault();window.sent=true"><input type="email"><input type="tel"><input type="search" placeholder="Find your address" aria-label="Value" value="Example"><input name="city"><button>Confirm</button></form>`);
+    const o = await observe(page);
+    assert.equal(byLabel(o, 'Confirm').risk, 'purchase');
+    assert.notEqual(byLabel(o, 'Confirm').region, 'navigation');
+    assert.equal(byLabel(o, 'Value').enter, 'purchase');
+    assert.equal((await execute(page, byLabel(o, 'Confirm').id, o.revision)).code, 'blocked_risky');
+    assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Value').id }, o.revision)).code, 'blocked_risky');
+    assert.equal(await page.evaluate(() => window.sent === true), false);
+  });
+}
+test('border-top footer preserves newsletter exemption', async t => {
+  const page = await load(t, '/checkout', '<footer class="border-top"><form id="newsletter" novalidate onsubmit="event.preventDefault();window.sent=true"><input type="email" aria-label="Value" value="Example"><button>Continue</button></form></footer>');
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Continue').risk, 'submit');
+  assert.equal(byLabel(o, 'Continue').region, 'navigation');
+  assert.equal(byLabel(o, 'Value').enter, 'submit');
+  assert.deepEqual(await execute(page, byLabel(o, 'Continue').id, o.revision), { ok: true });
+  const next = await observe(page);
+  assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Value').id }, next.revision), { ok: true });
+});
+
+test('order references in a checkout frame stay held on a non-purchase parent', async t => {
+  const page = await loadPurchaseForm(t, '/account', '<form id="contact" action="/contact" onsubmit="event.preventDefault();window.sent=true"><input name="order_number" aria-label="Value" value="Example"><textarea></textarea><button>Send</button></form>', true);
+  await page.frames()[1].evaluate(() => history.replaceState(null, '', '/checkout'));
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Send').risk, 'purchase');
+  assert.equal(byLabel(o, 'Value').enter, 'purchase');
+  assert.equal((await execute(page, byLabel(o, 'Send').id, o.revision)).code, 'blocked_risky');
+  assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Value').id }, o.revision)).code, 'blocked_risky');
+});
+
+test('newsletter exemptions still reject order references away from checkout', async t => {
+  const page = await load(t, '/account', '<footer><form id="newsletter"><input type="hidden" name="order_id"><input type="email" aria-label="Value" value="Example"><button>Continue</button></form></footer>');
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Continue').risk, 'purchase');
+  assert.equal(byLabel(o, 'Value').enter, 'purchase');
 });

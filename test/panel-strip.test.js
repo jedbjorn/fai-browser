@@ -58,11 +58,17 @@ test('working, paused by user, child tab and changed tab: Pause, Resume at held 
     const page = await load(t, { requests: [{ ...pending, state: paused ? 'paused' : 'active', stateReason: reason }],
       session: { requestId: pending.requestId, tabId: 7, origin, status: paused ? 'paused' : 'active', level: 'interactive' } });
     assert.match(await page.textContent('#strip-line'), paused ? /paused/ : /working/);
-    await page.getByRole('button', { name: paused ? 'Resume' : 'Pause', exact: true }).click();
-    const sent = (await clicks(page)).find(m => m.type === (paused ? 'start' : 'pause'));
-    assert.ok(sent);
-    if (!paused) assert.equal(sent.requestId, pending.requestId);
-    if (paused) assert.equal(sent.level, 'interactive');
+    if (paused && await page.getByRole('button', { name: 'Review', exact: true }).count()) {
+      assert.equal(await page.locator('#strip-line').evaluate(n => [...n.children].some(child => child.scrollWidth > child.clientWidth)), true);
+      await page.getByRole('button', { name: 'Review', exact: true }).click();
+      assert.equal(await page.evaluate(() => __reviewOpened), true);
+    } else {
+      await page.getByRole('button', { name: paused ? 'Resume' : 'Pause', exact: true }).click();
+      const sent = (await clicks(page)).find(m => m.type === (paused ? 'start' : 'pause'));
+      assert.ok(sent);
+      if (!paused) assert.equal(sent.requestId, pending.requestId);
+      if (paused) assert.equal(sent.level, 'interactive');
+    }
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     assert.ok((await clicks(page)).some(m => m.type === 'stop'));
   }
@@ -237,4 +243,60 @@ test('a long agent name shortens before the site and requested state at 320px', 
   assert.equal(sizes.state, 'asks for Act');
   assert.equal(sizes.fits, true);
   assert.ok(sizes.height <= 58);
+  assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
+});
+
+test('Firefox flex coordinate rounding keeps a fully visible request in one click', async t => {
+  const page = await load(t, { requests: [pending] });
+  await page.evaluate(() => {
+    const bounds = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function() {
+      const rect = bounds.call(this);
+      return this.matches('.strip-phase') ? { ...rect.toJSON(), right: rect.right + 0.0000152587891 } : rect;
+    };
+    window.dispatchEvent(new Event('resize'));
+  });
+  assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Use', 'Act (asked for)', 'Deny']);
+});
+
+test('Resume requires Review when any fact is cut or the request covers more sites', async t => {
+  for (const change of [{ client: 'Long agent name '.repeat(30) }, { origins: [origin, 'https://other.example'] },
+    { stateReason: 'child_tab' }, { origins: ['https://' + 'long-site-name'.repeat(6) + '.example'] }]) {
+    const request = { ...pending, state: 'paused', lease: { tabId: 7 }, ...change };
+    const page = await load(t, { panelTab: { tabId: 7, origin: request.origins[0] }, requests: [request] });
+    if (change.stateReason) {
+      await page.setViewportSize({ width: 160, height: 720 });
+      await page.getByRole('button', { name: 'Review', exact: true }).waitFor();
+      // Which part gives way at this width depends on the fonts; some part of the line must be cut.
+      assert.equal(await page.locator('#strip-line').evaluate(line => line.scrollWidth > line.clientWidth
+        || [...line.children].some(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return node.scrollWidth > node.clientWidth || range.getBoundingClientRect().width > node.getBoundingClientRect().width + 0.001;
+        })), true);
+    }
+    assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Stop']);
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    assert.equal(await page.evaluate(() => __reviewOpened), true);
+  }
+});
+
+
+test('registered host names fit at 320px for one-site requests and Resume, with the repo in the title', async t => {
+  for (const paused of [false, true]) {
+    const request = { ...pending, owner: { host: 'claude', repo: 'fai-browser' },
+      state: paused ? 'paused' : 'pending', stateReason: 'paused', lease: { tabId: 7 } };
+    const page = await load(t, { requests: [request], session: paused ? { requestId: request.requestId, tabId: 7, origin, status: 'paused', level: 'read-only' } : null });
+    assert.equal(await page.textContent('.strip-who'), 'Claude Code');
+    assert.match(await page.getAttribute('#strip-line', 'title'), /Claude Code · fai-browser/);
+    assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), paused ? ['Resume', 'Stop'] : ['Use', 'Act (asked for)', 'Deny']);
+    await page.getByRole('button', { name: paused ? 'Resume' : 'Use', exact: true }).click();
+    assert.ok((await clicks(page)).some(m => m.type === 'start'));
+  }
+});
+test('a registered host with a cut site still requires Review at 320px', async t => {
+  const origin = 'https://' + 'long-site-name'.repeat(6) + '.example';
+  const page = await load(t, { panelTab: { tabId: 7, origin }, requests: [{ ...pending,
+    owner: { host: 'claude', repo: 'fai-browser' }, origins: [origin] }] });
+  assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Deny']);
 });

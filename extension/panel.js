@@ -1241,7 +1241,20 @@ function renderComposer() {
   ui.chips.hidden = state.files.length === 0;
   setText(ui.attachHint, `Attached files go to ${providerName(state.chat?.provider ?? state.newProvider)}'s service under your account, like your message.`);
   ui.composer.dataset.files = state.files.length ? 'yes' : 'no';
-  setText(ui.composerError, state.composerError ?? '');
+  const message = state.composerError ?? '';
+  // Keep the Review button and its focus while polling an unchanged refusal.
+  if (ui.composerError.firstChild?.textContent !== message) {
+    ui.composerError.textContent = message;
+    if (message.startsWith("This chat's request covers other sites")) {
+      const review = element('button', 'composer-review', 'Review');
+      review.type = 'button';
+      review.addEventListener('click', () => chrome.action.openPopup().catch(error => {
+        state.composerError = error.message;
+        renderComposer();
+      }));
+      ui.composerError.append(' ', review);
+    }
+  }
   ui.composerError.hidden = !state.composerError;
 }
 
