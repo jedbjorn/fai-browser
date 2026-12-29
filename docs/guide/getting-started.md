@@ -102,6 +102,11 @@ Pause or stop at any time from the top of the popup; the tab sits in the window'
 approve or resume, a Claude Code, Codex or OpenCode session that FAI can wake continues by itself (see
 [troubleshooting](troubleshooting.md) for the versions); otherwise tell the agent to continue.
 
+In your terminal agent you can say “look at my current tab”. FAI opens its request window with the site, page title
+and asking agent. Choose **Use** or **Act** to share that existing tab. No preliminary status call or invite code is
+needed; an unknown MCP host can use this too. FAI uses the browser it was last used in, and private/internal pages
+cannot be offered. Nothing about the tab reaches the agent before your click.
+
 You can also start from a page you already have open: the popup's **Invite an agent to this tab** hands that tab to a
 running agent session at the level you choose ([REFERENCE: Invites and wakes](../REFERENCE.md#invites-and-wakes)).
 

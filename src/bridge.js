@@ -1295,7 +1295,8 @@ export function createHub({
         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
         // `ask`: the user declined only what the agent asked for on top of an approved request.
         // `bundled`: that ask was one item of a combined approval (spec #87); the bundle's decision wakes the agent.
-        const event = { type: 'deny', requestId, browserId, reply, ...(message.ask === true ? { ask: true } : {}),
+        const event = { type: 'deny', requestId, browserId, reply,
+          ...(['cannot_share', 'tab_changed'].includes(message.reason) ? { reason: message.reason } : {}), ...(message.ask === true ? { ask: true } : {}),
           ...(message.ask === true && message.bundled === true ? { bundled: true } : {}) };
         if (!emit(event)) reply({ error: { code: 'no_request', message: 'No tab request is pending' } });
         return;

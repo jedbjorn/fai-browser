@@ -45,7 +45,8 @@ Request the user's tab for origins at a mode, wait for approval, and return the 
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
-| `origins` | string[] | yes (not with `inviteId`) | Exact origins needed |
+| `origins` | string[] | unless `currentTab`, `inviteId` or a reusable request | Exact origins needed |
+| `currentTab` | true | no | Only for a user request for their already-open page. Needs reason; exclusive with origins, allowedUrls, inviteId and requestId. The user chooses Use or Act in FAI’s window |
 | `reason` | string (1-200) | yes | One line shown to the user on the approval card |
 | `task` | string (1-2000) | no | What the user wants, in plain words; **ranks** the digest and actions, never executed |
 | `mode` | enum | no (`read-only`) | Level needed |

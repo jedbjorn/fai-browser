@@ -51,12 +51,12 @@ test('direct MCP: open waits for approval and observes; acts are host-chosen, le
   const ctx = await setup(t);
   assert.equal(ctx.initialized.result.instructions, INSTRUCTIONS);
   assert.equal(createHash('sha256').update(JSON.stringify(INSTRUCTIONS)).digest('hex'),
-    'cddca9b326d1a7cb82c7a885872a07decce067320ccffbfb0157b668d2e3f2ec', 'instruction prefix bytes stay stable');
+    'c828f3c817099e2bb35e173f9a4001ee8ba22a539966cd567caa666ba30169be', 'instruction prefix bytes stay stable');
   const tools = (await ctx.mcp.request('tools/list', {})).result.tools;
   const serialized = JSON.stringify(tools);
   assert.equal(serialized, JSON.stringify(TOOLS), 'wire serialization preserves the exported schema prefix and order');
   assert.equal(createHash('sha256').update(serialized).digest('hex'),
-    'af2a0389cae885d0d9ebf493bc4665ebd66b492e70d48ae1c673ea561e7cf9af', 'tool schema bytes stay stable');
+    'f2890597284c6665281c95f4a038e77fc131f5d693523c59d6d07dc96b666b3a', 'tool schema bytes stay stable');
   const repeated = await ctx.mcp.request('tools/list', {});
   assert.equal(JSON.stringify(repeated.result.tools), serialized, 'repeated tools/list reads are byte-identical');
   assert.deepEqual(tools.map(tool => tool.name), ['fai_browser_open', 'fai_browser_act', 'fai_browser_observe',

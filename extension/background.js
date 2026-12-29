@@ -851,10 +851,22 @@ function setRequests(list, browsers) {
         self: item.self === true || (typeof item.id === 'string' && item.id === identity?.id) }));
     publishConnection();
   }
+  let pruned = false;
+  for (const id of currentTabPages.keys()) {
+    if (!requests.some(item => item.requestId === id && item.state === 'pending')) { currentTabPages.delete(id); pruned = true; }
+  }
+  if (pruned) ignore(saveCurrentTabs());
   syncBundles();
   updateBadge();
   ignore(expireArms(true));
-  promptChain = promptChain.then(showApproval).catch(() => {});
+  promptChain = promptChain.then(async () => {
+    const saved = await chrome.storage.session?.get?.(['currentTabPages']) ?? {};
+    for (const [id, entry] of saved.currentTabPages ?? []) {
+      if (requests.some(item => item.requestId === id && item.state === 'pending') && !currentTabPages.has(id)) currentTabPages.set(id, entry);
+    }
+    if (saved.currentTabPages?.length || currentTabPages.size) await saveCurrentTabs();
+    await showApproval();
+  }).catch(() => {});
 }
 
 // The request window: the popup page in a small window of its own near the last-focused browser window's toolbar, never
@@ -867,6 +879,113 @@ const APPROVAL_SIZE = { width: 420, height: 620 };
 const POPUP_WINDOW_INSET = { right: 24, top: 90 };
 const SHOWN_KEEP = 100;
 let promptChain = Promise.resolve();
+const CURRENT_TAB_REFUSAL = 'This tab cannot be shared with an agent.';
+const CURRENT_TAB_SETTLE_MS = 1000;
+const currentTabPages = new Map();
+let requestWindowId = null;
+let focusHistory = Promise.resolve();
+chrome.windows?.onFocusChanged?.addListener(id => {
+  if (!Number.isInteger(id) || id < 0) return;
+  focusHistory = focusHistory.then(async () => {
+    const window = await chrome.windows.get(id).catch(() => null);
+    if (!window || window.type === 'normal') await chrome.storage.session?.set?.({ lastNormalWindowId: id });
+  }).catch(() => {});
+});
+
+// Snapshot once, before any request window takes focus. Keep in extension session storage only: sending even an
+// eligibility bit to the daemon would tell the asking agent something about a personal tab before the click.
+async function snapshotCurrentTabs(ids, shown) {
+  await focusHistory;
+  const saved = await chrome.storage.session?.get?.(['currentTabPages']) ?? {};
+  for (const [id, entry] of saved.currentTabPages ?? []) if (!currentTabPages.has(id)) currentTabPages.set(id, entry);
+  for (const id of ids) {
+    if (!requests.find(item => item.requestId === id)?.currentTab || currentTabPages.has(id)) continue;
+    let window = shown.includes(id) ? null : await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+    // Firefox ignores windowTypes. Its active tabs also report equal lastAccessed values, so use focus history.
+    if (window && window.type === 'normal') await chrome.storage.session?.set?.({ lastNormalWindowId: window.id });
+    if (window && window.type !== 'normal') {
+      const history = await chrome.storage.session?.get?.(['lastNormalWindowId']) ?? {};
+      window = Number.isInteger(history.lastNormalWindowId)
+        ? await chrome.windows.get(history.lastNormalWindowId).catch(() => null) : null;
+    }
+    let page = null;
+    if (!shown.includes(id) && window?.type === 'normal' && !window.incognito && Number.isInteger(window.id)) {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: window.id }).catch(() => []);
+      if (Number.isInteger(tab?.id) && tab.windowId === window.id && !tab.incognito && /^https?:\/\//.test(tab.url ?? '')) {
+        page = { windowId: window.id, tabId: tab.id, origin: new URL(tab.url).origin, title: String(tab.title ?? '').slice(0, 300) };
+      }
+    }
+    currentTabPages.set(id, { page, shownAt: Date.now(), retry: -1 });
+  }
+  // Retain only requests still waiting. A completed request never needs its personal candidate again.
+  for (const id of currentTabPages.keys()) if (!requests.some(item => item.requestId === id && item.state === 'pending')) currentTabPages.delete(id);
+  await saveCurrentTabs();
+}
+
+async function saveCurrentTabs() {
+  await chrome.storage.session?.set?.({ currentTabPages: [...currentTabPages] });
+  storeSession({ requests: requestsView() });
+}
+
+async function currentTabsShown(ids) {
+  if (!ids.some(id => currentTabPages.has(id))) return;
+  for (const id of ids) {
+    const entry = currentTabPages.get(id);
+    if (entry) { entry.shownAt = Date.now(); entry.lastOpenedAt = Date.now(); entry.retry = requests.find(item => item.requestId === id)?.currentTabRetry ?? 0; }
+  }
+  await saveCurrentTabs();
+}
+
+let currentTabCloseFlush = null;
+function flushCurrentTabClosures() {
+  if (!connected) return Promise.resolve();
+  if (currentTabCloseFlush) return currentTabCloseFlush;
+  currentTabCloseFlush = (async () => {
+    const saved = await chrome.storage.session?.get?.(['closedCurrentTabRequests']) ?? {};
+    for (const requestId of saved.closedCurrentTabRequests ?? []) {
+      try { await send('deny', { requestId, reason: 'cannot_share' }); }
+      catch (error) { if (!['request_not_pending', 'no_request'].includes(error.code)) return; }
+      const latest = await chrome.storage.session?.get?.(['closedCurrentTabRequests']) ?? {};
+      await chrome.storage.session?.set?.({ closedCurrentTabRequests: (latest.closedCurrentTabRequests ?? []).filter(id => id !== requestId) });
+    }
+  })().finally(() => { currentTabCloseFlush = null; });
+  return currentTabCloseFlush;
+}
+
+async function currentTabClick(requestId, sender) {
+  const request = requests.find(item => item.requestId === requestId && item.currentTab && item.state === 'pending');
+  const entry = currentTabPages.get(requestId);
+  if (!request || !entry) throw new Error('The current-tab request and snapshot have not loaded. Wait for the card.');
+  const stored = await chrome.storage.session?.get?.(['approvalWindowId']) ?? {};
+  const surface = approvalSurface(sender);
+  if (!(fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
+    && (!sender.tab || sender.tab.windowId === stored.approvalWindowId)))) {
+    throw new Error('Choose Use or Act in the FAI request window or toolbar popup.');
+  }
+  if (!entry.shownAt || Date.now() - entry.shownAt < CURRENT_TAB_SETTLE_MS) throw new Error('Wait a moment for the request window to settle.');
+  return entry;
+}
+
+async function tabForCurrentRequest(requestId, sender) {
+  const entry = await currentTabClick(requestId, sender);
+  if (!entry.page) throw new Error(CURRENT_TAB_REFUSAL);
+  const page = entry.page;
+  const recheck = async (data = null) => {
+    const tab = await chrome.tabs.get(page.tabId).catch(() => null);
+    const window = await chrome.windows.get(page.windowId).catch(() => null);
+    if (!tab || tab.id !== page.tabId || tab.windowId !== page.windowId || tab.incognito || window?.incognito
+      || window?.type !== 'normal' || !/^https?:\/\//.test(tab.url ?? '') || new URL(tab.url).origin !== page.origin) {
+      if (!data) await send('deny', { requestId, reason: 'tab_changed' });
+      throw new Error('The page changed. Nothing was shared.');
+    }
+    return tab;
+  };
+  const tab = await recheck();
+  await chrome.tabs.update(page.tabId, { active: true });
+  await chrome.windows.update(page.windowId, { focused: true });
+  // Site access and connection work may await before binding. Check the same snapshot again at the actual send.
+  return { ...tab, approvalGuard: recheck, currentTab: true, modalPattern: taskOriginPattern(page.origin) };
+}
 
 async function popupWindowPlacement(size) {
   const parent = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
@@ -890,11 +1009,23 @@ async function showApproval() {
   const served = session && ['active', 'paused'].includes(session.status) ? session.requestId : null;
   // Only the requests meant for this browser: another browser shows its own (this popup lists them with Open here).
   const pending = requests.filter(item => item.state === 'pending' && here(item)).map(item => item.requestId);
-  const fresh = pending.filter(id => !shown.includes(id) && id !== served);
+  requestWindowId = stored.approvalWindowId ?? null;
+  if (pending.some(id => requests.find(item => item.requestId === id)?.currentTab)) await snapshotCurrentTabs(pending, shown);
+  const fresh = pending.filter(id => id !== served && (!shown.includes(id) || (currentTabPages.has(id)
+    && currentTabPages.get(id).retry !== (requests.find(item => item.requestId === id).currentTabRetry ?? 0))));
   // The agent's asks for more on an approved task (issue #30): shown once each, always in the window (its page is
   // already open), keyed by the ask's time.
   const asks = requests.filter(item => item.ask && ['active', 'paused'].includes(item.state) && here(item) && !askBundled(item))
     .map(item => `${item.requestId}#${item.ask.at}`).filter(key => !shown.includes(key));
+  const open = Number.isInteger(requestWindowId) && await chrome.windows.get(requestWindowId).then(Boolean, () => false);
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    const entry = currentTabPages.get(fresh[i]);
+    if (entry?.lastOpenedAt && (open || Date.now() - entry.lastOpenedAt < 60_000)) {
+      entry.retry = requests.find(item => item.requestId === fresh[i])?.currentTabRetry ?? 0;
+      fresh.splice(i, 1);
+    }
+  }
+  if (currentTabPages.size) await saveCurrentTabs();
   if (!fresh.length && !asks.length) return;
   await chrome.storage.session?.set?.({ shownRequests: [...shown, ...fresh, ...asks].slice(-SHOWN_KEEP) });
   if (!pairing) return;
@@ -909,18 +1040,21 @@ async function showApproval() {
       const onFaiTab = served && session.origin && Array.isArray(request?.origins) && originCovered(session.origin, request.origins);
       const level = request ? rightAwayLevel(request) : null;
       // A FAI chat's invite binds the tab beside the chat: it is approved in the window, never opened anew.
-      if (!request || onFaiTab || request.invite?.automatic || !level || !requestTarget(request)) left.push(id);
+      if (!request || onFaiTab || request.currentTab || request.invite?.automatic || !level || !requestTarget(request)) left.push(id);
       else await openAndArm(id, level, false).catch(() => left.push(id));
     }
   }
-  if ((!left.length && !asks.length) || settings.approvalWindow === false) return;
+  if ((!left.length && !asks.length) || (settings.approvalWindow === false && !fresh.some(id => currentTabPages.has(id)))) return;
   const id = stored.approvalWindowId;
   if (Number.isInteger(id) && await chrome.windows.get(id).then(Boolean, () => false)) {
     await chrome.windows.update(id, { ...await popupWindowPlacement(APPROVAL_SIZE), focused: true });
+    await currentTabsShown(fresh);
     return;
   }
   const created = await createPopupWindow(chrome.runtime.getURL(APPROVAL_PAGE), APPROVAL_SIZE);
-  await chrome.storage.session?.set?.({ approvalWindowId: created?.id ?? null });
+  requestWindowId = created?.id ?? null;
+  await chrome.storage.session?.set?.({ approvalWindowId: requestWindowId });
+  await currentTabsShown(fresh);
 }
 
 // The tab the per-tab badge text was last set on (cleared when the session ends or moves).
@@ -1858,6 +1992,7 @@ function reportApproval({ requestId = null, surface, step, reason = null, origin
   if (approvalQueue.length > APPROVAL_QUEUE_MAX) approvalQueue.shift();
 }
 function flushApprovals() {
+  ignore(flushCurrentTabClosures());
   if (!connected || !pairing) return;
   for (const event of approvalQueue.splice(0)) ignore(send('approval', event));
   for (const { type, body } of decisionQueue.splice(0)) ignore(send(type, body));
@@ -3310,7 +3445,12 @@ function askBundled(request) {
 
 // The requests as the popup sees them: an ask a bundle shows is marked, so the popup shows no second card for it.
 function requestsView() {
-  return requests.map(item => (askBundled(item) ? { ...item, askBundled: true } : item));
+  return requests.map(item => {
+    const candidate = currentTabPages.get(item.requestId);
+    const local = item.currentTab && item.state === 'pending' ? { ...item, currentTabPage: candidate?.page ?? null,
+      ...(candidate?.page ? { origins: [candidate.page.origin] } : { currentTabUnavailable: CURRENT_TAB_REFUSAL }) } : item;
+    return askBundled(item) ? { ...local, askBundled: true } : local;
+  });
 }
 
 // The daemon's count of the request's paused calls (0 before the first), or null when this browser has no view of it.
@@ -3509,6 +3649,17 @@ function announceBundle(bundle) {
 
 // The window was closed without an answer: the bundle stays pending (flag #18).
 chrome.windows?.onRemoved?.addListener(id => {
+  ignore((async () => {
+    const saved = await chrome.storage.session?.get?.(['requestWindowPresentation']) ?? {};
+    const presentation = saved.requestWindowPresentation;
+    if (presentation?.windowId !== id) return;
+    const queued = await chrome.storage.session?.get?.(['closedCurrentTabRequests']) ?? {};
+    const ids = presentation.automatic ? [] : (presentation.entries ?? []).filter(entry => entry.ineligible).map(entry => entry.requestId);
+    await chrome.storage.session?.set?.({ requestWindowPresentation: null,
+      closedCurrentTabRequests: [...new Set([...(queued.closedCurrentTabRequests ?? []), ...ids])] });
+    await flushCurrentTabClosures();
+  })());
+  if (id === requestWindowId) requestWindowId = null;
   const closed = [...bundles.values()].filter(bundle => bundle.windowId === id);
   for (const bundle of closed) {
     bundle.windowId = null;
@@ -4406,6 +4557,7 @@ async function bindSession(message, given) {
     try { await given.approvalGuard(data); } catch (error) {
       settlePending();
       await send('status', { leaseId: data.leaseId ?? data.id, status: 'stopped', reason: 'not_approved' }).catch(() => {});
+      if (given.currentTab) await send('deny', { requestId, reason: 'tab_changed' }).catch(() => {});
       throw error;
     }
   }
@@ -4534,6 +4686,7 @@ function rightAwayLevel() { return 'read-only'; }
 async function openAndArm(requestId, level, wantDomain, approve = false, consentGuard = null) {
   await loadArms();
   const request = requests.find(item => item.requestId === requestId && ['pending', 'paused'].includes(item.state));
+  if (request?.currentTab && request.state === 'pending') throw new Error('Choose Use or Act in the FAI request window.');
   const target = request ? requestTarget(request) : null;
   if (!target) throw new Error('This request has no page to open.');
   const roots = request.origins.filter(entry => siteRoot(entry)).map(entry => sitePattern(siteRoot(entry)));
@@ -4972,10 +5125,12 @@ async function sendChatMessage(body) {
  * window binds the tab beside the chat the invite named, not whichever tab is active. null for any other request.
  */
 async function tabForChatInvite(requestId) {
-  const invite = requests.find(item => item.requestId === requestId)?.invite;
+  const request = requests.find(item => item.requestId === requestId);
+  const invite = request?.invite;
   if (invite?.automatic !== true || !Number.isInteger(invite.tabId)) return null;
   const tab = await chrome.tabs.get(invite.tabId).catch(() => null);
-  if (!/^https?:\/\//.test(tab?.url ?? '') || new URL(tab.url).origin !== invite.origin) {
+  if (!/^https?:\/\//.test(tab?.url ?? '') || (request.currentTab ? !originCovered(new URL(tab.url).origin, request.origins) : new URL(tab.url).origin !== invite.origin)) {
+    if (request.currentTab) throw new Error('The task tab closed or left its approved sites. Nothing was shared.');
     throw new Error('The tab beside the chat closed or left its site. Nothing was shared.');
   }
   chatInvites.delete(invite.tabId);
@@ -5112,9 +5267,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const surface = approvalSurface(sender);
       // Content scripts and daemon command fields cannot opt into automatic work. Only disclosed approval UIs
       // supply this marker; the daemon must echo it in its grant before the session enables the resolver.
-      const approvalMessage = { ...message, automaticPopups: !sender.tab && ['popup', 'window'].includes(surface)
+      const approvalMessage = { ...message, automaticPopups: (fromToolbarPopup(sender) || (sender.url === chrome.runtime.getURL(APPROVAL_PAGE)
+        && (!sender.tab || sender.tab.windowId === requestWindowId))) && ['popup', 'window'].includes(surface)
         && message.automaticPopups === AUTOMATIC_POPUPS_POLICY ? AUTOMATIC_POPUPS_POLICY : null };
-      if (message.onSessionTab === true) note = await approveOnSessionTab(approvalMessage);
+      const currentRequest = requests.find(item => item.requestId === message.requestId);
+      if (message.currentTab === true && !currentRequest) throw new Error('The current-tab request has not loaded.');
+      if (currentRequest?.currentTab && currentRequest.state === 'pending') {
+        await startSession(approvalMessage, await tabForCurrentRequest(message.requestId, sender));
+      } else if (message.onSessionTab === true) note = await approveOnSessionTab(approvalMessage);
       else await startSession(approvalMessage, await tabForChatInvite(message.requestId));
       if (['popup', 'window'].includes(surface)) {
         reportApproval({ requestId: message.requestId ?? session?.requestId ?? null, surface, step: 'approved', origin: session?.origin ?? null });
@@ -5180,6 +5340,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       await send('move', { requestId: message.requestId });
     } else if (message.type === 'deny') {
       if (typeof message.requestId !== 'string') throw new Error('No request to deny');
+      const deniedRequest = requests.find(item => item.requestId === message.requestId);
+      if (message.currentTab === true && !deniedRequest) throw new Error('The current-tab request has not loaded.');
+      if (deniedRequest?.currentTab && deniedRequest.state === 'pending' && here(deniedRequest) && message.ask !== true) {
+        const entry = await currentTabClick(message.requestId, sender);
+        if (!entry.page) message = { ...message, reason: 'cannot_share' };
+      }
       // Declining only the agent's ask leaves the request, and any tab armed for it (a paused task resumed in a new
       // tab), as they were.
       if (message.ask !== true) for (const arm of [...armed.values()]) if (arm.requestId === message.requestId) await disarm(arm.tabId);
@@ -5187,7 +5353,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       // declined ask (the agent asked for more on an approved request) is not a deny of the request.
       reportApproval({ requestId: message.requestId, surface: approvalSurface(sender), step: 'denied',
         reason: message.ask === true ? 'ask_declined' : null });
-      await send('deny', { requestId: message.requestId, ...(message.ask === true ? { ask: true } : {}) });
+      await send('deny', { requestId: message.requestId, ...(message.reason === 'cannot_share' ? { reason: 'cannot_share' } : {}), ...(message.ask === true ? { ask: true } : {}) });
     } else if (message.type === 'connect') {
       // Sent when the popup opens or its permissions change: connect with the saved pairing if not connected yet,
       // and re-read the testing environments so the reply's session level is current (no race with onChanged).
@@ -5211,6 +5377,20 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       // The daily check may have found a release since the hello (a service that knows updates said so in it).
       if (connected && updateInfo) await readUpdate().catch(() => {});
+    } else if (message.type === 'request_window_shown' || message.type === 'request_window_auto_close') {
+      const saved = await chrome.storage.session?.get?.(['approvalWindowId', 'requestWindowPresentation']) ?? {};
+      if (sender.url !== chrome.runtime.getURL(APPROVAL_PAGE) || !sender.tab
+        || sender.tab.windowId !== saved.approvalWindowId) throw new Error('Unsupported request window');
+      const previous = saved.requestWindowPresentation?.windowId === sender.tab.windowId ? saved.requestWindowPresentation : null;
+      if (message.type === 'request_window_auto_close') {
+        await chrome.storage.session?.set?.({ requestWindowPresentation: { windowId: sender.tab.windowId, entries: previous?.entries ?? [], automatic: true } });
+      } else {
+        const ids = Array.isArray(message.requestIds) ? message.requestIds : [];
+        const entries = ids.filter(id => requests.some(item => item.requestId === id && item.currentTab && item.state === 'pending' && here(item)) && currentTabPages.has(id))
+          .map(requestId => ({ requestId, ineligible: !currentTabPages.get(requestId).page }));
+        await chrome.storage.session?.set?.({ requestWindowPresentation: { windowId: sender.tab.windowId,
+          entries: [...new Map([...(previous?.entries ?? []), ...entries].map(entry => [entry.requestId, entry])).values()], automatic: previous?.automatic ?? false } });
+      }
     } else if (message.type === 'state') {
       // An open popup re-reading the session after a status change: only the reply below (no connect, no "used").
     } else if (message.type === 'invite') {

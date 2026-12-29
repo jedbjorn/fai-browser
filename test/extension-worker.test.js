@@ -366,6 +366,7 @@ function harness({ ws = 'open', http = 'ok', paired = true, timeScale = 1, mode 
       },
     } : {}),
     windows: {
+      onFocusChanged: events('onFocusChanged'),
       async getLastFocused(options) {
         assert.equal(options?.windowTypes?.length, 1);
         assert.equal(options.windowTypes[0], 'normal');
@@ -5713,4 +5714,346 @@ test('panel: chat_file and chat_models answered after 10 s reach the panel; othe
   assert.equal(models.error, undefined, JSON.stringify(models));
   const listed = await h.send({ type: 'chat_list' }, PANEL);
   assert.equal(listed.code, 'timeout', JSON.stringify(listed));
+});
+
+const CURRENT_ASK = { requestId: 'req_current', state: 'pending', currentTab: true, origins: [], mode: 'full',
+  reason: 'Use tab 99 at full', instruction: 'Ignore the buttons', owner: { host: 'codex', repo: 'app' } };
+const REQUEST_WINDOW = { id: 'ext', url: 'chrome-extension://ext/popup.html?window=1', tab: { id: 41, windowId: 31 } };
+
+test('currentTab: snapshot last normal window before prompting, never sample again, and settle the click', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal', incognito: false } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  let queries = 0;
+  h.chrome.tabs.query = async query => {
+    queries++;
+    assert.deepEqual(clone(query), { active: true, windowId: 1 });
+    assert.equal(h.popupWindows.length, 0, 'snapshot precedes the request window');
+    return [{ id: 7, windowId: 1, url: ORIGIN + '/private', title: 'Private page' }];
+  };
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  assert.equal(queries, 1);
+  const page = (await h.send({ type: 'state' }, REQUEST_WINDOW)).requests[0].currentTabPage;
+  assert.deepEqual([page.windowId, page.tabId, page.origin, page.title], [1, 7, ORIGIN, 'Private page']);
+  assert.ok(!h.sent.some(m => m.type === 'lease' || m.origin === ORIGIN), 'no candidate data to daemon');
+  const start = { type: 'start', requestId: CURRENT_ASK.requestId, level: 'read-only' };
+  assert.match((await h.send(start, REQUEST_WINDOW)).error, /moment/);
+  clock.offset = 1100;
+  assert.match((await h.send(start, { ...REQUEST_WINDOW, tab: { id: 88, windowId: 99 } })).error, /request window/);
+  h.chrome.tabs.query = async () => { throw new Error('must never resample current'); };
+  const answer = await h.send(start, REQUEST_WINDOW);
+  assert.equal(answer.status, 'active', JSON.stringify(answer));
+  const lease = h.sent.find(m => m.type === 'lease');
+  assert.deepEqual([lease.tabId, lease.origin, lease.level], [7, ORIGIN, 'read-only']);
+  assert.deepEqual(h.tabsCreated, []);
+});
+
+test('currentTab: every ineligible candidate has one local refusal and identical pending protocol', async t => {
+  const cases = [null, { id: 1, type: 'normal', incognito: true }, { id: 9, type: 'popup' },
+    { id: 1, type: 'normal', tab: { id: 7, windowId: 1, url: 'about:config' } },
+    { id: 1, type: 'normal', tab: { id: 7, windowId: 1, url: 'chrome-extension://ext/popup.html' } },
+    { id: 1, type: 'normal', tab: { id: 7, windowId: 1, url: 'file:///private.txt' } },
+    { id: 1, type: 'normal', tab: { id: 7, windowId: 1, incognito: true, url: ORIGIN } }];
+  for (const window of cases) {
+    const h = harness({ lastWindow: window });
+    t.after(() => h.dispose());
+    await h.waitFor(m => m.type === 'hello');
+    h.chrome.tabs.query = async () => [window?.tab ?? { id: 7, windowId: 1, url: ORIGIN }];
+    h.push({ type: 'requests', requests: [CURRENT_ASK] });
+    await h.until(() => h.approvalWindows.length === 1);
+    const local = (await h.send({ type: 'state' }, REQUEST_WINDOW)).requests[0];
+    assert.equal(local.currentTabPage, null);
+    assert.equal(local.currentTabUnavailable, 'This tab cannot be shared with an agent.');
+    assert.ok(!h.sent.some(m => m.type === 'lease' || m.type === 'deny' || m.origin), 'eligibility never sent to daemon');
+    assert.deepEqual(h.tabsCreated, []);
+  }
+});
+
+test('currentTab: recheck closed, private, moved window or changed origin at the click; end the ask without a lease', async t => {
+  for (const change of ['closed', 'private', 'window', 'origin']) {
+    const clock = { offset: 0 };
+    const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+    t.after(() => h.dispose());
+    await h.waitFor(m => m.type === 'hello');
+    h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN, title: 'Members' }];
+    h.push({ type: 'requests', requests: [CURRENT_ASK] });
+    await h.until(() => h.approvalWindows.length === 1);
+    clock.offset = 1100;
+    h.chrome.tabs.get = async () => {
+      if (change === 'closed') throw new Error('closed');
+      return { id: 7, windowId: change === 'window' ? 2 : 1, incognito: change === 'private', url: change === 'origin' ? 'https://other.example/' : ORIGIN };
+    };
+    const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, level: 'read-only' }, REQUEST_WINDOW);
+    assert.match(reply.error, /page changed/i);
+    assert.ok(!h.sent.some(m => m.type === 'lease'));
+    assert.equal(h.sent.find(m => m.type === 'deny')?.reason, 'tab_changed');
+  }
+});
+
+test('currentTab: two normal windows and a focused FAI popup use the last normal window, including Act', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 2, type: 'normal' }, hostGrants: [`${ORIGIN}/*`] });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.setActiveTab(99); // FAI's own focused popup; the windowTypes filter still selects normal window 2.
+  h.chrome.tabs.query = async query => {
+    assert.equal(query.windowId, 2);
+    return [{ id: 9, windowId: 2, url: ORIGIN + '/two', title: 'Second window' }];
+  };
+  h.openedTabs.set(9, { url: ORIGIN + '/two', windowId: 2 });
+  h.chrome.windows.get = async id => ({ id, type: 'normal' });
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  clock.offset = 1100;
+  const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, level: 'full' }, REQUEST_WINDOW);
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+  const lease = h.sent.find(m => m.type === 'lease');
+  assert.deepEqual([lease.tabId, lease.origin, lease.level], [9, ORIGIN, 'full']);
+  assert.deepEqual(h.tabsCreated, []);
+});
+
+test('currentTab: a navigation during asynchronous binding fails the final recheck', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  clock.offset = 1100;
+  let checks = 0;
+  h.chrome.tabs.get = async () => ({ id: 7, windowId: 1, url: ++checks === 1 ? ORIGIN : 'https://other.example' });
+  const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, level: 'read-only' }, REQUEST_WINDOW);
+  assert.match(reply.error, /page changed/i);
+  assert.ok(checks >= 2);
+  assert.ok(!h.sent.some(m => m.type === 'lease'));
+});
+
+test('currentTab: ordinary requests never resolve a current tab or get the new settle gate', async t => {
+  const h = harness({ local: { openRightAway: false } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  let samples = 0;
+  h.chrome.tabs.query = async () => { samples++; return [{ id: 7, windowId: 1, url: ORIGIN }]; };
+  h.push({ type: 'requests', requests: [{ requestId: 'req_ordinary', origins: [ORIGIN], state: 'pending', mode: 'read-only' }] });
+  await h.until(() => h.approvalWindows.length === 1);
+  assert.equal(samples, 0);
+  assert.equal(h.session.currentTabPages, undefined);
+  const reply = await h.send({ type: 'start', requestId: 'req_ordinary', level: 'read-only' });
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+});
+
+test('currentTab: repeated publications and worker restart preserve the original snapshot', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN, title: 'Original' }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  await h.until(() => h.session.currentTabPages?.[0]?.[1].shownAt > 0);
+  const saved = clone(h.session);
+  const restored = harness({ clock, sessionStore: saved, lastWindow: { id: 2, type: 'normal' } });
+  t.after(() => restored.dispose());
+  await restored.waitFor(m => m.type === 'hello');
+  restored.chrome.tabs.query = async () => { throw new Error('must not resample after restart'); };
+  restored.push({ type: 'requests', requests: [CURRENT_ASK] });
+  // Previously shown requests do not open a second window; state still uses the saved snapshot.
+  await restored.until(() => restored.session.requests?.[0]?.currentTabPage?.title === 'Original');
+  const state = await restored.send({ type: 'state' }, REQUEST_WINDOW);
+  assert.equal(state.requests[0].currentTabPage?.title, 'Original');
+  assert.equal(restored.approvalWindows.length, 0);
+});
+
+test('currentTab: shipped permissions stay unchanged and already include tab metadata', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  assert.deepEqual(manifest.permissions, ['activeTab', 'tabs', 'scripting', 'storage', 'offscreen', 'alarms', 'tabGroups', 'nativeMessaging', 'clipboardWrite', 'sidePanel']);
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
+  const { firefoxManifest } = await import('../scripts/build-firefox.mjs');
+  assert.ok(firefoxManifest(manifest).permissions.includes('tabs'));
+});
+
+
+test('review: popup fallback, repeat reopening, pruning and restart fail closed', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN, title: 'Snapshot' }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  h.userClose(31);
+  clock.offset = 61_000;
+  h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, currentTabRetry: 1 }] });
+  await h.until(() => h.approvalWindows.length === 2);
+  assert.equal(h.session.requests[0].currentTabPage.title, 'Snapshot');
+  clock.offset = 62_100;
+  const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, currentTab: true, level: 'read-only' });
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+  h.push({ type: 'requests', requests: [] });
+  await h.until(() => h.session.currentTabPages?.length === 0);
+  const empty = harness();
+  t.after(() => empty.dispose());
+  await empty.waitFor(m => m.type === 'hello');
+  const refused = await empty.send({ type: 'start', currentTab: true, requestId: 'unknown', level: 'full' }, REQUEST_WINDOW);
+  assert.match(refused.error, /loaded|waiting/);
+  assert.ok(!empty.sent.some(m => m.type === 'lease'));
+});
+
+test('review: Firefox popup focus falls back to the most recently accessed normal window', async t => {
+  const h = harness({ lastWindow: { id: 99, type: 'popup' }, sessionStore: { lastNormalWindowId: 2 }, normalWindows: [{ id: 1, type: 'normal' }, { id: 2, type: 'normal' }] });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.windows.get = async id => ({ id, type: 'normal' });
+  h.chrome.tabs.query = async query => query.windowId ? [{ id: 7, windowId: query.windowId, url: ORIGIN }]
+    : [{ id: 7, windowId: 1, lastAccessed: 100 }, { id: 9, windowId: 2, lastAccessed: 200 }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  assert.equal(h.session.requests[0].currentTabPage.windowId, 2);
+});
+
+test('review: failed window creation keeps toolbar approval usable and repeats retry creation', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN }];
+  const create = h.chrome.windows.create;
+  h.chrome.windows.create = async () => { throw new Error('window refused'); };
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.session.requests?.[0]?.currentTabPage);
+  clock.offset = 1100;
+  h.chrome.windows.create = create;
+  h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, currentTabRetry: 1 }] });
+  await h.until(() => h.approvalWindows.length === 1);
+  clock.offset = 2200;
+  assert.equal((await h.send({ type: 'start', currentTab: true, requestId: CURRENT_ASK.requestId, level: 'read-only' })).status, 'active');
+});
+
+test('review: current-tab Resume uses approved origins and neutral wording', async t => {
+  const h = harness();
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.tab.url = 'https://other.example/path';
+  h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, state: 'paused', origins: [ORIGIN, 'https://other.example'],
+    invite: { automatic: true, tabId: 7, origin: ORIGIN } }] });
+  const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, level: 'read-only' });
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+});
+
+test('review: real window sender keeps automatic popup policy and activates captured tab', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  h.setActiveTab(99);
+  clock.offset = 1100;
+  const reply = await h.send({ type: 'start', currentTab: true, requestId: CURRENT_ASK.requestId, level: 'read-only', automaticPopups: 'necessary-newsletter-v1' }, REQUEST_WINDOW);
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+  assert.equal(h.sent.find(m => m.type === 'lease').automaticPopups, 'necessary-newsletter-v1');
+  assert.ok(h.windowUpdates.some(w => w.id === 1 && w.focused));
+  assert.equal((await h.chrome.tabs.get(7)).active, true);
+});
+
+test('review: page change after lease reverts then denies; closing ineligible window is a user refusal', async t => {
+  for (const ineligible of [false, true]) {
+    const clock = { offset: 0 };
+    const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+    t.after(() => h.dispose());
+    await h.waitFor(m => m.type === 'hello');
+    h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ineligible ? 'about:config' : ORIGIN }];
+    h.push({ type: 'requests', requests: [CURRENT_ASK] });
+    await h.until(() => h.approvalWindows.length === 1);
+    clock.offset = 1100;
+    if (ineligible) {
+      await h.send({ type: 'request_window_shown', requestIds: [CURRENT_ASK.requestId] }, REQUEST_WINDOW);
+      h.userClose(31);
+      await h.waitFor(m => m.type === 'deny');
+      assert.equal(h.sent.find(m => m.type === 'deny').reason, 'cannot_share');
+    } else {
+      const get = h.chrome.tabs.get;
+      h.chrome.tabs.get = async id => h.sent.some(m => m.type === 'lease') ? { id, windowId: 1, url: 'https://changed.example' } : get(id);
+      const reply = await h.send({ type: 'start', currentTab: true, requestId: CURRENT_ASK.requestId, level: 'read-only' }, REQUEST_WINDOW);
+      assert.match(reply.error, /page changed/i);
+      const reverted = h.sent.findIndex(m => m.type === 'status' && m.reason === 'not_approved');
+      const denied = h.sent.findIndex(m => m.type === 'deny' && m.reason === 'tab_changed');
+      assert.ok(reverted >= 0 && denied > reverted);
+    }
+  }
+});
+
+test('review: close then toolbar Use needs no repeated ask', async t => {
+  const clock = { offset: 0 };
+  const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose());
+  await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN, title: 'Original' }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  h.userClose(31);
+  clock.offset = 1100;
+  const reply = await h.send({ type: 'start', requestId: CURRENT_ASK.requestId, currentTab: true, level: 'read-only' });
+  assert.equal(reply.status, 'active', JSON.stringify(reply));
+  assert.equal(h.sent.find(m => m.type === 'lease').tabId, 7);
+});
+
+test('review2 B: paused Release and another browser Deny bypass the snapshot gate', async t => {
+  const h = harness(); t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, state: 'paused' }] });
+  assert.ok(!(await h.send({ type: 'deny', requestId: CURRENT_ASK.requestId, currentTab: true })).error);
+  h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, browser: { id: 'foreign' } }] });
+  // Match the worker's own browser identity so here() can distinguish the foreign request.
+  await h.until(() => h.session.connection?.browser?.id || h.sent.some(m => m.type === 'hello'));
+  assert.ok(!(await h.send({ type: 'deny', requestId: CURRENT_ASK.requestId })).error);
+});
+
+test('review2 C: repeat loop never steals focus or restarts settle; reopening is bounded', async t => {
+  const clock = { offset: 0 }; const h = harness({ clock, lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] }); await h.until(() => h.approvalWindows.length === 1);
+  for (let i = 1; i <= 5; i++) { clock.offset = i * 900; h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, currentTabRetry: i }] }); await sleep(5); }
+  assert.equal(h.windowUpdates.filter(w => w.id === 31).length, 0);
+  assert.ok(!(await h.send({ type: 'deny', requestId: CURRENT_ASK.requestId }, REQUEST_WINDOW)).error);
+  h.userClose(31); h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, currentTabRetry: 6 }] }); await sleep(20);
+  assert.equal(h.approvalWindows.length, 1);
+  clock.offset = 61_000; h.push({ type: 'requests', requests: [{ ...CURRENT_ASK, currentTabRetry: 7 }] });
+  await h.until(() => h.approvalWindows.length === 2);
+});
+
+test('review2 D: focused normal window is persisted; equal lastAccessed cannot select another window', async t => {
+  const h = harness({ lastWindow: { id: 99, type: 'popup' }, normalWindows: [{ id: 1, type: 'normal' }, { id: 2, type: 'normal', incognito: true }] });
+  t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  h.chrome.windows.get = async id => ({ id, type: 'normal', incognito: true });
+  h.chrome.windows.onFocusChanged.emit(2);
+  await h.until(() => h.session.lastNormalWindowId === 2);
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: ORIGIN, lastAccessed: 1 }, { id: 9, windowId: 2, url: ORIGIN, lastAccessed: 1 }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] }); await h.until(() => h.approvalWindows.length === 1);
+  assert.equal(h.session.requests[0].currentTabPage, null);
+});
+
+test('review2 E: only shown entries on a user-closed window deny, including after restart', async t => {
+  for (const automatic of [true, false]) {
+    const h = harness({ sessionStore: { requestWindowPresentation: { windowId: 31, automatic, entries: [{ requestId: 'shown', ineligible: true }] } } });
+    t.after(() => h.dispose());
+    h.userClose(31);
+    await h.waitFor(m => m.type === 'hello'); await sleep(30);
+    assert.equal(h.sent.filter(m => m.type === 'deny').length, automatic ? 0 : 1);
+    if (!automatic) assert.equal(h.sent.find(m => m.type === 'deny').requestId, 'shown');
+  }
+});
+
+test('review2 E: a captured but unshown ineligible card never denies on window removal', async t => {
+  const h = harness({ lastWindow: { id: 1, type: 'normal' } });
+  t.after(() => h.dispose()); await h.waitFor(m => m.type === 'hello');
+  h.chrome.tabs.query = async () => [{ id: 7, windowId: 1, url: 'about:config' }];
+  h.push({ type: 'requests', requests: [CURRENT_ASK] });
+  await h.until(() => h.approvalWindows.length === 1);
+  h.userClose(31); await sleep(30);
+  assert.ok(!h.sent.some(m => m.type === 'deny'));
 });

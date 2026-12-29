@@ -2,6 +2,7 @@
 // else, handled by the hub). It owns tab requests and leases, acts, traces, retention and the
 // pairing secret. See the Phase 2 design, sections 1 and 2.
 import http from 'node:http';
+import { currentTabRefusal } from './current-tab.js';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -91,7 +92,7 @@ const OBSERVE_WAIT_POLL_MS = 400;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 // The most page text one observe's digest may carry when the host asks for more (digestChars).
 export const OBSERVE_DIGEST_MAX_CHARS = 6000;
-const REQUEST_KEYS = new Set(['origins', 'mode', 'reason', 'instruction', 'url', 'ttlMs', 'browser']);
+const REQUEST_KEYS = new Set(['currentTab', 'origins', 'mode', 'reason', 'instruction', 'url', 'ttlMs', 'browser']);
 // Invites (the popup's "Invite agent"): an invite id lives 10 minutes and is used once; a browser may make a few a minute.
 export const INVITE_TTL_MS = 10 * 60_000;
 export const INVITES_PER_MINUTE = 6;
@@ -641,6 +642,7 @@ export function createDaemon(options = {}) {
       // and offers no Resume for it by default; an agent that no longer needs it releases it.
       ...(staleOf(record) ? { stale: staleOf(record) } : {}),
       ...(record.state === 'paused' && record.pausedAt ? { pausedAt: iso(record.pausedAt) } : {}),
+      ...(record.currentTab ? { currentTab: true, currentTabRetry: record.currentTabRetry ?? 0 } : {}),
       origins: [...record.origins],
       mode: record.mode,
       grant: record.grant ? { ...record.grant } : null,
@@ -787,7 +789,8 @@ export function createDaemon(options = {}) {
     const full = view(record);
     const invite = record.invite ? invites.get(record.invite) : null;
     if (!withheld(invite, record)) return full;
-    const { origins: _origins, url: _url, ...rest } = full;
+    const { origins: _origins, url: _url, approvalIssue: _issue, ...rest } = full;
+    if (!record.currentTab && _issue) rest.approvalIssue = _issue;
     return { ...rest, ...(full.invite ? { invite: clientInviteView(invite) } : {}) };
   }
 
@@ -928,8 +931,7 @@ export function createDaemon(options = {}) {
     }
     // A successor would carry the tab's withheld origin, and a covered origin would answer nothing (flag #22).
     if (record.invite && withheld(invites.get(record.invite), record)) {
-      throw new HttpError(409, 'invite_not_granted', 'The user has not chosen Use or Act for the tab beside the FAI chat '
-        + 'yet: wait for it, then ask for more.');
+      throw new HttpError(409, 'invite_not_granted', 'The user has not chosen Use or Act for this tab yet: wait for it, then ask for more.');
     }
     const mode = body.mode === undefined ? null : oneOf(body, 'mode', [...LEVELS], null);
     const origins = body.origins ?? [];
@@ -1049,6 +1051,12 @@ export function createDaemon(options = {}) {
       return outcomeResult('stopped', base);
     }
     // The user refused the request (issue #36): said so, never as a technical close.
+    if (record.currentTab && !record.lease && TERMINAL.has(record.state)) {
+      const result = outcomeResult(record.state === 'denied' ? 'denied' : 'request_closed', base);
+      result.needs.message = currentTabRefusal(record.stateReason);
+      result.next.text = result.needs.message;
+      return result;
+    }
     if (record.state === 'denied') return outcomeResult('denied', base);
     const closed = outcomeResult('request_closed', base);
     // Replaced by another approval in the same browser. The successor is named only when it is this agent's own
@@ -1125,12 +1133,26 @@ export function createDaemon(options = {}) {
       if (asked.level && levelRank(asked.level) > levelRank(record.mode)) record.mode = asked.level;
       record.ask = null;
     }
+    if (record.currentTab && record.state === 'pending' && now() >= record.createdAt + record.ttlMs) setState(record, 'expired', 'ttl');
+    if (record.currentTab && record.state === 'active' && event.ask !== true) {
+      return replyTo(event, { error: { code: 'request_not_pending', message: 'This current-tab request was already approved.' } });
+    }
+    if (record.currentTab && !record.lease && record.state === 'pending') {
+      if ((record.browser?.id && record.browser.id !== event.browserId) || !isLevel(event.level)
+        || checkOriginEntry(event.origin).error || isSiteEntry(event.origin)) {
+        return replyTo(event, { error: { code: 'origin_not_requested', message: 'This approval does not match the request.' } });
+      }
+      record.origins = [event.origin];
+    }
     const reply = leaseReply(record, event);
     if (reply?.error) {
       record.origins = prior.origins;
       record.mode = prior.mode;
       record.ask = prior.ask;
     } else {
+      if (record.currentTab && record.invite) {
+        Object.assign(invites.get(record.invite), { origin: event.origin, tabId: event.tabId, level: record.grant.level });
+      }
       record.undo = { leaseId: reply.leaseId, at: now(), prior, expired: expireReplaced(record) };
       if (asked) {
         delete record.askDeclined;
@@ -2040,7 +2062,7 @@ export function createDaemon(options = {}) {
     if (record.state !== 'pending') {
       return replyTo(event, { error: { code: 'request_not_pending', message: `This request is ${record.state}` } });
     }
-    setState(record, 'denied', 'denied');
+    setState(record, 'denied', record.currentTab && ['tab_changed', 'cannot_share'].includes(event.reason) ? event.reason : 'denied');
     replyTo(event, { requestId: record.requestId, state: 'denied' });
   }
 
@@ -2156,6 +2178,7 @@ export function createDaemon(options = {}) {
   // After a failed approval in the browser: `toolbar` (the icon on the task tab gets past it) or `declined` (the user
   // declined the browser's site-access prompt).
   function approvalOf(record) {
+    if (record.currentTab && !record.lease) return 'window';
     if (record.approvalIssue?.remedy) return record.approvalIssue.remedy;
     const extension = hub.extension();
     if (!extension.connected || settingsFor(browserOf(record))?.openRightAway !== true) return 'window';
@@ -2843,8 +2866,14 @@ export function createDaemon(options = {}) {
       throw new HttpError(503, 'update_running', 'An FAI Browser update is installing and restarts the service; '
         + 'retry in a minute.', { retryable: true });
     }
-    const origins = body.origins;
-    if (!Array.isArray(origins) || origins.length < 1 || origins.length > 10) {
+    if (body.currentTab !== undefined && body.currentTab !== true) throw badOptions('currentTab must be true');
+    const currentTab = body.currentTab === true;
+    if (currentTab && (body.origins !== undefined || body.url !== undefined)) {
+      throw badOptions('currentTab cannot be combined with origins or url');
+    }
+    if (currentTab && !session) throw new HttpError(403, 'session_required', 'currentTab needs a registered agent session.');
+    const origins = currentTab ? [] : body.origins;
+    if (!currentTab && (!Array.isArray(origins) || origins.length < 1 || origins.length > 10)) {
       throw badOptions('origins must list 1-10 exact origins such as https://app.example.com or domain roots such as https://*.example.com');
     }
     for (const origin of origins) {
@@ -2859,7 +2888,26 @@ export function createDaemon(options = {}) {
       throw badOptions('reason is required: 1-200 characters shown to the user');
     }
     const instruction = optionalString(body, 'instruction', 300) ?? null;
-    const url = startUrl(body.url, origins);
+    if (currentTab) {
+      const earlier = [...requests.values()].filter(record => record.currentTab && record.ownerSession === session.sessionId);
+      for (const record of earlier) {
+        if (record.state === 'pending' && now() >= record.createdAt + record.ttlMs) setState(record, 'expired', 'ttl');
+      }
+      const pending = earlier.find(record => record.state === 'pending');
+      if (pending) {
+        if (now() - (pending.lastCurrentTabPromptAt ?? pending.createdAt) >= 60_000) {
+          pending.lastCurrentTabPromptAt = now();
+          pending.currentTabRetry = (pending.currentTabRetry ?? 0) + 1;
+          changed();
+        }
+        return { status: 200, body: { ...requestCreated(pending), repeated: true } };
+      }
+      // A refused or expired ask must not be turned into a loop of windows. Count from its end too.
+      if (earlier.some(record => !record.lease && TERMINAL.has(record.state) && now() - record.endedAt < 60_000)) {
+        throw new HttpError(429, 'rate_limited', 'Do not ask again unless the user asks you to. Wait at least a minute.');
+      }
+    }
+    const url = currentTab ? null : startUrl(body.url, origins);
     const ttlMs = optionalInt(body, 'ttlMs', 60_000, 3_600_000) ?? config.requestTtlMs ?? DEFAULT_REQUEST_TTL_MS;
     // The browser the request waits in: the one the agent named (it must be connected), else the one the user used
     // FAI in last (assigned again when it goes away, or when none is connected yet).
@@ -2895,6 +2943,7 @@ export function createDaemon(options = {}) {
     }
     const record = {
       requestId: newRequestId(),
+      ...(currentTab ? { currentTab: true } : {}),
       seq: ++requestSeq,
       state: 'pending',
       stateReason: null,
@@ -2923,6 +2972,15 @@ export function createDaemon(options = {}) {
       // A FAI chat's session asked: the request is the chat's across its turns, and its wakes are the chat's turns.
       ownerChat: session?.chatId ?? null,
     };
+    if (currentTab) {
+      // Reuse the automatic invite's withholding and owner checks. There is no separate join or wake: this
+      // session is already waiting, and only the paired browser's later click supplies the origin.
+      const inviteId = newInviteId();
+      record.invite = inviteId;
+      invites.set(inviteId, { inviteId, requestId: record.requestId, sessionId: session.sessionId, automatic: true,
+        state: 'joined', joinedBy: session.sessionId, joinedAt: now(), createdAt: now(), expiresAt: now() + ttlMs,
+        level: null, origin: null, text: '', wakeId: null });
+    }
     requests.set(record.requestId, record);
     log('request_state', { requestId: record.requestId, state: 'pending' });
     changed();
@@ -2936,7 +2994,7 @@ export function createDaemon(options = {}) {
       extensionConnected: Boolean(hub.extension().connected),
       expiresAt: iso(expiresAt(record)),
       message: `Ask the user to approve this request in ${record.browser?.name ?? 'their browser'}: ${approvalSteps(approvalOf(record))}.`,
-      request: view(record),
+      request: clientView(record),
     };
   }
 

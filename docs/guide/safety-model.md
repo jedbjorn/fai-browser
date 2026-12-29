@@ -7,7 +7,7 @@ explains the layers; [SECURITY.md](../../SECURITY.md) lists what is *not* protec
 
 ## 1. Task tabs, approved per request
 
-The agent gets an existing personal tab only when you invite it from the popup (section 9). It asks (`fai_browser_open`)
+The agent gets an existing personal tab only when you invite it from the popup or approve its current-tab request (section 9). It asks (`fai_browser_open`)
 with exact **origins**, a one-line **reason** and a **mode**. You approve with **Use** for reading and navigation
 in one task tab, or **Act** for actions and up to eight task tabs. Neither button allows unrelated personal tabs
 or browser-internal pages. A child tab pauses a Use task; an Act task follows only task tabs on approved origins.
@@ -152,7 +152,7 @@ on local changes and on anything but a fast-forward to a release. Traces stay lo
 
 ## 9. Invites and wakes
 
-**Invite agent** in the popup is the one way an agent gets a tab you already had open. Only your click in the
+**Invite agent** in the popup hands an agent a tab you already had open. Only your click in the
 toolbar popup creates an invite: the extension's worker accepts the `invite` message only from `popup.html` itself
 (not the approval window, a web page or a content script), and the service accepts it only over the extension's
 paired channel; no agent, MCP or client API call can create one. The invite grants exactly the level you picked, on
@@ -167,6 +167,23 @@ can be joined by any registered agent session, never by a bare client token. Bef
 on the tab (`invite_not_joined`); after it every observe, act, run and release must come from the joining session
 (`not_owner`). Other clients see only the request's id and state, never its origin or the invite id. If the invite
 would end another agent's task in the same browser, the popup warns before the Use/Act click.
+
+In Firefox a terminal agent may request that existing tab with `fai_browser_open {currentTab: true, reason, task, mode}`
+only when you ask for the page you already have open. The extension captures the active tab in the last-focused
+normal window of the browser FAI last used, before its request window takes focus. Until your **Use** or **Act**
+click, the session gets an opaque pending request: no origin, address, title, content, count or eligibility result.
+An ineligible card offers only Close with a neutral sentence. Close, or closing its window, sends one fixed
+refusal asking the user to open the page in a normal window or name the site. Until then eligibility stays local. The
+request window shows the candidate, recipient, asked level and any task it would end. Nothing is selected by agent
+text; clicks are ignored for the first second. The request window or toolbar popup can grant, at the clicked level, after the extension
+rechecks the same window, tab and origin. A changed page ends the request without sharing it.
+
+The session owns this request from creation; another session cannot join, observe, act, release or retrieve its
+results or evidence. One pending ask per session is reused; repeats leave an open window alone and can reopen a closed one at most once a minute with the original snapshot. Only an ask that ended
+without a lease starts a one-minute cooldown. Approval permits asking for another tab immediately. Denial instructs the agent not to ask again unless you do. Expiry uses the normal pending TTL.
+The waiting open call returns the approved page; late approval uses normal continuation. No new tab or browser
+permission is needed, and screenshot restrictions remain. The automatic invite for a FAI chat retains its existing
+chat ownership and withholding rules.
 
 To wake an idle agent, FAI's MCP server (the agent's own child process) writes one fixed FAI message to that agent's
 own channel: Claude Code's messaging socket, `codex queue` for its own thread, or FAI's own plugin inside OpenCode. The message names the invite or

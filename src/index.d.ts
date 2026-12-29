@@ -1255,7 +1255,7 @@ export type HubReply = (value: Record<string, unknown> | { error: { code: string
 export type HubEvent =
   | { type: 'lease'; requestId: string | null; tabId: number; origin: string; title: string; level?: Level;
       scope?: OriginScope; tabMode?: 'single' | 'multiple'; reply: HubReply }
-  | { type: 'deny'; requestId: string | null; reply: HubReply }
+  | { type: 'deny'; requestId: string | null; reason?: 'tab_changed' | 'cannot_share'; reply: HubReply }
   | { type: 'status'; leaseId: string; requestId?: string | null; status: 'paused' | 'stopped'; reason: string }
   | { type: 'hello'; session: HubSession | null; settings: ExtensionSettings | null; reply: HubReply }
   /** The user changed a popup setting; the daemon replies `{budget}` with the budget now in effect. */
@@ -1315,13 +1315,16 @@ export interface RequestView {
   pausedAt?: string;
   /** A paused request nobody is expected to continue: its agent asked for a newer tab, or no live agent owns it and it sat idle 5 minutes. The popup offers no Resume for it by default. */
   stale?: 'newer_request' | 'idle';
-  origins: string[];
+  /** Withheld on automatic invites and current-tab requests until Use or Act. */
+  origins?: string[];
+  currentTab?: true;
+  currentTabRetry?: number;
   mode: AccessMode;
   /** Agent-written; shown to the user as "Agent says". */
   reason: string;
   instruction: string | null;
   /** The page the extension opens when the user approves: the host's `url` on `origins`, else the first origin's root. */
-  url: string;
+  url?: string | null;
   client: string | null;
   createdAt: string;
   expiresAt: string | null;
@@ -1361,11 +1364,15 @@ export interface RequestView {
 }
 
 export interface TabRequestBody {
+  /** Ask for the user's open page; registered session required. Exclusive with origins and url. Grants nothing. */
+  currentTab?: true;
+  /** Opening URL for an origins request; excluded with currentTab. */
+  url?: string;
   /**
    * 1-10 entries: exact http(s) origins without a path, or domain roots "https://*.example.com" (https, every
    * subdomain of a registrable domain; never a public suffix such as "https://*.co.uk").
    */
-  origins: string[];
+  origins?: string[];
   mode?: AccessMode;
   /** 1-200 characters. */
   reason: string;
@@ -1557,9 +1564,11 @@ export interface InviteView {
   requestId: string;
   state: 'open' | 'joined' | 'expired' | 'revoked' | 'cancelled';
   endReason: string | null;
-  level: AccessMode;
-  /** The invited tab's exact origin. */
-  origin: string;
+  level: AccessMode | null;
+  /** The invited tab's exact origin; withheld until Use or Act on an automatic invite or current-tab request. */
+  origin?: string | null;
+  automatic?: true;
+  tabId?: number;
   createdAt: string;
   expiresAt: string;
   hasText: boolean;

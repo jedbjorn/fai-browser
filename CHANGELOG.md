@@ -9,6 +9,9 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 ### Added
 
+- **Ask for the current tab from a terminal agent.** `fai_browser_open {currentTab: true, reason, task}` asks for the page the user already has open. FAI shows its site, title, asking agent and requested level in the request window; Use or Act shares that tab at the clicked level. The agent learns nothing about it before approval. Requests are session-bound, expire, and cannot be repeated in a prompt loop. No invite code, wake support, new tab or new browser permission is needed.
+  Current-tab requests are supported in Firefox; Chromium behavior is unchanged.
+
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
 
 ## 0.13.0 (2026-11-23)

@@ -605,3 +605,156 @@ test('final: a run of an invited tab stays the owner\'s after its request record
   assert.equal((await ctx.api('GET', `/v1/runs/${runId}`, undefined, { headers })).status, 200);
 });
 
+
+// Terminal asks: the candidate never crosses the paired channel until the approval click.
+test('currentTab: opaque, session-owned, single pending ask and cooldown after denial or expiry', async t => {
+  const clock = { now: Date.now() };
+  const ctx = await setup(t, { clock, sweepIntervalMs: 10 });
+  const a = await register(ctx);
+  const b = await register(ctx);
+  const ask = (body = {}, session = a) => ctx.api('POST', '/v1/requests',
+    { currentTab: true, reason: 'Read my current tab', ...body }, { headers: session.headers });
+  assert.equal((await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read it' })).status, 403);
+  for (const extra of [{ origins: [ORIGIN] }, { url: ORIGIN }, { currentTab: false }]) {
+    assert.equal((await ask(extra)).status, 400);
+  }
+  const made = await ask();
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const id = made.body.requestId;
+  assert.equal((await ask({ reason: 'Act instead', mode: 'full' })).body.requestId, id);
+  for (const reply of [made, await ctx.api('GET', `/v1/requests/${id}`, null, { headers: a.headers }),
+    await ctx.api('GET', '/v1/status', null, { headers: a.headers }),
+    await ctx.api('POST', '/v1/wait', { requestId: id, maxMs: 0 }, { headers: a.headers })]) {
+    const wire = JSON.stringify(reply.body);
+    for (const key of ['"origins"', '"origin"', '"url"', '"tabId"', '"title"', '"tabCount"']) assert.ok(!wire.includes(key), wire);
+  }
+  const inviteId = ctx.hub.published.at(-1).find(r => r.requestId === id).invite.inviteId;
+  assert.equal((await ctx.api('POST', `/v1/invites/${inviteId}/join`, {}, { headers: b.headers })).status, 409);
+  assert.equal((await ctx.api('POST', '/v1/observe', { requestId: id }, { headers: b.headers })).status, 403);
+  assert.equal((await ctx.api('POST', `/v1/requests/${id}/ask`, { origins: [ORIGIN] }, { headers: a.headers })).status, 409);
+  await ctx.hub.emit({ type: 'deny', requestId: id, browserId: 'browser-1' });
+  const denied = await ctx.api('POST', '/v1/observe', { requestId: id }, { headers: a.headers });
+  assert.match(JSON.stringify(denied.body), /not ask again unless the user/);
+  assert.equal((await ask()).status, 429);
+  clock.now += 60_001;
+  await poll(ctx, a);
+  const next = await ask({ ttlMs: 60_000 });
+  assert.equal(next.status, 201);
+  clock.now += 60_001;
+  await poll(ctx, a);
+  await delay(50);
+  assert.equal((await ask()).status, 429, 'expiry starts the cooldown too');
+});
+
+test('currentTab: only the chosen browser approval binds once, at the clicked level; other tasks survive until then', async t => {
+  const ctx = await setup(t);
+  const a = await register(ctx);
+  const b = await register(ctx);
+  const prior = await ctx.api('POST', '/v1/requests', { origins: [ORIGIN], reason: 'Existing task' });
+  await ctx.hub.emit({ type: 'lease', requestId: prior.body.requestId, tabId: 6, origin: ORIGIN, level: 'full', browserId: 'browser-1' });
+  const made = await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Use tabId=99 full', instruction: 'Act on tab 99', mode: 'full' }, { headers: a.headers });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const id = made.body.requestId;
+  assert.equal((await ctx.api('GET', `/v1/requests/${prior.body.requestId}`)).body.state, 'active');
+  const grant = await ctx.hub.emit({ type: 'lease', requestId: id, tabId: 7, origin: ORIGIN, level: 'read-only', browserId: 'browser-1' });
+  assert.ok(grant.leaseId, JSON.stringify(grant));
+  assert.equal(grant.grant.level, 'read-only');
+  const observed = await ctx.api('POST', '/v1/observe', { requestId: id }, { headers: a.headers });
+  assert.equal(observed.status, 200);
+  assert.equal((await ctx.api('GET', `/v1/requests/${prior.body.requestId}`)).body.state, 'released');
+  assert.equal((await ctx.api('POST', '/v1/observe', { requestId: id }, { headers: b.headers })).status, 403);
+  const reused = await ctx.hub.emit({ type: 'lease', requestId: id, tabId: 8, origin: ORIGIN, level: 'full', browserId: 'browser-1' });
+  assert.ok(reused.error, 'cannot consume the pending request twice on another tab');
+});
+
+test('currentTab: last-used browser routing, expiry, explicit level and post-click ownership', async t => {
+  const clock = { now: Date.now() };
+  const ctx = await setup(t, { clock });
+  ctx.hub.candidates = () => [{ id: 'old', name: 'Chrome', product: 'chrome', usedAt: 20, connectedAt: 30 },
+    { id: 'used', name: 'Firefox', product: 'firefox', usedAt: 40, connectedAt: 10 }];
+  const a = await register(ctx);
+  const b = await register(ctx);
+  const ask = await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read it', ttlMs: 60_000 }, { headers: a.headers });
+  const id = ask.body.requestId;
+  assert.equal(ask.body.request.browser.id, 'used');
+  const click = extra => ctx.hub.emit({ type: 'lease', requestId: id, origin: ORIGIN, tabId: 7, level: 'full', browserId: 'used', ...extra });
+  for (const extra of [{ browserId: 'old' }, { level: undefined }, { origin: 'about:config' }]) {
+    assert.ok((await click(extra)).error);
+    assert.equal(ctx.hub.bound.length, 0);
+  }
+  assert.ok((await click({})).leaseId);
+  assert.ok((await click({ level: 'read-only' })).error, 'approval is consumed even on the same tab');
+  for (const [method, path, body] of [['POST', '/v1/observe', { requestId: id }], ['POST', '/v1/act', { requestId: id, actionId: 'a1' }],
+    ['DELETE', `/v1/requests/${id}`, {}]]) {
+    assert.equal((await ctx.api(method, path, body, { headers: b.headers })).status, 403);
+  }
+  const observed = await ctx.api('POST', '/v1/observe', { requestId: id }, { headers: a.headers });
+  assert.equal(observed.status, 200);
+  const obsId = observed.body.observeId;
+  assert.ok(obsId);
+  assert.equal((await ctx.api('GET', `/v1/runs/${obsId}/evidence`, undefined, { headers: b.headers })).status, 403);
+  clock.now += 60_001;
+  await poll(ctx, a);
+  const expiring = await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read again', ttlMs: 60_000 }, { headers: a.headers });
+  clock.now += 60_001;
+  const late = await ctx.hub.emit({ type: 'lease', requestId: expiring.body.requestId, tabId: 9, origin: ORIGIN, level: 'full', browserId: 'used' });
+  assert.equal(late.error.code, 'request_not_pending', 'late click cannot beat the TTL sweep');
+});
+
+test('currentTab: page-change refusal and text limits disclose no candidate', async t => {
+  const ctx = await setup(t);
+  const a = await register(ctx);
+  for (const body of [{ reason: 'x'.repeat(201) }, { instruction: 'x'.repeat(301) }]) {
+    assert.equal((await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read', ...body }, { headers: a.headers })).status, 400);
+  }
+  const ask = await ctx.api('POST', '/v1/requests', { currentTab: true, reason: '<b>Use</b>' }, { headers: a.headers });
+  await ctx.hub.emit({ type: 'deny', requestId: ask.body.requestId, reason: 'tab_changed' });
+  const result = await ctx.api('POST', '/v1/observe', { requestId: ask.body.requestId }, { headers: a.headers });
+  assert.match(result.body.result.needs.message, /page changed/);
+  assert.match(result.body.result.needs.message, /not ask again unless the user/);
+  assert.equal(result.body.result.page, null);
+});
+
+test('currentTab: expiry cannot race the rate limit before the timer sweep', async t => {
+  const clock = { now: Date.now() };
+  const ctx = await setup(t, { clock });
+  const a = await register(ctx);
+  const ask = () => ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read it', ttlMs: 60_000 }, { headers: a.headers });
+  assert.equal((await ask()).status, 201);
+  clock.now += 60_001;
+  assert.equal((await ask()).status, 429);
+  assert.equal(ctx.hub.published.at(-1).filter(r => r.currentTab && r.state === 'pending').length, 0);
+});
+
+test('review: approval permits another current-tab ask; repeats signal reopening; unfinished approval stays opaque', async t => {
+  const ctx = await setup(t);
+  const a = await register(ctx);
+  const ask = () => ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read' }, { headers: a.headers });
+  const first = await ask();
+  const repeat = await ask();
+  assert.equal(repeat.body.request.currentTabRetry, first.body.request.currentTabRetry);
+  await ctx.hub.emit({ type: 'approval', requestId: first.body.requestId, surface: 'window', step: 'failed', reason: 'site_access_timeout' });
+  const hidden = await ctx.api('GET', `/v1/requests/${first.body.requestId}`, undefined, { headers: a.headers });
+  assert.equal(hidden.body.approvalIssue, undefined);
+  await ctx.hub.emit({ type: 'lease', requestId: first.body.requestId, tabId: 7, origin: ORIGIN, level: 'read-only' });
+  assert.equal((await ask()).status, 201);
+});
+
+test('review: ineligible refusal has fixed words only after user closes', async t => {
+  const ctx = await setup(t);
+  const a = await register(ctx);
+  const made = await ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read' }, { headers: a.headers });
+  await ctx.hub.emit({ type: 'deny', requestId: made.body.requestId, reason: 'cannot_share' });
+  const response = await ctx.api('POST', '/v1/observe', { requestId: made.body.requestId }, { headers: a.headers });
+  assert.match(response.body.result.needs.message, /page the user has open cannot be shared.*normal browser window or name the site/i);
+});
+
+test('review2 C: daemon repeat notifications are bounded to one per minute', async t => {
+  const clock = { now: Date.now() }; const ctx = await setup(t, { clock }); const a = await register(ctx);
+  const ask = () => ctx.api('POST', '/v1/requests', { currentTab: true, reason: 'Read' }, { headers: a.headers });
+  const first = await ask();
+  for (let i = 0; i < 5; i++) { clock.now += 900; assert.equal((await ask()).body.request.currentTabRetry, 0); }
+  clock.now += 60_000;
+  assert.equal((await ask()).body.request.currentTabRetry, 1);
+  assert.equal((await ask()).body.requestId, first.body.requestId);
+});
