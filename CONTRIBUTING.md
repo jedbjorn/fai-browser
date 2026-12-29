@@ -21,7 +21,7 @@ node --test test/secrets.test.js test/guardrails-policy.test.js   # a fast, brow
 ```
 
 To use your checkout as your agent's browser: `npm run setup` (pairing secret, native messaging host, daemon,
-agent registration), load `extension/` unpacked at `chrome://extensions` (Developer mode), pin the icon, restart the agent.
+agent registration), accept the Firefox profile offer or install the signed `.xpi` from Releases, pin the icon and restart the agent.
 State lives outside the checkout, in two directories on Linux: `~/.config/fai-browser` (`.env.local`, `config.json`, the native
 host launcher) and `~/.local/state/fai-browser` (`client-token`, `daemon.json`, `daemon.lock`, `logs/`, `artifacts/`). On macOS it
 is the single directory `~/Library/Application Support/fai-browser`. Never commit or paste anything from them, and never

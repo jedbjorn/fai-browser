@@ -12,7 +12,7 @@ Flights/hotels: read `tasks/<name>/SKILL.md` beside this file first (`tasks/flig
 `fai_browser_open`: minimal `origins`, user-facing `reason`, `task` to rank digest/actions, lowest `mode`.
 - **Invite** (`inv-…`, user or `[FAI Browser]` message): `fai_browser_open` with only `inviteId`.
 - Put a deep URL first in `allowedUrls`; approval opens it.
-- `browser`: `firefox` or `chrome`.
+- `browser`: `firefox` (Firefox only).
 - `suppliedText` by name (`{"query": "cats"}`) supplies fills; never echo values.
 - `policy` (`{"forbid": ["Upgrade"]}`) refuses controls. Policy, URLs and supplied values persist through level/origin changes.
 

@@ -872,11 +872,12 @@ test('native pairing: a missing host or a bad reply saves nothing; the popup Pai
   await missing.until(() => missing.session.connection?.native === 'missing');
   assert.equal(missing.local.secret, undefined);
   const reply = await missing.send({ type: 'pair' });
-  assert.match(reply.error, /npm run setup/);
+  assert.match(reply.error, /setup command from the README installation instructions/);
   assert.equal(missing.nativeCalls.length, 2, 'Pair asks again at once');
   const bad = harness({ paired: false, native: async () => ({ ok: true, endpoint: 'http://evil.example:4318', secret: SECRET }) });
   await bad.until(() => bad.session.connection?.native === 'error');
   assert.equal(bad.local.secret, undefined, 'a non-loopback address is never saved');
+  assert.match((await bad.send({ type: 'pair' })).error, /setup command from the README installation instructions/);
   const short = harness({ paired: false, native: async () => ({ ok: true, endpoint: ENDPOINT, secret: 'short' }) });
   await short.until(() => short.session.connection?.native === 'error');
   assert.equal(short.local.secret, undefined);

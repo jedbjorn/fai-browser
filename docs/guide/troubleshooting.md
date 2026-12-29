@@ -9,6 +9,9 @@ node src/cli.js daemon logs --lines 50   # JSON lines; never contains keys, secr
 
 Or ask your agent to call `fai_browser_status`. Reference: [REFERENCE.md: The daemon](../REFERENCE.md#the-daemon).
 
+Recovery commands printed by MCP and the guide use `fai-browser` when it is on `PATH`, or `node` with the absolute
+checkout path to `src/cli.js` otherwise, so they work from your project directory too.
+
 ## Setup and pairing
 
 | Symptom | Cause and fix |
@@ -23,7 +26,7 @@ Or ask your agent to call `fai_browser_status`. Reference: [REFERENCE.md: The da
 | The popup says "The FAI service refused this browser's id", or status shows `extension_identity_refused` | The service remembers which extension each browser id came from (`browsers.json` in its state directory), and this one claimed an id another extension install had. The extension already picked a new id once by itself. Open the popup to try again; if it keeps happening, stop the service, delete `browsers.json` (it only holds ids and times) and reinstall the extension. A connection you do not recognise is not that browser |
 | A request shows as **In another browser** | Several browsers are paired and the request waits in the one you used FAI in last (or the one the agent named). Click **Open here** to move it to this browser |
 | Windows: the add-on does not pair, or FAI Browser does not open from the Start menu | Run the install command again (README, Windows): it repairs and updates in place, also while FAI Browser is open. The service's startup output is in `%LOCALAPPDATA%\fai-browser\logs\daemon-start.log`, its log in `daemon.log` next to it. Chrome, Edge and the other Chromium-family browsers are not supported on Windows |
-| Agent does not see the tools | Restart the agent after setup. `node src/cli.js install --host claude|codex|opencode` registers it; `--dry-run` shows what it would write. In Claude Code run `/mcp` |
+| Agent does not see the tools | Restart the agent after setup. `node src/cli.js install --host claude|codex|opencode --scope user` from the FAI checkout registers it for every project, including running Claude Code registration. User scope is the default in that folder; elsewhere the default is project scope (`--scope project` makes it explicit). The command prints where the tools will be visible; `--dry-run` shows the plan without registering. In Claude Code run `/mcp` |
 | Claude Code refuses an FAI action before FAI sees it (in Auto permission mode, the Code tab's default) | Claude Code's own Auto-mode check blocked the tool call; FAI's approvals never ran. Allow FAI's tools in a Claude Code settings file: `{"permissions":{"allow":["mcp__fai-browser"]}}` in `~/.claude/settings.json` (every project) or the project's `.claude/settings.json` or `.claude/settings.local.json`. FAI's own gates still apply: purchases and actions above your approved level still ask you |
 
 ## Approvals

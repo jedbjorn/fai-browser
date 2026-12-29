@@ -11,6 +11,17 @@ Version 0.2.0 was the first published state; the 0.3 series introduces the defau
 
 - **OpenCode 2 wakes.** FAI's OpenCode plugin now loads in OpenCode 2.x as well as 1.19 and later, so approving or resuming a request wakes an OpenCode 2 session. OpenCode 2 names the calling session in the MCP call's `_meta`, which FAI accepts only on the plugin's own channel; the 1.x argument tag is unchanged. Passed locally with the OpenCode CLI 2.6.3; OpenCode Desktop's live wake is unverified. FAI chats still need OpenCode 1.x.
 
+### Fixed
+
+- **Prompt first-launch pairing confirmation.** A single new Firefox profile confirms after a two-second settle window instead of waiting the full 30-second timeout. Disconnects reset settling and a second candidate keeps the outcome ambiguous; saved-ID reconnects still confirm immediately.
+- **First-run review corrections.** CI release clone checks explicitly skip setup; Windows CI retains files-only installs. The launcher excludes persisted everyday browser IDs, treats saved profile IDs as authoritative, refuses ambiguous matches and detects reconnects inside disconnect grace. Recreated profiles clear saved IDs. Setup forwards `--yes` through the menu decision.
+- **Windows registration and repair hints.** Claude batch shims with `--always-load` are refused before changing registration or files, and failed adds disclose an earlier removal. Installer copies use the stable command even without PATH; Windows checkout hints use compatible quoting. Chromium development docs name explicit native installation.
+- **First-run Firefox instructions.** Setup's next steps offer the launcher or the signed `.xpi` from Releases on every platform; Chromium and temporary add-on loading are development-only. MCP and the installed skill describe Firefox-only support.
+- **Agent registration from the FAI checkout.** `install --host` defaults to user scope in the package folder, so the tools are available in the user's projects. Other folders keep project scope, and `--scope project` remains explicit. Claude user registration runs automatically, and the command prints where tools and skills will be visible.
+- **Unattended bootstrap setup.** `install.sh --yes` now runs `setup.mjs --yes` without a terminal, including through pipes. When setup is due but cannot run without a terminal or `--yes`, the installer now exits 2 instead of 0; explicit `--no-setup` still exits 0. Windows shells are directed to the README's PowerShell command.
+- **FAI profile pairing confirmation.** The launcher waits for a new Firefox browser ID or the saved FAI profile ID to reconnect and remembers it for later launches. An already-connected everyday Firefox no longer produces a false “Paired” message.
+- **Recovery commands in clone installs.** MCP, guide and launcher hints use the command on `PATH` when present, otherwise `node` with the quoted absolute checkout path. The add-on's pairing errors point to the installation instructions.
+
 ## 0.13.0 (2026-11-23)
 
 ### Added

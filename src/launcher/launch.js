@@ -29,6 +29,7 @@ import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { PACKAGE_ROOT } from '../paths.js';
+import { cliCommand } from '../cli-command.js';
 import { homePaths } from '../home.js';
 import { readEnvFile, saveSettings } from '../settings.js';
 import { GECKO_ID, applyNativeInstall, planNativeInstall } from '../native.js';
@@ -41,6 +42,7 @@ import { ICON_SOURCE, desktopEntryPath, installDesktopEntry, removeDesktopEntry 
 
 export const WELCOME_SOURCE = join(PACKAGE_ROOT, 'src', 'launcher', 'welcome.html');
 const PAIR_WAIT_MS = 30_000;
+export const PAIR_SETTLE_MS = 2000;
 
 export class LaunchError extends Error {
   constructor(message, { code = 'launch', hint } = {}) {
@@ -123,19 +125,74 @@ export function defaultDeps(overrides = {}) {
       const { ensureDaemon } = await import('../client.js');
       return ensureDaemon({ env: serviceEnv, autoStart: true });
     },
-    async waitPaired(serviceEnv, timeoutMs) {
+    knownBrowserIds,
+    async connectedBrowsers(serviceEnv) {
       const { FaiBrowserClient } = await import('../client.js');
       const client = await FaiBrowserClient.connect({ env: serviceEnv, autoStart: false, clientName: 'launcher' });
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const status = await client.status().catch(() => null);
-        if (status?.extension?.connected) return true;
-        await new Promise(resolve => setTimeout(resolve, 500));
-      }
-      return false;
+      return (await client.status()).extension?.browsers ?? [];
+    },
+    async waitPaired(serviceEnv, timeoutMs, context) {
+      const { FaiBrowserClient } = await import('../client.js');
+      const client = await FaiBrowserClient.connect({ env: serviceEnv, autoStart: false, clientName: 'launcher' });
+      return waitForProfile(client, { ...context, timeoutMs });
     },
     ...overrides,
   };
+}
+
+/** Browser ids persisted by the service before this launch; an unreadable history cannot establish a new id. */
+export async function knownBrowserIds(env, platform) {
+  try {
+    const parsed = JSON.parse(await readFile(join(homePaths({ env, platform }).stateDir, 'browsers.json'), 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed) : null;
+  } catch (error) {
+    return error.code === 'ENOENT' ? [] : null;
+  }
+}
+
+/** A saved profile id is authoritative. Otherwise learn only one previously unknown Firefox connection. */
+export async function waitForProfile(client, { before, browserId, knownIds = [], timeoutMs,
+  settleMs = PAIR_SETTLE_MS, now = Date.now, pause = () => new Promise(resolve => setTimeout(resolve, 500)) }) {
+  const baseline = new Map((before ?? []).map(browser => [browser.id, browser]));
+  const excluded = new Set([...baseline.keys(), ...(knownIds ?? [])]);
+  const candidates = new Set();
+  const deadline = now() + timeoutMs;
+  let anotherConnected = false;
+  let candidateSince = null;
+  let profileGone = !baseline.has(browserId);
+  let live = [];
+  while (now() < deadline) {
+    const status = await client.status().catch(() => null);
+    live = status?.extension?.browsers ?? [];
+    anotherConnected = live.length > 0;
+    if (!live.some(browser => browser.id === browserId)) profileGone = true;
+    const profile = live.find(browser => browser.product === 'firefox' && browser.id === browserId);
+    const old = baseline.get(browserId);
+    if (profile && (profileGone || profile.connectedAt !== old?.connectedAt
+      || (profile.connectionId && profile.connectionId !== old?.connectionId))) {
+      return { browserId, anotherConnected };
+    }
+    if (!browserId && before !== null && knownIds !== null) {
+      for (const browser of live) {
+        if (browser.product === 'firefox' && !excluded.has(browser.id)) candidates.add(browser.id);
+      }
+      const candidate = candidates.size === 1
+        && live.find(browser => browser.product === 'firefox' && candidates.has(browser.id));
+      if (candidate) {
+        const observedAt = now();
+        candidateSince ??= observedAt;
+        if (observedAt < deadline && observedAt - candidateSince >= settleMs) {
+          return { browserId: candidate.id, anotherConnected };
+        }
+      } else {
+        candidateSince = null;
+      }
+    }
+    await pause();
+  }
+  // A second identity stays ambiguous even if it leaves. An unsettled candidate never wins at the deadline.
+  return { browserId: null, anotherConnected,
+    ...(!browserId && (candidates.size > 1 || (anotherConnected && knownIds === null)) ? { ambiguous: true } : {}) };
 }
 
 /** True for the Firefox the launcher downloaded into its own data directory. */
@@ -269,7 +326,7 @@ export async function launch(options = {}, deps = defaultDeps()) {
       `No usable Firefox found. Download official Firefox from Mozilla (download.mozilla.org) into ${paths.firefox}? It updates itself from Mozilla.`, false);
     if (!agreed) {
       throw new LaunchError('No usable Firefox', { code: 'no_firefox',
-        hint: 'Install Firefox from https://www.mozilla.org/firefox/ (on Linux the .tar.xz or your distribution\'s package, not Snap or Flatpak), or run fai-browser launch --download.' });
+        hint: `Install Firefox from https://www.mozilla.org/firefox/ (on Linux the .tar.xz or your distribution's package, not Snap or Flatpak), or run ${cliCommand({ env, platform })} launch --download.` });
     }
     const downloaded = await downloadFirefox({ dest: paths.firefox, platform, arch: deps.arch, lang: options.lang, fetch: deps.fetch,
       ...(deps.run ? { run: deps.run } : {}), log: line => out(`  ${line}`), requireSignature: options.requireSignature });
@@ -279,6 +336,8 @@ export async function launch(options = {}, deps = defaultDeps()) {
     if (!firefox) throw new LaunchError(`The downloaded Firefox is not usable at ${privateBinary(paths.firefox, platform)}`, { code: 'no_firefox' });
   }
   out(`Using ${describeFirefox(firefox)}.`);
+
+  const knownIds = await deps.knownBrowserIds(env, platform).catch(() => null);
 
   // 2. Pairing: secret, native host, service.
   if (await ensureSecret(env, platform)) out('Created the pairing secret (settings directory, mode 0600).');
@@ -315,28 +374,37 @@ export async function launch(options = {}, deps = defaultDeps()) {
     firefox: firefox.version?.version ?? 'ok', addon: installed.version, native: 'ok', service, profile: 'ok', profilePath: paths.profile });
   if (platform === 'linux' && options.desktop !== false && !options.fromDesktop) {
     const present = await exists(desktopEntryPath({ env, home }));
-    if (options.desktop || (!present && await deps.ask('Add "FAI Browser" to your applications menu?', true))) {
+    if (options.desktop || options.yes || (!present && await deps.ask('Add "FAI Browser" to your applications menu?', true))) {
       const entry = await installDesktopEntry({ env, home, dataDir: paths.data, execPath: deps.execPath });
       out(`Menu entry: ${entry.path}`);
     }
   }
 
+  const previous = await readJson(paths.state);
   const stateFile = { firefox: firefox.binary, firefoxVersion: firefox.version?.version ?? null, source: firefox.source,
-    addonId: GECKO_ID, addonVersion: installed.version, profile: paths.profile };
+    addonId: GECKO_ID, addonVersion: installed.version, profile: paths.profile, browserId: profileState.created ? null : previous?.browserId ?? null };
   await writeFile(paths.state, `${JSON.stringify(stateFile, null, 2)}\n`, { mode: 0o600 });
 
   // 6. Start Firefox.
+  const confirmPairing = deps.interactive && options.wait !== false && service === 'ok';
+  const before = confirmPairing ? await deps.connectedBrowsers(env).catch(() => null) : null;
   const command = firefoxCommand({ binary: firefox.binary, profile: paths.profile, url });
   const child = await deps.spawnBrowser(command, { env });
   out(`Started FAI Browser (Firefox, pid ${child.pid ?? '?'}).`);
 
   // 7. Pairing confirmation.
   let paired = null;
-  if (deps.interactive && options.wait !== false && service === 'ok') {
+  if (confirmPairing) {
     out('Waiting for the add-on to pair with the FAI service...');
-    paired = await deps.waitPaired(env, PAIR_WAIT_MS).catch(() => false);
+    const confirmation = await deps.waitPaired(env, PAIR_WAIT_MS, { before, knownIds, browserId: stateFile.browserId })
+      .catch(() => ({ browserId: null, anotherConnected: Boolean(before?.length) }));
+    paired = Boolean(confirmation.browserId);
+    if (paired) {
+      stateFile.browserId = confirmation.browserId;
+      await writeFile(paths.state, `${JSON.stringify(stateFile, null, 2)}\n`, { mode: 0o600 });
+    }
     out(paired ? 'Paired: the FAI Browser add-on is connected. Your agent can now ask for a tab.'
-      : 'Not paired yet. Click the FAI Browser button in Firefox and choose "Pair with the FAI service" (docs/guide/troubleshooting.md).');
+      : `${confirmation.ambiguous ? 'Cannot identify the FAI profile: the browser connections are ambiguous.' : confirmation.anotherConnected ? 'Another browser is connected, but the FAI profile is not yet.' : 'Not paired yet.'} Click the FAI Browser button in Firefox and choose "Pair with the FAI service" (docs/guide/troubleshooting.md).`);
   }
   return { status: 'started', plan, firefox, addon: installed, command, paired };
 }
@@ -359,7 +427,7 @@ export async function uninstallLauncher(options = {}, deps = defaultDeps()) {
   out('This removes:');
   out(`  ${paths.data}  (the FAI profile with its sign-ins, history and settings; FAI's own Firefox copy if any; the add-on file)`);
   if (targets.includes(desktop)) out(`  ${desktop}  (the "FAI Browser" menu entry)`);
-  out('It keeps your everyday Firefox, the FAI settings and the pairing helper (remove that with fai-browser uninstall-native).');
+  out(`It keeps your everyday Firefox, the FAI settings and the pairing helper (remove that with ${cliCommand({ env, platform })} uninstall-native).`);
   const agreed = options.yes || await deps.ask('Remove them?', false);
   if (!agreed) {
     out('Nothing removed.');

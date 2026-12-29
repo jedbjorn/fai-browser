@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // FAI Browser CLI: a thin client of the daemon (src/client.js auto-starts it). Stdout carries exactly one JSON line;
 // all diagnostics go to stderr. `--port` (or an options.json "port") always names the daemon port.
+import { cliCommand } from './cli-command.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { parseArgs, parseEnv } from 'node:util';
@@ -297,7 +298,7 @@ function clientConfigError(error) {
     code,
     who: code === 'unauthorized' || code === 'port_in_use' ? 'user' : 'host',
     hint: daemonProblem
-      ? 'Check `fai-browser daemon status` and `fai-browser daemon logs`; run npm run setup if the daemon is not '
+      ? `Check \`${cliCommand()} daemon status\` and \`${cliCommand()} daemon logs\`; run npm run setup if the daemon is not `
         + 'configured.'
       : 'Fix the request and retry.',
     extra: status ? { httpStatus: status } : undefined,
@@ -512,7 +513,7 @@ function untilNext(outcome, requestId, timeoutText, goneMs) {
       if (outcome.reason === 'daemon_gone') {
         return { kind: 'stop', text: `The FAI Browser daemon has not answered for ${Math.round(goneMs / 1000)} s, and `
           + `tab requests do not survive a daemon restart: request ${requestId} is gone. Tell the user (they can check `
-          + '`fai-browser daemon status`); request a tab again only if they still want this.' };
+          + `\`${cliCommand()} daemon status\`); request a tab again only if they still want this.` };
       }
       return { kind: 'stop', text: `The daemon no longer knows request ${requestId} (it may have restarted). Tell the `
         + 'user; request a tab again only if they still want this.' };

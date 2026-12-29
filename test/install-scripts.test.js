@@ -1,6 +1,6 @@
 // The installers: scripts/install.sh (macOS and Linux) run for real in its safe modes (check-only, reusing a checkout,
 // refusing a directory that is not one, bad options), and scripts/install.ps1 (Windows) checked statically and for its
-// refusal of an elevated window. No test here clones or downloads from the network, installs a package or runs setup.
+// refusal of an elevated window. No test here clones or downloads from the network, installs a package or runs real setup.
 // The Windows and macOS CI jobs run this file on those systems; the Windows job also runs install.ps1 end to end
 // (.github/workflows/ci.yml, "Installer (windows-latest)").
 import test from 'node:test';
@@ -92,21 +92,37 @@ test('install.sh refuses bad options with a readable message', { skip: POSIX_SKI
   assert.doesNotMatch(help.out, /^#/m);
 });
 
-test('install.sh reuses a FAI Browser checkout twice without cloning; setup waits for a terminal', { skip: POSIX_SKIP }, t => {
-  const dir = fakeCheckout(join(scratch(t), 'checkout'));
+test('install.sh --yes runs setup unattended and preserves its arguments on reuse', { skip: POSIX_SKIP }, t => {
+  const base = scratch(t);
+  const dir = fakeCheckout(join(base, 'checkout'));
+  writeFileSync(join(dir, 'scripts', 'setup.mjs'),
+    'console.log("SETUP ARGS " + JSON.stringify(process.argv.slice(2)));\n');
+  const env = cleanEnv({ HOME: base, FAI_HOME: join(base, 'state') });
   for (let round = 0; round < 2; round++) {
-    const run = sh(['--yes', '--dir', dir]);
+    const run = sh(['--yes', '--dir', dir, '--', '--no-firefox'], { env });
     assert.equal(run.status, 0, run.out);
-    assert.match(run.out, /a checkout already at .* \(reused\)/);
     assert.match(run.out, /Using the existing checkout at /);
-    assert.match(run.out, /Setup must run in a terminal/);
-    // Exit 0 (the checkout is done), and the last line says plainly that setup did not run.
-    assert.equal(run.out.trim().split('\n').at(-1), `SETUP NOT RUN (no terminal). Run it yourself in a terminal: cd '${dir}' && npm run setup`);
-    assert.doesNotMatch(run.out, /Cloning/);
+    assert.match(run.out, /SETUP ARGS \["--yes","--no-firefox"\]/);
+    assert.doesNotMatch(run.out, /Cloning|SETUP NOT RUN|Load the extension/);
   }
-  const noSetup = sh(['--yes', '--no-setup', '--dir', dir]);
+  const noSetup = sh(['--yes', '--no-setup', '--dir', dir], { env });
   assert.equal(noSetup.status, 0, noSetup.out);
   assert.match(noSetup.out, /Done \(--no-setup\)/);
+  assert.doesNotMatch(noSetup.out, /SETUP ARGS/);
+});
+
+test('install.sh reports incomplete setup with exit 2 when setup has no terminal without --yes', { skip: POSIX_SKIP }, t => {
+  const base = scratch(t);
+  const dir = fakeCheckout(join(base, 'checkout'));
+  // Bypass only the plan confirmation to reach setup without --yes and without a terminal.
+  const source = readFileSync(SH, 'utf8').replace('confirm \'Go ahead with this plan?\'', 'true');
+  const script = join(base, 'install.sh');
+  writeFileSync(script, source);
+  const run = spawnSync('/bin/sh', [script, '--dir', dir], {
+    env: cleanEnv({ HOME: base, FAI_HOME: join(base, 'state') }), encoding: 'utf8', timeout: 60_000,
+  });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.match(run.stdout, /SETUP NOT RUN/);
 });
 
 test('install.sh stops at a directory that is not a FAI Browser clone and leaves it alone', { skip: POSIX_SKIP }, t => {
@@ -189,7 +205,7 @@ test('install.sh: empty --tag= or --dir= is refused; without --yes it asks befor
 test('install.sh prints cd hints single-quoted: a pasted line expands no $, backtick or quote', { skip: POSIX_SKIP }, t => {
   const dir = fakeCheckout(join(scratch(t), "it's $HOME `id` dir"));
   const run = sh(['--yes', '--dir', dir]);
-  assert.equal(run.status, 0, run.out);
+  assert.equal(run.status, 1, run.out);
   const line = run.out.trim().split('\n').at(-1);
   const quoted = /cd ('.*') && npm run setup$/.exec(line)?.[1];
   assert.ok(quoted, line);
@@ -322,4 +338,14 @@ test('Windows installer streams setup output, preserves its exit code and closes
     assert.match(result.out, /Setup progress/);
     assert.ok(result.out.includes(`setup-exit: ${code}`), result.out);
   }
+});
+
+
+test('install.sh points Windows shells to the README PowerShell command', { skip: POSIX_SKIP }, t => {
+  const base = scratch(t);
+  writeFileSync(join(base, 'uname'), '#!/bin/sh\nprintf "%s\\n" MINGW64_NT\n', { mode: 0o755 });
+  const run = sh(['--check'], { env: cleanEnv({ HOME: base, FAI_HOME: join(base, 'state'),
+    PATH: `${base}${delimiter}${process.env.PATH}` }) });
+  assert.equal(run.status, 1, run.out);
+  assert.match(run.out, /PowerShell command in https:\/\/github.com\/jedbjorn\/fai-browser#windows/);
 });

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MCP_ENTRY, OPENCODE_PLUGIN_SOURCE, SKILL_SOURCE, TASKS_SOURCE, applyPlan, claudeAddCommandWindows, planInstall,
-  refreshUserSkills, stampedSkill, taskGuides } from '../src/install.js';
+  refreshUserSkills, runInstall, stampedSkill, taskGuides } from '../src/install.js';
 import { ALWAYS_LOAD_META, TOOLS } from '../src/mcp.js';
 
 const CLI = resolve(import.meta.dirname, '..', 'src', 'cli.js');
@@ -158,9 +158,10 @@ test('claude refuses JSONC and prints the snippet with exit 2', async t => {
   assert.equal(read(join(project, '.mcp.json')), original);
 });
 
-test('claude user scope prints remove then add-json and installs the skill in ~/.claude', async t => {
-  const { home, project, install } = await sandbox(t);
-  const result = install(['--host', 'claude', '--scope', 'user']);
+test('claude user scope registers through the CLI and installs the skill in ~/.claude', async t => {
+  const { root, home, project, install } = await sandbox(t);
+  const env = await fakeClaude(root);
+  const result = install(['--host', 'claude', '--scope', 'user'], env);
   assert.equal(result.code, 0, result.stderr);
   const entry = JSON.stringify({ type: 'stdio', command: NODE, args: [MCP_ENTRY] });
   if (process.platform === 'win32') {
@@ -169,18 +170,25 @@ test('claude user scope prints remove then add-json and installs the skill in ~/
   } else {
     assert.equal(result.json.command, 'claude mcp remove --scope user fai-browser 2>/dev/null; '
       + `claude mcp add-json --scope user fai-browser '${entry}'`);
-    assert.match(result.stderr, /claude mcp remove --scope user fai-browser 2>\/dev\/null; claude mcp add-json/);
+    assert.match(result.stderr, /every project/);
   }
   assert.ok(read(join(home, '.claude', 'skills', 'fai-browser', 'SKILL.md')).includes('name: fai-browser'));
   assert.deepEqual(readdirSync(project), []);
 });
 
 test('claude user scope re-install: the skill is unchanged and the command still removes the old entry first', async t => {
-  const { home, install } = await sandbox(t);
-  const first = install(['--host', 'claude', '--scope', 'user']);
+  const { root, home, install } = await sandbox(t);
+  const env = await fakeClaude(root);
+  const first = install(['--host', 'claude', '--scope', 'user'], env);
   assert.equal(first.code, 0, first.stderr);
-  // add-json refuses an existing name, so every printed command must remove first, including after --always-load.
-  const again = install(['--host', 'claude', '--scope', 'user', '--always-load']);
+  // add-json refuses an existing name, so every registration removes first, including after --always-load.
+  const again = install(['--host', 'claude', '--scope', 'user', '--always-load'], env);
+  if (process.platform === 'win32') {
+    // A batch shim cannot pass add-json's quotes; report the failure instead of silently omitting alwaysLoad.
+    assert.equal(again.code, 1, again.stderr);
+    assert.match(again.json.error.message, /Nothing changed/);
+    return;
+  }
   assert.equal(again.code, 0, again.stderr);
   const entry = JSON.stringify({ type: 'stdio', command: NODE, args: [MCP_ENTRY], alwaysLoad: true });
   assert.equal(again.json.command, 'claude mcp remove --scope user fai-browser 2>/dev/null; '
@@ -413,3 +421,45 @@ test('uninstall --host undoes the user-scope registrations and leaves foreign en
   // Nothing registered and no Claude Code on PATH: nothing to say.
   assert.deepEqual(await unregisterHost('claude', { home, env: {}, claudePath: null, run }), { host: 'claude', removed: [], kept: [join(home, '.claude', 'skills', 'fai-browser')] });
 });
+
+test('install defaults to user scope only from the package root and reports visibility', async t => {
+  const { home, project } = await sandbox(t);
+  const root = resolve(import.meta.dirname, '..');
+  for (const host of ['claude', 'codex', 'opencode']) {
+    for (const [cwd, scope, expected] of [[root, undefined, 'user'], [root, 'project', 'project'],
+      [project, undefined, 'project']]) {
+      let output = '';
+      const code = await runInstall({ host, scope, 'dry-run': true }, { cwd, home, env: {},
+        stdout: { write: text => { output += text; } }, stderr: { write() {} } });
+      assert.equal(code, 0, output);
+      const plan = JSON.parse(output);
+      assert.equal(plan.scope, expected, `${host}: ${cwd}, ${scope}`);
+      assert.ok(plan.notes.some(note => note.includes(expected === 'user' ? 'every project' : project === cwd ? project : root)));
+    }
+  }
+});
+
+test('install runs Claude user registration, including always-load, and reports a failed registration', async t => {
+  const { home, project } = await sandbox(t);
+  const calls = [];
+  let output = '';
+  const deps = { cwd: project, home, env: {}, claudePath: '/fake/claude',
+    run: (file, args) => calls.push([file, ...args]),
+    stdout: { write: text => { output += text; } }, stderr: { write() {} } };
+  assert.equal(await runInstall({ host: 'claude', scope: 'user', 'always-load': true }, deps), 0);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], ['/fake/claude', 'mcp', 'remove', '--scope', 'user', 'fai-browser']);
+  assert.equal(calls[1][2], 'add-json');
+  assert.equal(JSON.parse(calls[1].at(-1)).alwaysLoad, true);
+  output = '';
+  assert.equal(await runInstall({ host: 'claude', scope: 'user' }, { ...deps, claudePath: null }), 1);
+  assert.match(output, /Claude Code command not found/);
+});
+
+async function fakeClaude(root) {
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  const windows = process.platform === 'win32';
+  await writeFile(join(bin, windows ? 'claude.cmd' : 'claude'), windows ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  return { PATH: bin };
+}

@@ -77,12 +77,15 @@ test('an unreachable daemon is a tool error', async t => {
   });
   const home = await mkdtemp(join(tmpdir(), 'fai-mcp-empty-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const lonely = spawnMcp({ PATH: process.env.PATH, HOME: home, FAI_HOME: home,
+  const lonely = spawnMcp({ PATH: '', HOME: home, FAI_HOME: home,
     FAI_DAEMON_PORT: String(blocker.address().port), FAI_DAEMON_START_TIMEOUT_MS: '1500' });
   t.after(() => lonely.child.kill('SIGKILL'));
   await lonely.initialize();
   const unreachable = await lonely.callTool('fai_browser_status', {}, { timeoutMs: 15_000 });
   assert.equal(unreachable.isError, true);
   assert.match(mcpError(unreachable).code, /daemon_unreachable|port_in_use|timeout/);
+  const { cliCommand } = await import('../src/cli-command.js');
+  const command = cliCommand({ env: { PATH: '' } });
+  assert.ok(unreachable.content[0].text.includes(`${command} daemon status`), unreachable.content[0].text);
   await lonely.close();
 });

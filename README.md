@@ -185,7 +185,10 @@ exercised in CI yet: the CI runners already have both.
    also approve directly in the request modal.
 4. Restart your coding agent.
 
-To register an agent later: `node src/cli.js install --host claude|codex|opencode`.
+To register an agent later, run `node src/cli.js install --host claude|codex|opencode` from the FAI checkout.
+It registers the tools and skill for every project (Claude Code registration runs automatically). Outside this folder,
+the default is project scope; use `--scope user` for all projects or `--scope project` for an explicit local install.
+The command prints where the tools will be visible; restart the agent afterwards.
 
 ### Windows
 
@@ -307,7 +310,7 @@ retention](docs/REFERENCE.md#traces-and-retention).
 
 | | |
 |---|---|
-| **Coding agents** | Claude Code, Codex CLI and OpenCode via `node src/cli.js install --host claude\|codex\|opencode`, with invites and wakes for all three; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
+| **Coding agents** | Claude Code, Codex CLI and OpenCode via `node src/cli.js install --host claude\|codex\|opencode` (all projects when run from the FAI checkout; `--scope user` elsewhere), with invites and wakes for all three; any other MCP client through the stdio server `fai-browser-mcp` (no wakes) |
 | **Without MCP** | the CLI (`node src/cli.js`, one JSON line per command) and the SDK client (`FaiBrowserClient`) |
 | **Browser** | Firefox 140+ (the signed add-on); several installs can be paired at once; pairing by native messaging. Chromium browsers are not supported from v0.12.0. See [Browsers](#browsers) |
 
@@ -315,7 +318,7 @@ retention](docs/REFERENCE.md#traces-and-retention).
 
 | Browser | Status | Load | Tested |
 |---|---|---|---|
-| Firefox 140+ | Supported, with the gaps below | `node src/cli.js launch` (dedicated profile), or the signed `.xpi` from [Releases](https://github.com/jedbjorn/fai-browser/releases); for development `npm run build:firefox` and **Load Temporary Add-on** from `dist/firefox/` | headless Firefox 159 (`npm run smoke:firefox`), `web-ext lint` |
+| Firefox 140+ | Supported, with the gaps below | `node src/cli.js launch` (dedicated profile), or the signed `.xpi` from [Releases](https://github.com/jedbjorn/fai-browser/releases) | headless Firefox 159 (`npm run smoke:firefox`), `web-ext lint` |
 | Chrome, Chromium, Brave, Edge, Vivaldi | Not supported from v0.12.0. The Chromium extension code, its tests and pairing are still in the repository and will be removed later; nothing in them is maintained for users | | |
 | Firefox for Android, Safari | Not supported | | |
 

@@ -55,7 +55,7 @@ jobs:
       - run: npm run test:browserless -- --test-timeout=300000
 
   # The bootstrap installers on a throwaway runner, for real: check-only, a fresh clone of the latest release, a rerun
-  # that reuses it, and (macOS, under a pseudo-terminal, since setup refuses to run without one) the full setup of this
+  # that reuses it (both explicitly files-only), and (macOS, under a pseudo-terminal) the full setup of this
   # checkout against a private FAI_HOME and port. No npm ci: the installers need none. No browser.
   installer-macos:
     name: Installer (macos-latest)
@@ -91,20 +91,21 @@ jobs:
           # An unsigned package is refused.
           pkgbuild --nopayload --identifier org.example.unsigned --version 1 "$work/unsigned.pkg"
           if sh scripts/install.sh --verify-node-pkg "$work/unsigned.pkg"; then echo 'an unsigned package passed'; exit 1; fi
-      - name: Fresh clone of the latest release (setup waits for a terminal)
+      - name: Fresh clone of the latest release and reuse (files only)
         run: |
           set -eu
           dir="$RUNNER_TEMP/fai browser"
-          sh scripts/install.sh --yes --dir "$dir" | tee "$RUNNER_TEMP/first.txt"
-          grep -q 'Setup must run in a terminal' "$RUNNER_TEMP/first.txt"
+          sh scripts/install.sh --yes --no-setup --dir "$dir" | tee "$RUNNER_TEMP/first.txt"
+          grep -Fq 'Done (--no-setup)' "$RUNNER_TEMP/first.txt"
           tag="$(git -C "$dir" describe --tags --exact-match)"
           echo "checked out $tag"
           echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           test -z "$(git -C "$dir" status --porcelain)"
           node "$dir/src/cli.js" update --check | tee "$RUNNER_TEMP/update.json"
           grep -q '"installable":true' "$RUNNER_TEMP/update.json"
-          sh scripts/install.sh --yes --dir "$dir" | tee "$RUNNER_TEMP/second.txt"
+          sh scripts/install.sh --yes --no-setup --dir "$dir" | tee "$RUNNER_TEMP/second.txt"
           grep -q 'Using the existing checkout' "$RUNNER_TEMP/second.txt"
+          grep -Fq 'Done (--no-setup)' "$RUNNER_TEMP/second.txt"
       - name: Setup of this checkout through the installer, twice (pseudo-terminal)
         run: |
           set -eu

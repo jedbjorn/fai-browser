@@ -1227,6 +1227,8 @@ export interface BrowserInfo {
   transport: 'websocket' | 'longpoll' | 'none';
   connected: boolean;
   connectedAt: string | null;
+  /** Changes on each transport connection, including reconnects inside the disconnect grace period. */
+  connectionId?: string | null;
   lastSeen: string | null;
   /** The user's last approval, popup open or toolbar click in this browser; new requests go to the latest. */
   lastUsedAt: string | null;
@@ -1374,8 +1376,8 @@ export interface TabRequestBody {
   /** 60000-3600000; default 600000. */
   ttlMs?: number;
   /**
-   * Which paired browser the request opens in: a product the extension reports (firefox, chrome, chromium, edge,
-   * brave, ...), its name or a browser id from status. It must be connected (409 browser_not_connected names the
+   * Which paired browser the request opens in: Firefox (`firefox`), its name or a browser id from status.
+   * Firefox is the only supported browser. It must be connected (409 browser_not_connected names the
    * connected ones). Default: the browser the user used FAI in last.
    */
   browser?: string;
