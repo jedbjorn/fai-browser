@@ -125,7 +125,13 @@ async function main() {
       assert.deepEqual(command.slice(1, 4), ['--profile', paths.profile, '--no-remote']);
       assert.doesNotMatch(command.join(' '), /marionette|remote-debugging|headless/i);
       return (async () => {
-        assert.equal(await readFile(join(paths.profile, 'user.js'), 'utf8'), userJs());
+        // The profile prefs first, then only what the launcher adds for file saves: the download folder and, once the
+        // profile's browser is known, saving prints as PDF.
+        const written = await readFile(join(paths.profile, 'user.js'), 'utf8');
+        assert.ok(written.startsWith(userJs()), 'user.js begins with the profile prefs');
+        for (const line of written.slice(userJs().length).split('\n').filter(Boolean)) {
+          assert.match(line, /^user_pref\("(browser\.download\.|print[._])/, `unexpected pref in user.js: ${line}`);
+        }
         await appendFile(join(paths.profile, 'user.js'), `user_pref("marionette.port", ${marionettePort});\n`);
         firefox = spawn(command[0], [...command.slice(1), '--marionette'], {
           env: { ...launchEnv, MOZ_HEADLESS: '1', MOZ_CRASHREPORTER_DISABLE: '1', MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
