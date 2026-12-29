@@ -216,6 +216,71 @@ test('MCP: a Codex thread codex does not know is reported as a failed wake (the 
   assert.equal(failed.error.code, 'unknown_thread');
 });
 
+test('currentTab MCP: exclusive selector, first-call registration, approval returns the page in the same call', async t => {
+  const ctx = await setup(t, { socket: false, clientName: 'unknown-host' });
+  for (const extra of [{ origins: [ORIGIN] }, { allowedUrls: [ORIGIN] }, { inviteId: 'inv-abcd2345' }, { requestId: 'req_old' }]) {
+    const bad = await ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read it', ...extra });
+    assert.equal(bad.isError, true, text(bad));
+    assert.match(text(bad), /currentTab/);
+  }
+  const opening = ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read my current tab', task: 'Summarise', mode: 'read-only' });
+  const pending = await until(() => ctx.hub.published.at(-1)?.find(r => r.currentTab), 'current-tab request');
+  assert.equal(pending.owner.sessionId, ctx.session.sessionId);
+  assert.deepEqual(pending.origins, []);
+  assert.equal(pending.instruction, 'Summarise');
+  await ctx.hub.emit({ type: 'lease', requestId: pending.requestId, tabId: 7, origin: ORIGIN, level: 'read-only', browserId: 'b1' });
+  const result = await opening;
+  assert.ok(!result.isError, text(result));
+  assert.match(text(result), /TOP SECRET/);
+});
+
+test('currentTab MCP: timeout is opaque; late approval continues with observe, denial says not to ask again', async t => {
+  const ctx = await setup(t, { socket: false, env: { FAI_MCP_APPROVAL_WAIT_MS: '20' } });
+  const pending = await ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read the open page' });
+  const request = ctx.hub.published.at(-1).find(r => r.currentTab);
+  assert.ok(request);
+  for (const secret of [SECRET_TITLE, SECRET_TEXT, ORIGIN, '"tabId"', '"title"', '"url"', '"origins"']) {
+    assert.ok(!text(pending).includes(secret), text(pending));
+  }
+  await ctx.hub.emit({ type: 'lease', requestId: request.requestId, tabId: 7, origin: ORIGIN, level: 'read-only', browserId: 'b1' });
+  const observed = await ctx.mcp.callTool('fai_browser_observe', { requestId: request.requestId });
+  assert.match(text(observed), /TOP SECRET/);
+});
+
+test('currentTab MCP: denied request plainly says not to ask again unless the user does', async t => {
+  const ctx = await setup(t, { socket: false });
+  const opening = ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read it' });
+  const request = await until(() => ctx.hub.published.at(-1)?.find(r => r.currentTab), 'pending current-tab ask');
+  await ctx.hub.emit({ type: 'deny', requestId: request.requestId });
+  const denied = await opening;
+  assert.match(text(denied), /not ask again unless the user/);
+  const repeat = await ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read it' });
+  assert.equal(repeat.isError, true);
+  assert.match(text(repeat), /not ask again unless the user/);
+});
+
+test('review: currentTab false is absent on ordinary opens', async t => {
+  const ctx = await setup(t, { socket: false });
+  const opening = ctx.mcp.callTool('fai_browser_open', { currentTab: false, origins: [ORIGIN], reason: 'Read' });
+  const pending = await until(() => ctx.hub.published.at(-1)?.find(r => !r.currentTab), 'ordinary request');
+  await ctx.hub.emit({ type: 'lease', requestId: pending.requestId, tabId: 7, origin: ORIGIN, level: 'read-only' });
+  assert.ok(!(await opening).isError);
+});
+
+for (const reason of ['cannot_share', 'tab_changed', undefined]) test(`review2 A: open and wait agree for ${reason}`, async t => {
+  const ctx = await setup(t, { socket: false });
+  const opening = ctx.mcp.callTool('fai_browser_open', { currentTab: true, reason: 'Read' });
+  const pending = await until(() => ctx.hub.published.at(-1)?.find(r => r.currentTab), 'pending');
+  await ctx.hub.emit({ type: 'deny', requestId: pending.requestId, reason });
+  const opened = text(await opening);
+  const waited = text(await ctx.mcp.callTool('fai_browser_wait', { requestId: pending.requestId, maxMs: 0 }));
+  const expected = reason === 'cannot_share' ? 'The page the user has open cannot be shared. Ask the user to open it in a normal browser window or name the site.'
+    : reason === 'tab_changed' ? 'The page changed. Nothing was shared. Do not ask again unless the user asks you to.'
+    : 'FAI did not share a current tab. Do not ask again unless the user asks you to.';
+  assert.ok(opened.includes(expected), opened);
+  assert.ok(waited.includes(expected), waited);
+});
+
 // pi: the FAI pi extension registers the server with its socket (named after pi's pid, here this test process: the
 // server's parent), token and session id. A fake extension socket stands in for pi.
 test('MCP: pi registers with its extension socket, names its tools pi\'s way, and an acknowledged wake is delivered', { skip: WINDOWS }, async t => {

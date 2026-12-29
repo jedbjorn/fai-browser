@@ -165,7 +165,7 @@ Setup belongs to the user; agents must not read pairing files or run interactive
 `fai_browser_status`, `fai_browser_release`, `fai_browser_evidence` and `fai_browser_guide`
 ([The guide tool](#the-guide-tool)).
 
-- `fai_browser_open {origins, reason, task?, requestId?, mode?, suppliedText?, allowedUrls?, policy?,
+- `fai_browser_open {origins?, currentTab?, reason, task?, requestId?, mode?, suppliedText?, allowedUrls?, policy?,
   returnImages?}` requests the tab (or reuses a covering request), waits for approval within the call
   and returns the page. `task` is shown on the request and ranks the digest and the action listing;
   it never runs. The first `allowedUrls` entry is the page approval opens.
@@ -367,7 +367,7 @@ This is tab continuity, not verification that the file downloaded successfully.
 With that grant, `fai_browser_act {openTab: "https://approved.example/path"}` opens and follows an
 additional task tab, and page-created children on approved origins can join. The same mode and
 origin restrictions apply in every tab. At most eight task tabs belong to a request; unrelated
-personal tabs are never adopted unless the user invites the agent to one from the FAI popup ([Invites and wakes](#invites-and-wakes)). Task tabs share their window's one FAI group where browser grouping
+personal tabs are adopted only after the user invites the agent from the FAI popup or approves a current-tab request ([Invites and wakes](#invites-and-wakes)). Task tabs share their window's one FAI group where browser grouping
 is supported. Results list `tabs [{id: "t0", url, title, current?}]` (untrusted page text);
 `act {tab: "t1"}` switches only among that list. A child outside approved origins or without host
 access pauses the request (`child_tab`). A closed child returns control to another remaining task tab. A
@@ -980,6 +980,34 @@ with requestId req_… again (that is waiting, not a repeated call)." (a paused 
 where its Resume is); `maxMs: 0` on a `requestId` reads the state and always gets the full relay, and is never paused by an open
 approval ([The paused receipt](#the-paused-receipt)): it returns at once with the current state. The MCP server cannot tell a
 subagent's call from its main session's (they share one server), so the text names both.
+
+**Ask for the current tab.** When the user says “look at my current tab”, call
+`fai_browser_open {"currentTab": true, "reason": "Read the page you have open", "task": "Summarise the page"}`.
+Use this selector only when the user asks for their already-open page. It replaces `origins` and cannot be combined
+with `origins`, `allowedUrls`, `inviteId` or `requestId`; `reason`, `task` and the lowest needed `mode` work as usual.
+The MCP server registers the calling session before asking, including on its first tool call. No wake support,
+copy line or preliminary FAI command is needed. The browser FAI was last used in handles it, as for ordinary requests.
+
+The extension snapshots the active tab of its last-focused normal window **before** opening the request window.
+Private windows, non-http(s) pages, extension pages and missing windows cannot be offered. The window names the
+site, page title, asking agent and requested level, and says the agent is asking for the tab you have open. Your
+**Use** or **Act** click chooses the level, with nothing preselected; clicks during the first second are ignored.
+If another task would end, the card warns before the click. If the window is closed or cannot open, the toolbar popup offers the same choices and snapshot.
+No new tab opens. The extension rechecks the captured
+window, tab and origin at the click and again before binding; a changed page ends the request and tells the agent
+nothing was shared because the page changed. Screenshots retain their existing toolbar/site-access limits.
+
+Until the user acts, no address, origin, title, content, tab count or eligibility result reaches the caller. An ineligible
+candidate has one neutral sentence and a Close button. Close, or closing that window, tells the agent only that the
+page cannot be shared and to ask the user to open it in a normal window or name the site. Until that user action,
+eligibility stays local; an unanswered request expires normally. Denial or expiry tells the agent that FAI did not share
+a current tab and not to ask again unless the user does. One pending current-tab request per registered session is
+reused. Repeats leave an open window alone; after closing, it can reopen with the same snapshot at most once per minute. A request that ended without a lease starts a one-minute cooldown. It expires on the ordinary
+pending-request TTL (10 minutes by default). Only the asking session owns it, including results and evidence after
+approval. The open call waits up to 60 seconds and returns the page on approval; a later click follows the existing
+Approve/Resume continuation path. Ordinary requests have no added prompt or settle period. No browser permission is added.
+
+Current-tab requests are a Firefox feature. Chromium behavior is unchanged.
 
 **Invite agent.** In the toolbar popup on any normal http(s) tab, the **Invite an agent to this tab** card lists the
 live sessions (host · repo · last active). It says **Looking for agents…** without grant buttons until the first

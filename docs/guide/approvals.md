@@ -23,6 +23,18 @@ act. Existing grants never become Act automatically. Explicit lower API modes st
 For a request for `testing` on listed test origins, a separate test-only checkbox enables testing with Act;
 it is never selected automatically and adds no third normal approval button.
 
+When you ask a terminal agent to “look at my current tab”, its `currentTab: true` request opens a FAI window
+showing the page title, site, asking agent and requested level. **Use** or **Act** shares that existing tab at your
+chosen level. Neither is preselected, and clicks during the first second are ignored. The tab is captured before
+the window opens and checked again at approval; if it closes or leaves its site, nothing is shared. A warning names
+any existing task that your click would end. Private, internal and non-web tabs cannot be offered; the agent learns
+nothing about eligibility before your answer. This request always uses the window, including when ordinary request
+windows are disabled. Screenshots retain today's limits.
+Current-tab requests are a Firefox feature. Both Use and Act ask for exact-site access inside the click.
+Closing an eligible request window leaves the same card usable in the toolbar popup; a repeated ask can reopen it
+with the original snapshot at most once per minute. Repeats never refocus an open window or restart its settle period. An ineligible card offers only Close with a neutral sentence. Close or the user closing that
+window after the card was shown ends the request with the same generic message for every ineligible page.
+
 The task page can open automatically when that setting is enabled. Opening a page grants nothing: choose
 Use or Act in its request modal or the FAI Browser popup. The browser may then ask for site access.
 The modal names the level the agent asks for; its matching button and the popup's matching button say **asked for**,

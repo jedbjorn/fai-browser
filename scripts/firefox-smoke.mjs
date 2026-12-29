@@ -19,7 +19,7 @@
 // and the inherent untrusted-event, user-activation and Marionette-webdriver signals. Marionette drives only this
 // throwaway browser: the user's real profile never runs with a remote protocol.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -37,6 +37,13 @@ import { homePaths } from '../src/home.js';
 
 const root = resolve(import.meta.dirname, '..');
 const firefoxPath = process.env.FIREFOX_PATH || 'firefox';
+// Focused permission-boundary cases use the same disposable Marionette harness as the approval suite.
+if (process.argv.includes('--current-tab')) {
+  const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1',
+    '--test-name-pattern=current-tab request window', join(root, 'test/firefox-approve.test.js')],
+  { stdio: 'inherit', env: { ...process.env, FIREFOX_PATH: firefoxPath } });
+  process.exit(result.status ?? 1);
+}
 const scratch = await mkdtemp(join(tmpdir(), 'fai-firefox-smoke-'));
 const home = join(scratch, 'home');
 const faiHome = join(scratch, 'fai');

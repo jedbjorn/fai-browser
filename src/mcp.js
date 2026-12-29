@@ -11,6 +11,7 @@ export { INSTRUCTIONS, PI_INSTRUCTIONS } from './mcp-instructions.js';
 // No image is sent unless the host asks with returnImages; full detail stays in trace.json and behind evidence.
 //
 // Stdout carries protocol messages only. Diagnostics go to stderr and never contain tokens, secrets or page text.
+import { currentTabRefusal } from './current-tab.js';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -248,8 +249,9 @@ export const TOOLS = [
     name: 'fai_browser_open',
     title: 'Open a browser task',
     description: 'Request the user\'s tab for origins at a mode, wait for approval, and return the page: digest, '
-      + 'actions and revision. Nothing runs by itself. With requestId, reuses that tab.',
+      + 'actions and revision. currentTab: true asks for the page the user already has open, only when they ask for it. With requestId, reuses that tab.',
     inputSchema: objectSchema({
+      currentTab: { type: 'boolean', description: 'true only when the user asks for the page they already have open; replaces origins.' },
       origins: ORIGINS,
       reason: { ...REASON, description: 'One line shown to the user on the approval.' },
       task: TASK,
@@ -1122,6 +1124,7 @@ function nextForRequest(state, view, requestId, resume = undefined) {
         + (['child_tab', 'tab_changed'].includes(view?.stateReason) ? ' fai_browser_guide topic tabs explains this pause.' : ''),
       requestId, resume));
     default:
+      if (state === 'denied' && view?.currentTab) return nextStep('stop', currentTabRefusal(view.stateReason));
       if (state === 'denied') {
         return nextStep('stop', 'The user denied this tab request. Report that; ask again only if the user asks you to.');
       }
@@ -1892,6 +1895,7 @@ class McpServer {
   /** Create a tab request (POST /v1/requests) and remember it as owned and latest. */
   async createRequest(client, call, args) {
     const body = withoutUndefined({
+      currentTab: args.currentTab || undefined,
       origins: args.origins,
       mode: args.mode ?? 'read-only',
       reason: args.reason,
@@ -1937,6 +1941,10 @@ class McpServer {
    * given. Without origins an explicit or latest request is used as is, so the daemon reports its state.
    */
   async resolveRequest(client, call, args) {
+    if (args.currentTab === true) {
+      const created = await this.createRequest(client, call, args);
+      return { requestId: created.requestId, state: created.state, created };
+    }
     const candidate = args.requestId ?? this.lastRequestId;
     const origins = args.origins;
     let peekNamed = null;
@@ -2168,6 +2176,12 @@ class McpServer {
    * and allowed URLs stay with the request for every later observe and act (the daemon's standing terms).
    */
   async open(call, args, resolved = null) {
+    if (args.currentTab !== undefined && args.currentTab !== false) {
+      if (args.currentTab !== true || ['origins', 'allowedUrls', 'inviteId', 'requestId'].some(key => args[key] !== undefined)) {
+        throw new ToolError('invalid_params', 'currentTab must be true and cannot be combined with origins, allowedUrls, inviteId or requestId.');
+      }
+      if (!args.reason) throw new ToolError('invalid_params', 'currentTab needs reason (one line shown to the user).');
+    }
     const client = await this.client(call);
     if (args.inviteId && !resolved) {
       resolved = await this.joinInvite(client, call, args.inviteId);
