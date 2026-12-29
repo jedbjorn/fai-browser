@@ -267,7 +267,13 @@ test('Resume requires Review when any fact is cut or the request covers more sit
     if (change.stateReason) {
       await page.setViewportSize({ width: 160, height: 720 });
       await page.getByRole('button', { name: 'Review', exact: true }).waitFor();
-      assert.equal(await page.locator('.strip-phase').evaluate(node => node.scrollWidth > node.clientWidth), true);
+      // Which part gives way at this width depends on the fonts; some part of the line must be cut.
+      assert.equal(await page.locator('#strip-line').evaluate(line => line.scrollWidth > line.clientWidth
+        || [...line.children].some(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return node.scrollWidth > node.clientWidth || range.getBoundingClientRect().width > node.getBoundingClientRect().width + 0.001;
+        })), true);
     }
     assert.deepEqual(await page.locator('#strip-actions button').allTextContents(), ['Review', 'Stop']);
     await page.getByRole('button', { name: 'Review', exact: true }).click();

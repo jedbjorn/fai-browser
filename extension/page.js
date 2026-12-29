@@ -2228,7 +2228,7 @@
     // The submit button's own label classes count as they do for a click on it (a "Delete" button stays delete).
     const fromLabel = submitLabel ? labelClass(submitLabel) : null;
     const cls = formClass(form, search && !fromLabel ? 'Search' : submitLabel);
-    if (!submitter && !ordinaryForm(form) && (purchase || purchaseForm(form))) return severer(cls, 'purchase');
+    if (!submitter && purchaseForm(form)) return severer(cls, 'purchase');
     return fromLabel ? severer(fromLabel, cls) : cls;
   }
 
@@ -2918,8 +2918,9 @@
     if (risk.cls !== 'sign_in' && purchase && !exempt && next.cls !== 'purchase') {
       const form = el.form ?? el.closest('form');
       const navigation = form ? ordinaryForm(form) : navigationRegion(el);
-      const checkout = !navigation && (checkoutRegion(el)
-        || Boolean(form && purchasePage({ path: el.ownerDocument.location.pathname })));
+      // Only a checkout region turns every button into a purchase; elsewhere on the page the label decides, so a
+      // coupon, an address or a settings form keeps its own class.
+      const checkout = !navigation && checkoutRegion(el);
       if (region) region.value = navigation ? 'navigation' : checkout ? 'checkout' : null;
       if (names.some(name => purchaseControl(name, { checkout, navigation }))) next = { cls: 'purchase', gate: 'purchase' };
     }

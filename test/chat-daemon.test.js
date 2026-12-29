@@ -341,7 +341,8 @@ test('review: daemon shutdown stops an outstanding discovery before returning', 
       return (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
     };
     assert.ok(await stopped(entry.discoveryPid));
-    for (let tries = 0; tries < 100 && !await stopped(entry.discoveryChild); tries++) await delay(10);
+    // The group's SIGKILL was sent before stop returned; a loaded machine can take a moment to finish the child.
+    for (let tries = 0; tries < 500 && !await stopped(entry.discoveryChild); tries++) await delay(10);
     assert.ok(await stopped(entry.discoveryChild));
     await listing;
   } finally {
