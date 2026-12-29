@@ -560,7 +560,11 @@ export interface ActChoice {
   commits?: boolean;
   fills?: Array<{ actionId: string; text?: string }>;
   hover?: boolean;
-  /** Escape, Tab, Shift+Tab, arrows, Home, End, PageUp, PageDown, Space, Enter (a filled field's submit); Ctrl/Cmd+letter at full. */
+  /**
+   * Escape, Tab, Shift+Tab, arrows, Home, End, PageUp, PageDown, Space, Enter (a filled field's submit); Ctrl/Cmd+letter at full.
+   * Native parity is incomplete: fixture FINDINGs cover Tab focus ordering and editable arrow defaults
+   * (docs/REFERENCE.md, Detection, includes verification scopes). A dispatched key does not guarantee its native editing default.
+   */
   key?: string;
   url?: string;
   nav?: 'back' | 'forward' | 'reload';
@@ -1487,6 +1491,7 @@ export interface ActBody {
   commits?: boolean;
   fills?: Array<{ actionId: string; text?: string }>;
   hover?: boolean;
+  /** Named keys and current native-parity limits: ActChoice.key. */
   key?: string;
   url?: string;
   nav?: 'back' | 'forward' | 'reload';
