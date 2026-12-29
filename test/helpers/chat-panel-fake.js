@@ -12,6 +12,13 @@ export function installFakeChrome(scenario) {
     chats: [], transcripts: {}, agentReads: {}, sendError: null, agentSendError: null, reply: null, replyMs: 300,
     turnFailure: null, stuck: false, delays: {}, ...scenario,
   };
+  // Firefox serves multiple fixtures at one origin. Keep reload persistence within a fixture without letting a
+  // previous fixture's selected conversation change the opening view of the next one.
+  const storageScope = s.storageScope;
+  if (storageScope && sessionStorage.getItem('fai-panel-fake-scope') !== storageScope) {
+    sessionStorage.removeItem('fai-panel-fake-local');
+    sessionStorage.setItem('fai-panel-fake-scope', storageScope);
+  }
   const sent = [];
   const fail = (error, code) => ({ error, code });
   const files = new Map();
@@ -147,7 +154,9 @@ export function installFakeChrome(scenario) {
     storage: {
       local: { async get() { return { panelPollMs: s.pollMs, ...s.local,
         ...JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}') }; },
-        async set(value) { const saved = JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}');
+        async set(value) {
+          if (storageScope && sessionStorage.getItem('fai-panel-fake-scope') !== storageScope) return;
+          const saved = JSON.parse(sessionStorage.getItem('fai-panel-fake-local') ?? '{}');
           sessionStorage.setItem('fai-panel-fake-local', JSON.stringify({ ...saved, ...value })); } },
       session: { async get() { return {}; } },
       onChanged: { addListener() {} },
@@ -171,8 +180,11 @@ export function installFakeChrome(scenario) {
   };
 }
 
+const fixtureScopes = new WeakMap();
+let nextFixtureScope = 0;
 export function fakeChromeSource(scenario) {
-  return `(${installFakeChrome})(${JSON.stringify(scenario)});`;
+  if (!fixtureScopes.has(scenario)) fixtureScopes.set(scenario, String(++nextFixtureScope));
+  return `(${installFakeChrome})(${JSON.stringify({ ...scenario, storageScope: fixtureScopes.get(scenario) })});`;
 }
 
 // --- scenarios: the states of spec #84's design review, shared by the tests and the screenshot script ---------------
