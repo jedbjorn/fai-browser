@@ -25,6 +25,10 @@ it is never selected automatically and adds no third normal approval button.
 
 The task page can open automatically when that setting is enabled. Opening a page grants nothing: choose
 Use or Act in its request modal or the FAI Browser popup. The browser may then ask for site access.
+The modal names the level the agent asks for; its matching button and the popup's matching button say **asked for**,
+without being focused or selected. When several sites are requested, the modal lists every site and says the agent
+may move between them. Long descriptions scroll above the buttons. After a failed approval, keyboard focus returns
+to the button you pressed so Enter retries that choice.
 
 The modal's browser permission covers the exact scheme and host across all ports; the agent remains restricted to
 the approved origins and task tab(s). Access acquired for this approval is removed when no live task needs it;
