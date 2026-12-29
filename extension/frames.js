@@ -338,6 +338,10 @@
   function merge(tabId, top, read, unread) {
     const state = stateOf(tabId);
     const out = { ...top };
+    // A quiet top document says nothing about an approved child's popups. Missing hints (older scripts) keep
+    // the automatic stage enabled, as before; only a complete negative result can skip it.
+    const nuisanceHints = [top, ...read.map(item => item.observation)].map(item => item.nuisancePresent);
+    out.nuisancePresent = nuisanceHints.includes(true) ? true : nuisanceHints.every(hint => hint === false) ? false : undefined;
     const viewport = top.viewport;
     const frameBlocks = [];
     const frameControls = [];

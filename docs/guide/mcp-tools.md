@@ -204,6 +204,8 @@ a2  click "Place order" (asks the user) [purchase]
 
 `automatic` receipts report bounded necessary-only cookie choices and newsletter dismissal under the scope disclosed by new Use/Act approvals. `nuisancePending` names cases for the agent to handle; these receipts never verify task completion. Automatic changes return fresh choices and prevent replay of a previously selected action.
 
+On quiet pages, automatic handling skips extra page calls: observe uses 1 call and 1 full read instead of 3 of each (act retains its lightweight dispatch check). With a cookie banner, observe uses 3 calls, 2 full reads and 6 lightweight reads instead of 5 calls, 7 full and 1 lightweight; act uses 3 calls, 2 full and 7 lightweight instead of 5 calls, 7 full and 2 lightweight. Total cookie page walks are unchanged; clearing saves block, record and view extraction. Pages with popups still return the same receipts and fresh choices after an attempt; no additional observe call is needed before choosing from them.
+
 Trusted lines come first (`next`, status, `granted`, ids, revision, needs and warnings), then the page under the **untrusted page
 text** heading. `status` is `observed` for a page read, `acted` for an act that landed with nothing to check, else the runtime
 status. Verification appears as `status: completed (...), verified: true`. **Only `status: "completed"` with

@@ -2,6 +2,7 @@
 // one live agent session, a one-tap list with several, the level chips and the optional text, the copy line when the
 // wake fails, and nothing in the approval window. Plus the card's pure helpers.
 import test from 'node:test';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
@@ -18,15 +19,15 @@ test('invite card helpers: labels, the copy line and what each wake state says',
   assert.equal(agentLabel({ host: 'pi', repo: 'app' }), 'pi · app');
   assert.equal(joinLine('inv-abcd2345'), 'join FAI invite inv-abcd2345');
   const session = { host: 'claude', repo: 'fai-browser' };
-  assert.deepEqual(wakeLine({ state: 'open', session, wake: { state: 'queued' } }), { text: 'Waking Claude Code · fai-browser…', fallback: false });
+  assert.deepEqual(wakeLine({ state: 'open', session, wake: { state: 'queued' } }), { text: 'Waiting for Claude Code · fai-browser. Wake queued; no agent has joined yet.', fallback: false });
   assert.deepEqual(wakeLine({ state: 'open', session, wake: { state: 'delivered' } }),
-    { text: 'Sent to Claude Code · fai-browser. It should start in a moment.', fallback: 'soft' });
+    { text: 'Waiting for Claude Code · fai-browser. Wake sent; no agent has joined yet.', fallback: 'soft' });
   const failed = wakeLine({ state: 'open', session, wake: { state: 'failed', error: { message: 'crossSessionInbound is refuse' } } });
   assert.equal(failed.fallback, true);
   assert.match(failed.text, /Could not wake Claude Code · fai-browser \(crossSessionInbound is refuse\)/);
   // OpenCode's plugin only knows OpenCode accepted the prompt: "Sent", with the copy line, as for Claude Code.
   assert.deepEqual(wakeLine({ state: 'open', session: { host: 'opencode', repo: 'app' }, wake: { state: 'delivered' } }),
-    { text: 'Sent to OpenCode · app. It should start in a moment.', fallback: 'soft' });
+    { text: 'Waiting for OpenCode · app. Wake sent; no agent has joined yet.', fallback: 'soft' });
   assert.equal(wakeLine({ state: 'open', session: null, wake: { state: 'none' } }).fallback, true);
   assert.match(wakeLine({ state: 'joined', joinedBy: session, wake: { state: 'delivered' } }).text, /joined/);
 });
@@ -39,7 +40,7 @@ test.before(async () => {
 test.after(() => browser?.close());
 
 // popup.html with a fake chrome API: `agents` answers the session list; `invite` answers an active invited request.
-async function popup(t, { sessions, wake = 'queued', search = '', requests = [], permissions = null, allowSite = true }) {
+async function popup(t, { sessions, wake = 'queued', search = '', requests = [], permissions = null, allowSite = true, deferAgents = false, lastInvitedAgent = null, deferAccess = false, notice = null }) {
   const page = await browser.newPage({ viewport: { width: 400, height: 900 } });
   t.after(() => page.close());
   page.setDefaultTimeout(3000);
@@ -48,8 +49,13 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
     const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
     route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION), 'utf8') });
   });
-  await page.addInitScript(([sessions, wake, requests, permissions, allowSite]) => {
-    const local = { endpoint: 'http://127.0.0.1:4318', secret: 'x'.repeat(30), ...(permissions ? { permissions } : {}) };
+  await page.addInitScript(([sessions, wake, requests, permissions, allowSite, deferAgents, lastInvitedAgent, deferAccess, notice]) => {
+    let agentsReady = deferAgents ? new Promise(resolve => { globalThis.__resolveAgents = resolve; }) : Promise.resolve();
+    globalThis.__sessions = sessions;
+    const access = deferAccess ? new Promise(resolve => { globalThis.__resolveAccess = resolve; }) : Promise.resolve(allowSite);
+    const listeners = [];
+    globalThis.__emitStorage = changes => listeners.forEach(fn => fn(changes, 'session'));
+    const local = { lastInvitedAgent, endpoint: 'http://127.0.0.1:4318', secret: 'x'.repeat(30), ...(permissions ? { permissions } : {}) };
     globalThis.__sent = [];
     globalThis.__requests = requests;
     globalThis.__local = local;
@@ -60,20 +66,24 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
       storage: {
         local: { async get(keys) { return Object.fromEntries((keys ?? []).filter(k => k in local).map(k => [k, local[k]])); },
           async set(values) { Object.assign(local, values); } },
-        session: { async get() { return { requests: [], approvals: [], connection }; } },
-        onChanged: { addListener() {} },
+        session: { async get() { return { requests: [], approvals: [], connection, openNotice: notice };  } },
+        onChanged: { addListener(fn) { listeners.push(fn); } },
       },
       tabs: { async query() { return [{ id: 7, url: 'https://shop.example/cart', title: 'Cart' }]; } },
       commands: { async getAll() { return [{ name: '_execute_action', shortcut: 'Ctrl+Shift+Y' }]; } },
       action: { async getUserSettings() { return { isOnToolbar: true }; } },
-      permissions: { async request() { return allowSite; }, async contains() { return false; }, async remove() { return true; } },
+      permissions: { async request() { globalThis.__atPermission = __sent.slice(); return access; }, async contains() { return false; }, async remove() { return true; } },
       runtime: {
-        getManifest: () => ({ version: '0.5.1' }),
+        getManifest: () => ({ version: '0.5.1', ...(deferAccess ? { browser_specific_settings: { gecko: {} } } : {}) }),
         async sendMessage(message) {
           __sent.push(message);
-          if (message.type === 'agents') return { ...state(), agents: { sessions } };
+          if (message.type === 'agents') {
+            await agentsReady;
+            return { ...state(), agents: { sessions: __sessions } };
+          }
           if (message.type === 'invite') {
-            const session = sessions.find(item => item.sessionId === message.sessionId) ?? null;
+            if ((deferAccess || ['full', 'testing'].includes(message.level)) && !await access) return { error: 'Browser site access was not granted. Nothing was approved.' };
+            const session = __sessions.find(item => item.sessionId === message.sessionId) ?? null;
             globalThis.__session = { requestId: 'req_inv', tabId: 7, origin: 'https://shop.example', status: 'active', level: message.level, inviteId: 'inv-abcd2345' };
             globalThis.__requests = [{ requestId: 'req_inv', state: 'active', origins: ['https://shop.example'], mode: message.level,
               lease: { tabId: 7 }, invite: { inviteId: 'inv-abcd2345', state: 'open', level: message.level, origin: 'https://shop.example',
@@ -85,7 +95,7 @@ async function popup(t, { sessions, wake = 'queued', search = '', requests = [],
         },
       },
     };
-  }, [sessions, wake, requests, permissions, allowSite]);
+  }, [sessions, wake, requests, permissions, allowSite, deferAgents, lastInvitedAgent, deferAccess, notice]);
   await page.goto(`https://popup.test/popup.html${search}`);
   await page.waitForFunction(() => document.body.dataset.ready === '1');
   return page;
@@ -100,10 +110,10 @@ test('popup: one live session is one tap; Use explicitly grants read-only and th
   await page.fill('#invite .invite-text', 'Compare the two plans');
   await page.click('#invite .invite-agent[data-level=read-only]');
   await page.waitForSelector('#invite .invite-status');
-  const sent = await page.evaluate(() => __sent.filter(message => message.type === 'invite'));
+  const sent = await page.evaluate(() => __sent.filter(message => message.type === 'invite').map(({ intentId, ...message }) => message));
   assert.deepEqual(sent, [{ type: 'invite', sessionId: 'ses_1', level: 'read-only', text: 'Compare the two plans', automaticPopups: 'necessary-newsletter-v1',
     tabId: 7, origin: 'https://shop.example' }], 'the tab and origin the popup showed go along');
-  assert.match(await page.textContent('#invite .invite-line'), /^Sent to Claude Code · fai-browser\. It should start in a moment\.$/);
+  assert.match(await page.textContent('#invite .invite-line'), /^Waiting for Claude Code · fai-browser\. Wake sent; no agent has joined yet\.$/);
   assert.match(await page.textContent('#invite .invite-copy-text'), /^If it does not start, tell it: join FAI invite inv-abcd2345$/,
     'sent is not received: the copy line stays, softly');
 });
@@ -185,7 +195,7 @@ test('popup: denied browser site access cannot turn an Act invite into a single-
   await page.waitForSelector('#invite .invite-agent[data-level=full]');
   await page.click('#invite .invite-agent[data-level=full]');
   await page.waitForFunction(() => document.body.textContent.includes('Nothing was approved'));
-  assert.equal(await page.evaluate(() => __sent.some(message => message.type === 'invite')), false);
+  assert.equal(await page.evaluate(() => Boolean(globalThis.__session)), false);
 });
 
 // A FAI chat's automatic invite (spec #84 "The page beside the chat", acceptance 11): once its agent joined, the request
@@ -235,4 +245,133 @@ test('popup: a FAI chat\'s joined invite card shows the approved level, never "n
   assert.equal(await page.textContent('#invite .invite-status .card-label'), 'INVITED AGENT');
   assert.equal(await page.textContent('#invite .invite-status .request-age'), 'Act');
   assert.doesNotMatch(await page.textContent('#invite'), /null/);
+});
+
+
+test('popup: agent loading has no grant buttons; the first empty list enables the copy-line path', async t => {
+  const page = await popup(t, { sessions: [], deferAgents: true });
+  assert.equal(await page.textContent('.invite-loading'), 'Looking for agents…');
+  assert.equal(await page.locator('.invite-agent').count(), 0);
+  assert.doesNotMatch(await page.textContent('#invite'), /No agent session/);
+  await page.evaluate(() => __resolveAgents());
+  await page.waitForSelector('.invite-agent');
+  assert.match(await page.textContent('#invite'), /No agent session/);
+});
+
+test('popup: the agent list stays live and preserves typing and caret', async t => {
+  const page = await popup(t, { sessions: [CLAUDE] });
+  await page.waitForSelector('.invite-agent');
+  await page.fill('.invite-text', 'User words');
+  await page.evaluate(agent => { __sessions = [agent]; document.querySelector('.invite-text').setSelectionRange(2, 4); }, CODEX);
+  await page.waitForFunction(() => document.querySelector('.invite-row-name')?.textContent === 'Codex · shop', { timeout: 5000 });
+  assert.equal(await page.inputValue('.invite-text'), 'User words');
+  assert.deepEqual(await page.$eval('.invite-text', node => [document.activeElement === node, node.selectionStart, node.selectionEnd]), [true, 2, 4]);
+});
+
+test('popup: focus starts in the task field, except for a pending approval or an error', async t => {
+  const page = await popup(t, { sessions: [CLAUDE] });
+  assert.equal(await page.$eval('.invite-text', node => document.activeElement === node), true);
+  const pending = await popup(t, { sessions: [CLAUDE], requests: [{ requestId: 'req_pending', state: 'pending',
+    origins: ['https://shop.example'], mode: 'read-only', reason: 'Read', createdAt: new Date().toISOString() }] });
+  assert.equal(await pending.$eval('.invite-text', node => document.activeElement === node), false);
+  const error = await popup(t, { sessions: [CLAUDE], notice: { tabId: 7, message: 'A prior approval failed.' } });
+  assert.equal(await error.$eval('.invite-text', node => document.activeElement === node), false);
+});
+
+for (const gone of [false, true]) {
+  test(`popup: last invited agent sorts first by ${gone ? 'host and repo' : 'session id'} without changing the clicked grant`, async t => {
+    const page = await popup(t, { sessions: [CLAUDE, CODEX], lastInvitedAgent: { ...CODEX, sessionId: gone ? 'old-session' : CODEX.sessionId } });
+    await page.waitForSelector('.invite-agent');
+    assert.equal(await page.locator('.invite-row-name').first().textContent(), 'Codex · shop');
+    await page.click('.invite-agent[data-session-id=ses_1][data-level=read-only]');
+    await page.waitForSelector('.invite-status');
+    assert.deepEqual(await page.evaluate(() => [__sent.find(m => m.type === 'invite').sessionId, __sent.find(m => m.type === 'invite').level]), ['ses_1', 'read-only']);
+    assert.deepEqual(await page.evaluate(() => __local.lastInvitedAgent), { sessionId: CLAUDE.sessionId, host: CLAUDE.host, repo: CLAUDE.repo });
+    assert.equal(await page.evaluate(() => __local.inviteLevel), undefined);
+  });
+}
+
+test('popup: click intent precedes the permission prompt and holds the user text', async t => {
+  const page = await popup(t, { sessions: [CLAUDE], deferAccess: true });
+  await page.waitForSelector('.invite-agent');
+  await page.fill('.invite-text', 'Compare these plans');
+  await page.click('.invite-agent[data-level=read-only]');
+  await page.waitForFunction(() => __sent.some(m => m.type === 'invite'));
+  assert.equal(await page.locator('.invite-status').count(), 0);
+  assert.equal(await page.evaluate(() => __sent.find(m => m.type === 'invite').text), 'Compare these plans');
+  await page.evaluate(() => __resolveAccess(true));
+  await page.waitForSelector('.invite-status');
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'invite').length), 1);
+});
+
+test('popup: sent stays waiting, after 10 seconds the copy line is prominent, then joined follows live state', async t => {
+  const page = await popup(t, { sessions: [CLAUDE], wake: 'delivered' });
+  await page.clock.install();
+  await page.click('.invite-agent[data-level=read-only]');
+  await page.waitForSelector('.invite-status');
+  assert.equal(await page.textContent('#state-label'), 'Waiting');
+  assert.match(await page.textContent('#status'), /Waiting for Claude Code/);
+  await page.clock.fastForward(11000);
+  await page.waitForSelector('.invite-copy-prominent');
+  assert.match(await page.textContent('.invite-line'), /No agent has joined after 10 seconds/);
+  assert.match(await page.textContent('.invite-copy-text'), /^Tell your agent:/);
+  assert.equal(await page.evaluate(() => __sent.filter(m => m.type === 'invite').length), 1);
+  await page.evaluate(() => {
+    __requests[0].invite.state = 'joined';
+    __requests[0].invite.joinedBy = { host: 'claude', repo: 'fai-browser' };
+    __emitStorage({ requests: { newValue: __requests } });
+  });
+  await page.waitForFunction(() => document.querySelector('#state-label').textContent === 'Joined');
+  assert.match(await page.textContent('#status'), /joined this tab/);
+  assert.doesNotMatch(await page.textContent('#invite'), /works in this tab|task.*done/i);
+});
+
+
+test('popup: a non-ready session keeps its specific sentence through the worker cleaner', async t => {
+  const source = await readFile(new URL('../extension/background.js', import.meta.url), 'utf8');
+  const block = source.slice(source.indexOf("// The daemon's agent list as the popup may show it"), source.indexOf('function sessionView()'));
+  const cleaned = vm.runInNewContext(`${block}; cleanAgents(input)`, {
+    input: { sessions: [{ ...CODEX, wakeReason: 'codex_no_thread' }] },
+  });
+  const page = await popup(t, { sessions: JSON.parse(JSON.stringify(cleaned.sessions)) });
+  await page.waitForSelector('.invite-row');
+  assert.match(await page.textContent('.invite-row .field-help'), /Ask Codex to run any FAI command so FAI knows which conversation to wake/);
+  assert.doesNotMatch(await page.textContent('.invite-row .field-help'), /not ready:/);
+  assert.equal(await page.inputValue('.invite-text'), '', 'agent metadata never fills the user task field');
+});
+
+test('popup: a restored open invite says waiting even before the session view arrives', async t => {
+  const request = { ...CHAT_REQUEST, state: 'active', lease: { tabId: 7 },
+    invite: { ...CHAT_REQUEST.invite, automatic: false, level: 'read-only',
+      session: { host: 'claude', repo: 'app' }, wake: { state: 'sent' } } };
+  const page = await popup(t, { sessions: [CLAUDE], requests: [request] });
+  assert.equal(await page.textContent('#state-label'), 'Waiting');
+  assert.match(await page.textContent('#status'), /Waiting for Claude Code · app/);
+});
+
+for (const selector of ['.invite-agent[data-session-id=ses_1][data-level=read-only]', '.invite-agent[data-session-id=ses_1][data-level=full]', '#invite input[type=checkbox]', '.invite-copy-button', '.invite-cancel']) {
+  test(`review: live refresh preserves keyboard action identity ${selector}`, async t => {
+    const page = await popup(t, { sessions: [CLAUDE, CODEX], wake: 'delivered', permissions: { testingOrigins: ['https://shop.example'] } });
+    if (selector.includes('copy') || selector.includes('cancel')) {
+      await page.click('.invite-agent[data-session-id=ses_1][data-level=read-only]');
+      await page.waitForSelector('.invite-status');
+    }
+    await page.focus(selector);
+    await page.evaluate(() => { __sessions.reverse(); });
+    await page.waitForTimeout(2300);
+    assert.equal(await page.$eval(selector, node => document.activeElement === node), true);
+  });
+}
+
+
+test('prompt revision: the popup announces overlapping access before asking and exempts only its own click', async t => {
+  const page = await popup(t, { sessions: [CLAUDE], deferAccess: true });
+  await page.click('.invite-agent[data-level=read-only]');
+  const calls = await page.evaluate(() => __atPermission);
+  const invite = calls.find(item => item.type === 'invite');
+  const begin = calls.find(item => item.type === 'site_access_begin');
+  assert.deepEqual(begin.patterns, ['https://shop.example/*']);
+  assert.equal(begin.intentId, invite.intentId);
+  await page.evaluate(() => __resolveAccess(true));
+  await page.waitForSelector('.invite-status');
 });

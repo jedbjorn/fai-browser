@@ -59,8 +59,8 @@ test('claude registration: add-json for a program, plain `mcp add` arguments for
   assert.throws(() => batchCommandLine('claude.cmd', ['{"a":1}']), /through cmd\.exe safely/);
   const calls = [];
   const exec = (file, args, options) => calls.push({ file, args, shell: options.shell ?? false });
-  commandRunner({ platform: 'win32', exec })('C:\\npm\\claude.cmd', ['mcp', 'list']);
-  commandRunner({ platform: 'win32', exec })('C:\\bin\\claude.exe', ['mcp', 'list']);
+  commandRunner({ platform: 'win32', env: {}, exec })('C:\\npm\\claude.cmd', ['mcp', 'list']);
+  commandRunner({ platform: 'win32', env: {}, exec })('C:\\bin\\claude.exe', ['mcp', 'list']);
   assert.deepEqual(calls, [{ file: '"C:\\npm\\claude.cmd" "mcp" "list"', args: [], shell: true },
     { file: 'C:\\bin\\claude.exe', args: ['mcp', 'list'], shell: false }]);
   // The command printed for a Windows user is plain `claude mcp add` lines, quoted for PowerShell and cmd alike.
@@ -248,5 +248,22 @@ test('native messaging registry values on GitHub\'s Windows runner: written unde
   for (const browser of written.browsers) {
     assert.throws(() => execFileSync('reg', ['query', browser.registry, '/ve'], { stdio: 'ignore', windowsHide: true }),
       `${browser.registry} is gone`);
+  }
+});
+
+
+test('Windows batch shell selection honors ComSpec and SystemRoot without altering native execution', () => {
+  for (const env of [{ ComSpec: 'D:\\Windows\\cmd.exe', PATH: '' },
+    { SystemRoot: 'D:\\Windows', PATH: 'D:\\fake-bin' }, { comspec: 'D:\\cmd.exe', PATH: '' }]) {
+    const calls = [];
+    const run = commandRunner({ platform: 'win32', env, exec: (file, args, options) => calls.push({file,args,options}) });
+    run('D:\\npm bin\\claude.cmd', ['mcp', 'add', '--scope', 'user', SERVER_NAME, '--', 'D:\\node.exe', 'D:\\fai\\mcp.js']);
+    assert.equal(calls[0].options.shell, env.ComSpec || env.comspec || 'D:\\Windows\\System32\\cmd.exe');
+    assert.equal(calls[0].options.env, env);
+    assert.throws(() => run('D:\\claude.cmd', ['100%']), /safely/);
+    assert.equal(calls.length, 1);
+    run('D:\\claude.exe', ['mcp', 'add-json', '{"alwaysLoad":true}']);
+    assert.equal(calls[1].options.shell, undefined);
+    assert.deepEqual(calls[1].args, ['mcp', 'add-json', '{"alwaysLoad":true}']);
   }
 });

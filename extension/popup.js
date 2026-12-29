@@ -86,6 +86,8 @@ let pendingChoice = null;
 let closing = false;
 // "Invite agent" (extension/invite-card.js), mounted once the current tab is known.
 let invitePanel = null;
+let inviteFocusBlocked = false;
+let inviteFocusReady = false;
 
 const STATUS_TEXT = {
   active: "The agent is using its tab. Close that tab's window or press Stop to end it.",
@@ -100,15 +102,22 @@ let stateText = null;
 const showingNote = () => status.textContent !== stateText;
 function showState(state, { keepText = false } = {}) {
   view.status = state;
+  // The stored requests can arrive before the worker's session reply when the popup is reopened.
+  const invite = (view.session?.inviteId ? view.requests.find(item => item.requestId === view.session.requestId)
+    : view.requests.find(item => item.state === 'active' && item.invite && here(item)))?.invite;
+  const invited = state === 'active' && (view.session?.inviteId || invite);
+  const waiting = invited && invite?.state !== 'joined';
   const testing = state === 'active' && view.session?.level === 'testing';
   stateLabel.dataset.state = testing ? 'testing' : state === 'active' ? 'active' : state === 'paused' ? 'paused' : 'idle';
-  stateLabel.textContent = testing ? 'TEST SITE' : {
+  stateLabel.textContent = invited ? waiting ? 'Waiting' : 'Joined' : testing ? 'TEST SITE' : {
     active: 'In use',
     paused: 'Paused',
     stopped: 'Stopped',
   }[state] ?? (paired ? 'Ready' : 'Setup needed');
   if (!keepText) {
-    status.textContent = STATUS_TEXT[state]
+    status.textContent = invited ? waiting
+      ? `Waiting for ${invite?.session ? agentLabel(invite.session) : 'your agent'}. No agent has joined yet.`
+      : 'The agent joined this tab.' : STATUS_TEXT[state]
       ?? (paired ? state || 'Waiting for an agent request. Its page opens in a new tab.' : '');
     stateText = status.textContent;
   }
@@ -762,6 +771,8 @@ function applyState(state) {
   if (state.connection) view.connection = state.connection;
   if (Array.isArray(state.requests)) view.requests = state.requests;
   if (state.status) showState(state.status);
+  else if (view.status === 'active' && (view.session?.inviteId
+    || view.requests.some(item => item.state === 'active' && item.invite && here(item)))) showState(view.status, { keepText: showingNote() });
   else render();
 }
 
@@ -796,6 +807,7 @@ try {
   applyState({ requests: shared.requests ?? [], connection: shared.connection ?? null });
   // A tab whose arm was refused or ended: say what happened here.
   if (currentTabId !== null && shared.openNotice?.tabId === currentTabId) {
+    inviteFocusBlocked = true;
     status.textContent = typeof shared.openNotice.message === 'string' ? shared.openNotice.message : OPEN_ARMED;
   }
 } catch {
@@ -1060,10 +1072,12 @@ allSitesButton.addEventListener('click', () => ignoreError(toggleAllSites(!allSi
 setupAllSites.addEventListener('click', () => ignoreError(toggleAllSites(true)));
 ignoreError(renderAllSites());
 
-// "Invite agent": the tab the user is on, for a live agent session (one tap), at the level last chosen for invites.
+// "Invite agent": the tab the user is on, at the explicit level clicked on the agent's row.
 invitePanel = mountInvite({
   root: document.getElementById('invite'),
   context: () => ({ connected: Boolean(view.connection?.connected), currentOrigin, currentTabId, windowMode,
+    focusReady: inviteFocusReady, canFocus: !inviteFocusBlocked && !approvalPending && !showingNote()
+      && document.getElementById('approvals').hidden && !(view.requests ?? []).some(item => item.state === 'pending' || item.ask),
     testingOrigins: permissions.testingOrigins, session: view.session, requests: view.requests, here }),
   onState: applyState,
   say: text => { status.textContent = text; },
@@ -1071,6 +1085,7 @@ invitePanel = mountInvite({
 
 // Opening the popup connects a paired worker that is not connected yet, and refreshes the view (and the agent list).
 chrome.runtime.sendMessage({ type: 'connect' }).then(state => {
+  inviteFocusReady = true;
   applyState(state);
   invitePanel.refresh();
 }, () => {});

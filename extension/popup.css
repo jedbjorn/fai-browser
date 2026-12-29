@@ -162,6 +162,8 @@ body.arm-page[data-level="testing"] .level-select { border-color: var(--danger);
 .invite-where { margin: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
 .invite-line { margin: 6px 0 0; }
 .invite-copy { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.invite-copy-prominent { padding: 10px; border: 1px solid currentColor; border-radius: 6px; }
+.invite-copy-prominent .invite-copy-text { font-weight: 600; }
 .invite-copy-text { flex: 1; min-width: 0; margin: 0; font-size: 12px; }
 .invite-join { user-select: all; overflow-wrap: anywhere; }
 .invite-copy-button { min-width: 72px; min-height: 32px; }
