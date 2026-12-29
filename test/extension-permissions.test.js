@@ -120,8 +120,8 @@ async function popup(t, { local = {}, requests = [], state = {}, tabUrl = 'http:
   page.setDefaultTimeout(3000);
   await page.route('https://popup.test/**', async route => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
-    route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION), 'utf8') });
+    const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.png') ? 'image/png' : 'text/html';
+    route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION)) });
   });
   await page.addInitScript(([local, requests, state, tabUrl, allowSite, held, pinned, connected]) => {
     const listeners = [];
@@ -213,7 +213,19 @@ test('popup: empty storage offers exactly Use and Act without level or tab selec
   assert.equal(await count(page, '#default-level, #tab-mode, .request-card .level-select'), 0);
   assert.equal(await page.$eval('#testing-empty', node => node.hidden), false);
   assert.deepEqual(await options(page), ['read-only', 'full']);
-  assert.deepEqual(await page.$$eval('.approve-request', nodes => nodes.map(node => node.textContent)), ['Use', 'Act']);
+  assert.deepEqual(await page.$$eval('.approve-request', nodes => nodes.map(node => node.textContent)), ['Use (asked for)', 'Act']);
+});
+
+test('popup: the requested approval is marked without focus or preselection, including legacy and testing requests', async t => {
+  for (const mode of ['read-only', 'full', 'reversible', 'interactive', 'testing']) {
+    const page = await popup(t, { requests: [request(['http://localhost:3000'], mode)],
+      local: { ...PAIRED, permissions: { testingOrigins: ['http://localhost:3000'] } } });
+    const marked = mode === 'read-only' ? 'read-only' : 'full';
+    assert.deepEqual(await page.$$eval('.approve-request', nodes => nodes.filter(node => node.querySelector('.asked-note')).map(node => node.dataset.level)), [marked], mode);
+    assert.equal(await page.evaluate(() => document.activeElement.matches('.approve-request')), false, mode);
+    assert.equal(await page.locator('.approve-request[aria-pressed=true], .approve-request[aria-selected=true]').count(), 0);
+    if (mode === 'testing') assert.equal(await page.isChecked('.request-level input[type=checkbox]'), false);
+  }
 });
 
 test('popup: testing environments persist and the obsolete default selector is absent', async t => {
@@ -574,7 +586,7 @@ test('approval window: no current tab; the card opens the request\'s page and th
   assert.equal(await page.evaluate(() => __tabQueries), 0, 'its own extension tab is never the current tab');
   assert.equal(await page.$eval('.tab-card .card-label', node => node.textContent), 'AGENT REQUEST');
   const button = await page.$('.approve-request[data-level=read-only]');
-  assert.equal(await button.textContent(), 'Use');
+  assert.equal(await button.textContent(), 'Use (asked for)');
   assert.equal(await page.evaluate(() => __closed), 0);
   await button.click();
   await page.waitForFunction(() => __closed > 0);
@@ -600,8 +612,8 @@ test('popup: a new request comes first, apart from paused tasks, with distinct l
       .map(button => ({ text: button.textContent, primary: button.classList.contains('primary-button') })) })));
   assert.deepEqual(cards.map(card => card.id), ['req_new', 'req_paused'], 'the new request first; the stale one is not a top-level card');
   assert.deepEqual(cards.map(card => card.label), ['NEW TAB REQUEST', 'PAUSED TASK']);
-  assert.deepEqual(cards[0].buttons[0], { text: 'Use', primary: true });
-  assert.deepEqual(cards[1].buttons[0], { text: 'Use', primary: true }, 'resumes use the same direct approvals');
+  assert.deepEqual(cards[0].buttons[0], { text: 'Use (asked for)', primary: true });
+  assert.deepEqual(cards[1].buttons[0], { text: 'Use (asked for)', primary: true }, 'resumes use the same direct approvals');
   assert.deepEqual(await page.$$eval('#request-list > .request-section', nodes => nodes.map(node => node.textContent)),
     ['WAITING FOR YOUR APPROVAL', 'PAUSED TASKS']);
   assert.match(await page.$eval('[data-request-id="req_paused"] .pause-reason', node => node.textContent), /opened a new tab or window/);
@@ -1060,8 +1072,8 @@ async function armPage(t, { arms, requests = [], permissions = null, tabId = 9, 
   page.setDefaultTimeout(3000);
   await page.route('https://popup.test/**', async route => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
-    route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION), 'utf8') });
+    const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.png') ? 'image/png' : 'text/html';
+    route.fulfill({ contentType: type, body: await readFile(new URL(file, EXTENSION)) });
   });
   await page.addInitScript(([arms, requests, permissions, pinned, holdPrepare, held, holdContains]) => {
     const listeners = [];
@@ -1137,12 +1149,76 @@ const ARM = { tabId: 9, requestId: 'req_1', level: 'reversible', scope: 'origin'
   groupId: null, promptWindowId: 31 };
 const ARM_REQUEST = { ...request(['https://shop.example.com'], 'reversible'), url: 'https://shop.example.com/cart', client: 'Codex' };
 
+for (const mode of ['read-only', 'full']) {
+  test(`arm.html: single-site ${mode} names and marks the requested approval without focusing it`, async t => {
+    const page = await armPage(t, { arms: [ARM], requests: [{ ...ARM_REQUEST, mode }], viewport: { width: 440, height: 400 } });
+    await page.waitForFunction(() => !document.querySelector('#approve').disabled);
+    if (process.env.FAI_APPROVAL_SCREENSHOTS) await page.screenshot({ path: `${process.env.FAI_APPROVAL_SCREENSHOTS}/single-site-${mode}.png` });
+    assert.match(await page.textContent('#requested-level'), mode === 'read-only' ? /^Asks for: Use.*read and navigate/ : /^Asks for: Act.*save, send, submit/);
+    assert.deepEqual(await page.$$eval('.arm-actions button', nodes => nodes.filter(node => node.querySelector('.asked-note:not([hidden])')).map(node => node.id)), [mode === 'read-only' ? 'approve' : 'act']);
+    assert.equal(await page.evaluate(() => document.activeElement.id), '');
+    assert.equal(await page.locator('#sites').isVisible(), false);
+    const description = await computedDescription(page, 'main');
+    assert.match(description, mode === 'read-only' ? /Asks for: Use/ : /Asks for: Act/);
+    assert.doesNotMatch(description, /may move between these sites/);
+    assert.equal(await page.locator('#requested-level[aria-live], #sites[aria-live], #site-help[aria-live]').count(), 0);
+  });
+}
+
+test('arm.html: three-site Act names every approved site even when browser access is already held', async t => {
+  const origins = ['https://shop.example.com', 'https://docs.example.com', 'https://mail.example.com'];
+  const page = await armPage(t, { arms: [ARM], requests: [{ ...ARM_REQUEST, mode: 'full', origins }],
+    held: origins.map(origin => `${origin}/*`), viewport: { width: 440, height: 400 } });
+  await page.waitForFunction(() => !document.querySelector('#act').disabled);
+  if (process.env.FAI_APPROVAL_SCREENSHOTS) await page.screenshot({ path: `${process.env.FAI_APPROVAL_SCREENSHOTS}/three-site-full.png` });
+  assert.equal(await page.textContent('#sites'), `Sites: ${origins.join(', ')}`);
+  assert.match(await page.textContent('#site-help'), /may move between these sites/);
+  assert.match(await computedDescription(page, 'main'), /https:\/\/mail.example.com/);
+});
+
+test('arm.html: long site lists and request text wrap in the small light window while buttons stay in view', async t => {
+  const origins = Array.from({ length: 10 }, (_, i) => `https://${'long-site-name-'.repeat(7)}${i}.example.com`);
+  const text = '<img src=x onerror=alert(1)>'.repeat(8);
+  const page = await armPage(t, { arms: [ARM], requests: [{ ...ARM_REQUEST, mode: 'full', origins, reason: text, client: text }],
+    pinned: false, viewport: { width: 440, height: 400 } });
+  assert.equal(await page.locator('#sites').textContent(), `Sites: ${origins.join(', ')}`);
+  assert.equal(await page.locator('#detail img').count(), 0, 'request fields stay plain text');
+  assert.equal(await page.$eval('html', node => getComputedStyle(node).colorScheme), 'light');
+  const layout = await page.evaluate(() => ({
+    wraps: document.querySelector('#sites').scrollWidth <= document.querySelector('#sites').clientWidth,
+    scrolls: document.querySelector('.arm-description').scrollHeight > document.querySelector('.arm-description').clientHeight,
+    buttonsVisible: [...document.querySelectorAll('.arm-actions button')].every(node => {
+      const box = node.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
+    }),
+  }));
+  assert.deepEqual(layout, { wraps: true, scrolls: true, buttonsVisible: true });
+});
+
+test('arm.html: failed Use and Act attempts restore the same button through re-preparation and Enter retries that choice', async t => {
+  for (const [button, level] of [['approve', 'read-only'], ['act', 'full']]) {
+    const page = await armPage(t, { arms: [ARM], requests: [ARM_REQUEST] });
+    await page.waitForFunction(() => !document.querySelector('#act').disabled);
+    await page.evaluate(() => { __access = false; __holdPrepare = true; });
+    await page.click(`#${button}`);
+    await page.waitForFunction(() => /not granted/.test(document.querySelector('#status').textContent));
+    assert.equal(await page.evaluate(() => document.activeElement.id), button);
+    await page.waitForFunction(() => typeof __releasePrepare === 'function');
+    await page.evaluate(() => { __access = true; __holdPrepare = false; __releasePrepare(); });
+    await page.waitForFunction(key => __prepares[key] > 1, `${ARM.requestId}-${ARM.at}`);
+    assert.equal(await page.evaluate(() => document.activeElement.id), button, 'preparation must not switch focus to Use');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => __closed > 0);
+    assert.deepEqual(await page.evaluate(() => __sent.filter(message => message.type === 'arm_approve').map(message => message.level)), [level, level]);
+  }
+});
+
 test('arm.html offers exactly Use and Act with no selector or automatic approval', async t => {
   const page = await armPage(t, { arms: [ARM], requests: [ARM_REQUEST] });
   assert.match(await page.textContent('#detail'), /Codex asks for shop\.example\.com/);
   assert.equal(await count(page, 'select'), 0);
-  assert.equal(await page.textContent('#approve'), 'Use');
-  assert.equal(await page.textContent('#act'), 'Act');
+  assert.equal(await page.textContent('#use-label'), 'Use');
+  assert.match(await page.locator('#act').innerText(), /Act\s+\(asked for\)/);
   assert.equal(await page.$eval('#testing-choice', node => node.hidden), true);
   assert.equal(await page.evaluate(() => __sent.some(message => message.type === 'arm_approve')), false);
 });
@@ -1332,7 +1408,7 @@ test('popup: the privacy note names where page text goes', async t => {
 test('arm.html Approve requests exact host permission in the click gesture, then confirms the armed tab', async t => {
   const page = await armPage(t, { arms: [ARM], requests: [ARM_REQUEST] });
   await page.waitForFunction(() => !document.querySelector('#approve').disabled);
-  assert.equal(await page.locator('#approve').textContent(), 'Use');
+  assert.equal(await page.locator('#use-label').textContent(), 'Use');
   assert.equal(await page.evaluate(() => document.activeElement.id), '', 'approval is not focused automatically');
   await page.locator('#approve').focus();
   await page.keyboard.press('Enter');
@@ -1472,7 +1548,7 @@ test('arm.html: while Chrome asks for site access the window says so in view, an
   });
   await page.click('#approve');
   await page.waitForFunction(() => /Waiting for browser site access/.test(document.querySelector('#status').textContent));
-  assert.equal(await page.$eval('#approve', node => node.textContent), 'Approving…');
+  assert.equal(await page.$eval('#use-label', node => node.textContent), 'Approving…');
   const visible = await page.$eval('#status', node => {
     const box = node.getBoundingClientRect();
     return box.top >= 0 && box.bottom <= innerHeight + 1 ? true : JSON.stringify({ top: box.top, bottom: box.bottom, innerHeight });

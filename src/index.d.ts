@@ -1366,8 +1366,10 @@ export interface TabRequestBody {
   /**
    * 1-10 entries: exact http(s) origins without a path, or domain roots "https://*.example.com" (https, every
    * subdomain of a registrable domain; never a public suffix such as "https://*.co.uk").
+   * The request modal lists every site when there is more than one, including sites the browser already permits.
    */
   origins: string[];
+  /** Requested level, named in the approval UI; its matching Use/Act button is marked, never preselected. */
   mode?: AccessMode;
   /** 1-200 characters. */
   reason: string;

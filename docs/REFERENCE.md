@@ -1627,8 +1627,13 @@ before the user's click.
 - **Open and arm.** The popup sends `open` (`requestId`, `level`, `scope`). The worker opens the start URL in a new active tab in the most recently focused normal, non-private window (`chrome.tabs.create`) and *arms* that tab: `{ tabId, requestId, level, scope, patterns, client, at }`, kept in memory and in `chrome.storage.session.armedTabs`, so a restarted worker keeps it. If that window is unavailable, another normal, non-private window is used; if none is available or it closes during creation, a normal window is created. The task tab joins its window's one FAI group when the browser supports groups ([Tab mark](#approval-window-and-tab-mark)), titled `FAI ?` while any tab in it waits for approval. Switching to another tab in the same window pauses the session, since screenshots and the active-tab check require the leased tab to be active. The task tab is not closed when the session ends. No lease is made and the agent gets nothing yet.
 - **Armed tab.** The waiting task tab has a `?` badge and sits in its window's FAI group (`FAI ?`). Opening the page does not lease it. The toolbar exposes Use and Act just like the request modal; choosing one checks the current request, tab and site before granting access. A page still loading or outside the request’s origins is not approved.
 - **Prompt window.** Each opened task tab gets `arm.html?tab=<tabId>` in a 440×430 popup next to its normal window.
-  It names the client, host and reason and offers direct **Use** and **Act** approval buttons
+  It names the client, start host, reason and requested level and offers direct **Use** and **Act** approval buttons
   and **Deny this request**. Use means one tab and reading/navigation; Act means multiple task tabs and actions.
+  The matching button says **asked for**, as in the toolbar popup; neither choice is focused or selected automatically.
+  A request for several sites lists every origin using the card's site descriptions and says the agent may move between
+  them, even when the browser already holds access. These lines belong to the window's accessible description.
+  Long descriptions and site lists wrap and scroll above the buttons, which stay in view. A failed approval returns
+  keyboard focus to the button pressed, including after the worker prepares a fresh approval, so Enter retries that choice.
   Testing requires the explicit test-only checkbox, a testing request and listed test origins.
   Before enabling Approve, the worker prepares a tab/request/timestamp-bound permission intent. The click calls
   `permissions.request` synchronously for the task tab's host and, in the same prompt, up to 10 other exact origins of
