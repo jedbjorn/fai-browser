@@ -207,7 +207,7 @@ already paired. It adds a **FAI Browser** Start menu entry and the `fai-browser`
 3. Later: open FAI Browser from the Start menu (it starts the FAI service by itself).
 
 Setup's closing line names the apps registered and asks you to restart them. Claude's **Code tab**, Codex in the
-ChatGPT app, and OpenCode Desktop 1.19 to 1.x use the same wake channels as their CLIs; ordinary Claude and ChatGPT
+ChatGPT app, and OpenCode Desktop 1.19+ (including 2.x) use the same wake channels as their CLIs; ordinary Claude and ChatGPT
 chat are excluded. Codex wakes need the standalone Codex CLI (`npm install -g @openai/codex`), even for the app, and a
 first FAI call to name the thread. Existing OpenCode `opencode.jsonc` needs the printed manual config/plugin step;
 setup preserves it and says OpenCode was not auto-registered. The popup's fixed wake-reason sentence explains missing

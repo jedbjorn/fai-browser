@@ -17,7 +17,7 @@ export const WAKE_REASON_TEXT = Object.freeze({
   codex_no_thread: 'Ask Codex to run any FAI command so FAI knows which conversation to wake.',
   codex_no_queue: 'Update the Codex command to a version with queue support so FAI can wake it.',
   opencode_no_plugin: 'Install the FAI OpenCode plugin and run any FAI command so FAI can wake this session.',
-  opencode_version: 'Use OpenCode 1.19 or later in the 1.x series so FAI can wake it.',
+  opencode_version: 'Use OpenCode 1.19 or later (2.x included) so FAI can wake it.',
   opencode_channel_unbound: 'Let OpenCode start FAI directly so FAI can wake this session.',
   unknown_host: 'FAI cannot wake this agent host; paste the invite line into your agent.',
 });

@@ -184,7 +184,7 @@ server acts on each wake once, at most 4 from one poll and 12 a minute, and neve
 version from its background loop. Runs and observes of an invited tab (their results, traces and screenshots) are the
 joining session's alone, also from disk after the request is gone.
 
-**OpenCode's plugin.** OpenCode (1.19 to 1.x) offers no channel an MCP server can use to start a turn, so
+**OpenCode's plugin.** OpenCode (1.19+ and 2.x) offers no channel an MCP server can use to start a turn, so
 `install --host opencode` installs a small FAI plugin (`plugins/fai-browser.js`) that OpenCode loads at startup; FAI
 installs it only on that command (or setup's OpenCode registration), and only replaces a file there that carries its
 marker. The plugin runs inside OpenCode with OpenCode's own rights: it has no dependencies, never throws out of a hook,

@@ -139,7 +139,7 @@ export class AgentSession {
     const note = this.chatBound ? null : this.host === 'claude' && !claudeSocket(this.env, { ppid: this.ppid, clientInfo: this.clientInfo })
       ? 'no messaging socket of its own (Claude Code 2.1.224+, not --bare, the MCP server started by Claude Code itself)'
       : this.host === 'opencode' && (!this.opencodeVersion || !opencodeChannel(this.env, { ppid: this.ppid }))
-        ? 'no FAI plugin channel (install --host opencode, OpenCode 1.19 to 1.x, not --pure, the MCP server started by OpenCode itself)'
+        ? 'no FAI plugin channel (install --host opencode, OpenCode 1.19+, not --pure, the MCP server started by OpenCode itself)'
         : this.held ? 'waiting: the daemon runs another version' : null;
     return { sessionId: this.sessionId, host: this.host, repo: this.repo, wake: this.capability,
       wakeReason: this.wakeReason, ...(note ? { note } : {}) };
