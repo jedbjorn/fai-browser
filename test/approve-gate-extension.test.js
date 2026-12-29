@@ -162,7 +162,7 @@ const ORDINARY_FORMS = [
     NAME + '<label>Email <input type="email"></label><label>Message <textarea></textarea></label>', 'Continue', 'Name']),
   ...['main', 'footer', 'aside'].flatMap(region => [
     ['search ' + region, region, 'role="search"', '<label>Query <input type="search" value="example"></label>', 'Search', 'Query'],
-    ['filter ' + region, region, 'id="filter"', '<label>Category <input value="example"></label><select aria-label="Sort"><option>Recent</option></select>', 'Filter', 'Category'],
+    ['filter ' + region, region, 'id="filter"', '<label>Category <input type="search" value="example"></label><select aria-label="Sort"><option>Recent</option></select>', 'Filter', 'Category'],
   ]),
 ];
 
@@ -752,4 +752,64 @@ test('footer Subscribe keeps its purchase class and accepts the matching approva
   assert.equal(info.cls, 'purchase');
   assert.deepEqual(await execute(page, button.id, o.revision, { approval: { target: button.id, cls: info.cls, labelHash: info.labelHash } }), { ok: true });
   assert.equal(await page.evaluate(() => window.sent), true);
+});
+
+const FORM_SCOPE_CASES = [
+  ['order search', '<form action="/your-orders/search"><input type="search" name="search" aria-label="Value" value="Example"><button>Search orders</button></form>', 'Search orders', 'submit_safe'],
+  ['contact order reference', '<form id="contact" action="/contact"><input name="order_number" aria-label="Value" value="Example"><textarea></textarea><button>Send</button></form>', 'Send', 'submit'],
+  ['order list filter', '<form id="orders-filter"><input type="search" aria-label="Value" value="Example"><select><option>Recent</option></select><button>Filter</button></form>', 'Filter', 'submit_safe'],
+];
+for (const [name, markup, label, expected] of FORM_SCOPE_CASES) {
+  for (const checkout of [false, true]) {
+    test(`form scope: ${name}, checkout=${checkout}`, async t => {
+      const page = await load(t, checkout ? '/checkout' : '/account', markup.replace('<form', '<form onsubmit="event.preventDefault();window.sent=true"'));
+      const o = await observe(page);
+      assert.equal(byLabel(o, label).risk, checkout ? 'purchase' : 'submit');
+      assert.equal(byLabel(o, 'Value').enter, checkout ? 'purchase' : expected);
+      const caps = !checkout && expected === 'submit_safe' ? [...REVERSIBLE, 'submit_safe'] : FULL;
+      assert.equal((await execute(page, byLabel(o, label).id, o.revision, { allow: caps })).code, checkout ? 'blocked_risky' : undefined);
+      const next = await observe(page);
+      assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Value').id }, next.revision, caps)).code, checkout ? 'blocked_risky' : undefined);
+      assert.equal(await page.evaluate(() => window.sent === true), !checkout);
+    });
+  }
+}
+for (const attrs of ['', 'id="search"', 'id="filter"', 'role="search"']) {
+  test(`address finder is not a search form: ${attrs}`, async t => {
+    const page = await load(t, '/checkout', `<form ${attrs} onsubmit="event.preventDefault();window.sent=true"><input type="email"><input type="tel"><input type="search" placeholder="Find your address" aria-label="Value" value="Example"><input name="city"><button>Confirm</button></form>`);
+    const o = await observe(page);
+    assert.equal(byLabel(o, 'Confirm').risk, 'purchase');
+    assert.notEqual(byLabel(o, 'Confirm').region, 'navigation');
+    assert.equal(byLabel(o, 'Value').enter, 'purchase');
+    assert.equal((await execute(page, byLabel(o, 'Confirm').id, o.revision)).code, 'blocked_risky');
+    assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Value').id }, o.revision)).code, 'blocked_risky');
+    assert.equal(await page.evaluate(() => window.sent === true), false);
+  });
+}
+test('border-top footer preserves newsletter exemption', async t => {
+  const page = await load(t, '/checkout', '<footer class="border-top"><form id="newsletter" novalidate onsubmit="event.preventDefault();window.sent=true"><input type="email" aria-label="Value" value="Example"><button>Continue</button></form></footer>');
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Continue').risk, 'submit');
+  assert.equal(byLabel(o, 'Continue').region, 'navigation');
+  assert.equal(byLabel(o, 'Value').enter, 'submit');
+  assert.deepEqual(await execute(page, byLabel(o, 'Continue').id, o.revision), { ok: true });
+  const next = await observe(page);
+  assert.deepEqual(await keyAction(page, { type: 'submit_field', target: byLabel(next, 'Value').id }, next.revision), { ok: true });
+});
+
+test('order references in a checkout frame stay held on a non-purchase parent', async t => {
+  const page = await loadPurchaseForm(t, '/account', '<form id="contact" action="/contact" onsubmit="event.preventDefault();window.sent=true"><input name="order_number" aria-label="Value" value="Example"><textarea></textarea><button>Send</button></form>', true);
+  await page.frames()[1].evaluate(() => history.replaceState(null, '', '/checkout'));
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Send').risk, 'purchase');
+  assert.equal(byLabel(o, 'Value').enter, 'purchase');
+  assert.equal((await execute(page, byLabel(o, 'Send').id, o.revision)).code, 'blocked_risky');
+  assert.equal((await keyAction(page, { type: 'submit_field', target: byLabel(o, 'Value').id }, o.revision)).code, 'blocked_risky');
+});
+
+test('newsletter exemptions still reject order references away from checkout', async t => {
+  const page = await load(t, '/account', '<footer><form id="newsletter"><input type="hidden" name="order_id"><input type="email" aria-label="Value" value="Example"><button>Continue</button></form></footer>');
+  const o = await observe(page);
+  assert.equal(byLabel(o, 'Continue').risk, 'purchase');
+  assert.equal(byLabel(o, 'Value').enter, 'purchase');
 });
