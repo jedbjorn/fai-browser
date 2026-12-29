@@ -7204,9 +7204,50 @@
         const prototype = el.tagName === 'INPUT' ? realm.HTMLInputElement.prototype : realm.HTMLTextAreaElement.prototype;
         // Use the native setter so framework-controlled inputs (React etc.) see the change.
         const setValue = () => {
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          const before = el.value;
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true }))) {
+            if (!el.isConnected || el.value !== before || Array.from(value).length < 2) return false;
+            // A per-key filter may refuse only the bulk shape. Build a replacement from individually accepted
+            // characters, retaining number intermediates that the value setter cannot yet represent.
+            try {
+              el.select();
+            } catch {
+              // No selection API on this input type.
+            }
+            let text = '';
+            let changed = false;
+            for (const ch of value) {
+              if (!el.isConnected) break;
+              const prior = el.value;
+              const edit = { ...init, inputType: ch === '\n' ? 'insertLineBreak' : 'insertText', data: ch === '\n' ? null : ch };
+              if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...edit, cancelable: true }))) {
+                if (el.value !== prior) text = el.value;
+                continue;
+              }
+              if (!el.isConnected) break;
+              if (el.value !== prior) text = el.value;
+              text += ch;
+              Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, text);
+              const written = el.value;
+              try {
+                el.setSelectionRange(written.length, written.length);
+              } catch {
+                // No selection API on this input type.
+              }
+              el.dispatchEvent(new realm.InputEvent('input', edit));
+              if (el.value !== written) text = el.value;
+              changed = true;
+            }
+            if (changed) el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+            return changed;
+          }
+          if (!el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed key by key (input.js, which reads the value back and corrects it once); the plain set when the field
         // does not show the text afterwards.
@@ -7225,9 +7266,50 @@
         refuseLineBreak(el, action.text);
         const realm = el.ownerDocument.defaultView ?? window;
         const setSecret = () => {
-          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          const before = el.value;
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true }))) {
+            if (!el.isConnected || el.value !== before || Array.from(value).length < 2) return false;
+            // A per-key filter may refuse only the bulk shape. Build a replacement from individually accepted
+            // characters, retaining number intermediates that the value setter cannot yet represent.
+            try {
+              el.select();
+            } catch {
+              // No selection API on this input type.
+            }
+            let text = '';
+            let changed = false;
+            for (const ch of value) {
+              if (!el.isConnected) break;
+              const prior = el.value;
+              const edit = { ...init, inputType: ch === '\n' ? 'insertLineBreak' : 'insertText', data: ch === '\n' ? null : ch };
+              if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...edit, cancelable: true }))) {
+                if (el.value !== prior) text = el.value;
+                continue;
+              }
+              if (!el.isConnected) break;
+              if (el.value !== prior) text = el.value;
+              text += ch;
+              Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, text);
+              const written = el.value;
+              try {
+                el.setSelectionRange(written.length, written.length);
+              } catch {
+                // No selection API on this input type.
+              }
+              el.dispatchEvent(new realm.InputEvent('input', edit));
+              if (el.value !== written) text = el.value;
+              changed = true;
+            }
+            if (changed) el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+            return changed;
+          }
+          if (!el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed like any fill (input.js; sign-in pages watch their key events most), the plain set as the fallback. The
         // rhythm is planned blind (`secret`): its timing, and so inputMs, depend on the value's length only.

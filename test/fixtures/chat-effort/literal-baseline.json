@@ -8,7 +8,8 @@
     "none": 1
   },
   "extension/input.js": {
-    "none": 3
+    "none": 3,
+    "off": 1
   },
   "extension/invite-card.js": {
     "none": 2
