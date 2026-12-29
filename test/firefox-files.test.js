@@ -251,7 +251,8 @@ async function receiptPermission(ctx,allow){
       ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(window);return true;`);
       await open();
       let answered=false;
-      for(let i=0;i<80 && !answered;i++){
+      // Up to 15 s: the toolbar popup and Firefox's prompt take several seconds to appear on a loaded runner.
+      for(let i=0;i<300 && !answered;i++){
         await ctx.chrome(`const b=document.querySelector('browser[webextension-view-type="popup"]');
           b?.messageManager.loadFrameScript('data:,'+encodeURIComponent('const b=content.document.getElementById("download-receipts"); content.document.getElementById("advanced").open=true; if(content.document.readyState==="complete" && b && !b.disabled && !content.receiptClicked){content.receiptClicked=true; const h=content.windowUtils.setHandlingUserInput(true);try{b.click();}finally{h.destruct();}}'),false);return true;`);
         answered=await ctx.chrome(`const n=PopupNotifications.getNotification('addon-webext-permissions');if(!n)return false;
