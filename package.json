@@ -58,6 +58,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 --test-timeout=600000 test/*.test.js",
     "test:browserless": "node scripts/test-browserless.mjs",
+    "test:prepush": "npm run test:browserless -- --test-timeout=300000 && node scripts/secret-scan.mjs --baseline",
     "setup": "node scripts/setup.mjs",
     "launch": "node src/cli.js launch",
     "start": "node src/cli.js",

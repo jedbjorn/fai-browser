@@ -1,0 +1,72 @@
+name: Retry CI runner shortages
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-ci-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # No checkout, artifacts or PR-supplied scripts in this privileged workflow. An empty step list and no runner
+      # also rule out a test printing the same annotation. Unknown failures and unreadable annotations stop here.
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const event = context.payload.workflow_run;
+            const params = { owner, repo, run_id: event.id };
+            const current = async () => (await github.rest.actions.getWorkflowRun(params)).data;
+            const eligible = run => run.name === 'CI' && run.path === '.github/workflows/ci.yml' &&
+              run.status === 'completed' && ['failure', 'cancelled'].includes(run.conclusion) &&
+              Number.isInteger(run.run_attempt) && run.run_attempt >= 1 && run.run_attempt < 3 &&
+              run.run_attempt === event.run_attempt;
+            if (!eligible(await current())) {
+              core.info('No retry: the run changed, succeeded or exhausted its two retries.');
+              return;
+            }
+            // Latest includes successful jobs retained from earlier attempts; all pages matter for mixed failures.
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun,
+              { ...params, filter: 'latest', per_page: 100 });
+            const failed = jobs.filter(job => ['failure', 'cancelled'].includes(job.conclusion));
+            if (!failed.length || jobs.some(job => job.status !== 'completed' ||
+                !['success', 'skipped', 'neutral', 'failure', 'cancelled'].includes(job.conclusion))) {
+              core.info('No retry: no failed jobs, or an unfinished/unknown failure.');
+              return;
+            }
+            const message = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+            for (const job of failed) {
+              if (!Array.isArray(job.steps) || job.steps.length || job.runner_name || job.runner_id) {
+                core.info('No retry: a failed job acquired a runner or has steps.');
+                return;
+              }
+              const checkId = job.check_run_url?.match(/\/check-runs\/(\d+)$/)?.[1];
+              if (!checkId) return;
+              const annotations = await github.paginate(github.rest.checks.listAnnotations,
+                { owner, repo, check_run_id: Number(checkId), per_page: 100 });
+              const errors = annotations.filter(item => item.annotation_level === 'failure');
+              if (!errors.length || errors.some(item => item.message.trim() !== message)) {
+                core.info('No retry: a failed job lacks the sole runner-not-acquired failure.');
+                return;
+              }
+            }
+            // Recheck immediately before the write, in case a maintainer already retried this attempt.
+            if (!eligible(await current())) return;
+            // One request retries the validated failures together. Individual job requests create separate attempts
+            // and cannot safely retry two shortages together. CI jobs have no dependent jobs to restart.
+            await github.rest.actions.reRunWorkflowFailedJobs(params);
+            core.info(`Requested retry ${event.run_attempt} of 2 for ${failed.length} unacquired jobs.`);

@@ -23,7 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  firefox:
+    uses: ./.github/workflows/firefox.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref_name }}
+
   release:
+    needs: firefox
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

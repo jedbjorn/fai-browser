@@ -14,6 +14,7 @@
 ## Checklist
 
 - [ ] Tests added or updated; I ran the affected test files (memory-capped, see CONTRIBUTING.md)
+- [ ] Before pushing, I ran `npm run test:prepush` (browserless suite and baseline secret scan); any baseline updates follow review of new findings
 - [ ] `npm test` is green, or the failures are explained below
 - [ ] Docs updated: `docs/REFERENCE.md`, `docs/guide/`, `CHANGELOG.md`, `src/index.d.ts` as needed
 - [ ] If I touched a byte-copied block (`<secret-rules>`, `<site-match>`, guardrail patterns, level table), I synced the copies and the drift tests pass
