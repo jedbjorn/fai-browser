@@ -70,7 +70,7 @@ export function wakeLine(invite, waitingSince = Date.parse(invite?.createdAt ?? 
   // "Sent", not "received": Claude Code's socket answers nothing, not even to a refused or held message (checked on
   // 2.1.319), so a delivered wake only means the message was written. The copy line stays one tap away.
   if (wake === 'delivered' && invite.wake.detail === 'handed') {
-    return { text: `Waiting for ${who}. Pi has the input; its turn is not confirmed yet.`, fallback: 'soft' };
+    return { text: `Sent to ${who}. Pi has the input; its turn is not confirmed yet.`, fallback: 'soft' };
   }
   if (wake === 'delivered' || wake === 'skipped') return { text: `Waiting for ${who}. Wake sent; no agent has joined yet.`, fallback: 'soft' };
   if (wake === 'failed') {
