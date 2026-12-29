@@ -816,6 +816,11 @@ an inbound message does: `hold` keeps it for the user to accept, `refuse` drops 
 `bypassPermissions` may refuse senders that are not its own children. FAI only ever writes from the MCP server, the
 session's own child, and never to another session's socket. A Codex session is listed as "not ready: ask it to run any
 FAI command" until its first tool call; the server instructions ask Codex to call `fai_browser_status` once early.
+The pi socket lives in `$XDG_RUNTIME_DIR` when that is a private directory, else the temp directory or `/tmp` (the
+path must stay under 100 bytes); its directory is `0700`, it is removed when the pi session ends, and a session start
+sweeps directories left by pi processes that no longer run. On a new, resumed or forked pi session pi restarts the
+server, which registers again with the new session's socket. pi was checked in RPC mode only (`test/pi-host.test.js`);
+the interactive TUI path is the same API but has not been exercised by FAI's tests.
 
 **Codex on Windows.** Install the CLI with `npm install -g @openai/codex` (ask your agent to help), then restart the
 app. Lookup checks `FAI_CODEX_BIN`, a `codex.exe` on PATH, then npm's `@openai/codex-win32-<arch>` platform package

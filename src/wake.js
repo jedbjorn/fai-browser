@@ -19,15 +19,16 @@ import { execFile, execFileSync } from 'node:child_process';
 import { connect } from 'node:net';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { ENV as PI_ENV, checkWakeText, encodeWake, piToolName, socketPathOk } from './pi-wake.js';
 import { findOnPath } from './install.js';
 
 // fai-chat: this server runs inside a FAI chat turn the daemon started and bound to its chat (spec #84): the daemon
 // wakes the chat with a new turn, so the agent may end its turn as with any other wake.
-export const WAKE_CAPABILITIES = Object.freeze(['claude-socket', 'codex-queue', 'opencode-plugin', 'fai-chat', 'none']);
+export const WAKE_CAPABILITIES = Object.freeze(['claude-socket', 'codex-queue', 'opencode-plugin', 'pi-socket', 'fai-chat', 'none']);
 export const WAKE_REASONS = Object.freeze(['ok', 'wakes_off', 'claude_no_messaging', 'claude_channel_unbound',
   'codex_not_found', 'codex_no_thread', 'codex_no_queue', 'opencode_no_plugin', 'opencode_version',
-  'opencode_channel_unbound', 'unknown_host']);
-export const HOSTS = Object.freeze(['claude', 'codex', 'opencode', 'unknown']);
+  'opencode_channel_unbound', 'pi_no_extension', 'pi_channel_unbound', 'pi_windows', 'unknown_host']);
+export const HOSTS = Object.freeze(['claude', 'codex', 'opencode', 'pi', 'unknown']);
 export const SOCKET_TIMEOUT_MS = 3_000;
 export const CODEX_TIMEOUT_MS = 15_000;
 // The plugin reads the session's last turn, prompts, then watches OpenCode's events for 2 s before it answers.
@@ -52,8 +53,11 @@ export function detectHost(clientInfo, env = process.env) {
   if (name === 'claude-code' || name.startsWith('claude-code')) return 'claude';
   if (name === 'codex-mcp-client' || name.startsWith('codex')) return 'codex';
   if (name === 'opencode' || name.startsWith('opencode')) return 'opencode';
+  if (name === 'pi' || name.startsWith('pi-')) return 'pi';
   if (name) return 'unknown';
   if (env.OPENCODE || env.FAI_OPENCODE_PID) return 'opencode';
+  // Only the extension's MCP child receives this socket, never pi's bash-tool children.
+  if (env.PI_CODING_AGENT === 'true' && env[PI_ENV.socket]) return 'pi';
   if (env.CLAUDECODE === '1' && env.CLAUDE_CODE_SESSION_ID) return 'claude';
   return 'unknown';
 }
@@ -127,9 +131,23 @@ export function opencodeSessionId(value) {
   return typeof value === 'string' && OPENCODE_SESSION.test(value) ? value : null;
 }
 
+/**
+ * The FAI pi extension's wake socket for this session, or null. Same rule as claudeSocket: the socket is
+ * `<dir>/<pi pid>.sock` and counts only when that pid is this process's parent (pi started this server itself), so a
+ * wrapper in between or a server reparented after pi died fails closed.
+ */
+export function piSocket(env = process.env, { ppid = process.ppid } = {}) {
+  const path = env[PI_ENV.socket];
+  const token = env[PI_ENV.token];
+  if (typeof path !== 'string' || !path || typeof token !== 'string' || !token) return null;
+  if (!Number.isInteger(ppid) || ppid <= 1 || basename(path) !== `${ppid}.sock` || !socketPathOk(path)) return null;
+  return { path, token };
+}
+
 /** The host's own session id when it states one (Claude Code's CLAUDE_CODE_SESSION_ID); a Codex thread id comes later. */
 export function hostSessionId(host, env = process.env) {
   if (host === 'claude' && ID.test(String(env.CLAUDE_CODE_SESSION_ID ?? ''))) return env.CLAUDE_CODE_SESSION_ID;
+  if (host === 'pi' && ID.test(String(env[PI_ENV.session] ?? ''))) return env[PI_ENV.session];
   return null;
 }
 
@@ -319,6 +337,61 @@ export function deliverClaudeSocket({ path, token, text, timeoutMs = SOCKET_TIME
   });
 }
 
+/**
+ * One wake to the FAI pi extension's socket (src/pi-wake.js): resolves {ok: true, reply: 'turn'|'followUp'} only on
+ * pi's {"type":"ok"} line, else {ok: false, code, message}: `bad_text` (checked before connecting), `no_socket`,
+ * `connect_failed`, `refused` (an error line: unauthorized, busy_limit, bad_text, closed, failed), `no_ack` (closed
+ * without ok), `timeout`. The token is never echoed in a result.
+ */
+export function deliverPiSocket({ path, token, text, timeoutMs = SOCKET_TIMEOUT_MS }) {
+  if (!checkWakeText(text)) return Promise.resolve({ ok: false, code: 'bad_text', message: 'Not a FAI wake text.' });
+  if (!path || !token) return Promise.resolve({ ok: false, code: 'no_socket', message: 'This session has no wake socket.' });
+  return new Promise(resolveDelivery => {
+    let settled = false;
+    let answer = '';
+    const socket = connect({ path });
+    const scrub = value => String(value).split(token).join('[token]').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolveDelivery(outcome);
+    };
+    const judge = () => {
+      const line = answer.split('\n').find(item => item.trim());
+      let parsed = null;
+      try {
+        parsed = line ? JSON.parse(line) : null;
+      } catch {
+        // Not pi's answer.
+      }
+      if (parsed?.type === 'ok') {
+        return finish({ ok: true, reply: parsed.delivery === 'followUp' ? 'followUp' : 'turn' });
+      }
+      if (parsed?.type === 'error' || (line && !parsed)) {
+        return finish({ ok: false, code: 'refused', message: scrub(parsed?.code ?? parsed?.message ?? line) });
+      }
+      return finish({ ok: false, code: 'no_ack', message: 'The pi session closed the socket without taking the wake.' });
+    };
+    const timer = setTimeout(() => finish({ ok: false, code: 'timeout',
+      message: `The pi session did not answer within ${timeoutMs} ms.` }), timeoutMs);
+    timer.unref?.();
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => {
+      answer = (answer + chunk).slice(0, 8192);
+      if (answer.includes('\n')) judge();
+    });
+    socket.on('error', error => {
+      if (answer) return judge();
+      const code = ['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'].includes(error?.code) ? 'no_socket' : 'connect_failed';
+      finish({ ok: false, code, message: `Could not reach the pi session's wake socket (${error?.code ?? 'error'}).` });
+    });
+    socket.on('close', () => judge());
+    socket.on('connect', () => socket.write(encodeWake(token, text)));
+  });
+}
+
 // A line the session wrote back that says it did not take the message ({"type":"error",…}, "refused", "unauthorized").
 function refusalIn(text) {
   for (const line of String(text).split('\n')) {
@@ -493,7 +566,15 @@ function bundleText(kind, requestId, rawItems) {
  * bundle_expired (one combined approval answered or expired: `items`, see cleanBundleItems), chat (the user's message
  * from the FAI chat panel, as one JSON string). Ids and the user's own words only, never a label, page text or URL.
  */
-export function wakeText({ kind, inviteId, requestId, level, userText, actionId, revision, items }) {
+export function wakeText({ host = 'unknown', ...wake }) {
+  const text = hostWakeText(wake);
+  if (host !== 'pi' || wake.kind === 'chat') return text;
+  const quoted = text.indexOf('\n');
+  const trusted = quoted < 0 ? text : text.slice(0, quoted);
+  return trusted.replace(/\bfai_browser_[a-z_]+\b/g, piToolName) + (quoted < 0 ? '' : text.slice(quoted));
+}
+
+function hostWakeText({ kind, inviteId, requestId, level, userText, actionId, revision, items }) {
   const prefix = '[FAI Browser] ';
   if (BUNDLE_WAKE_KINDS.includes(kind)) return bundleText(kind, requestId, items);
   if (kind === 'ask_declined') {
@@ -554,6 +635,7 @@ export function wakeCapability({ host, env = process.env, threadId = null, codex
   if (chatBound) return 'fai-chat';
   if (host === 'claude' && claudeSocket(env, { ppid, clientInfo, platform, exec })) return 'claude-socket';
   if (host === 'codex' && threadId && codexReady) return 'codex-queue';
+  if (host === 'pi' && piSocket(env, { ppid })) return 'pi-socket';
   if (host === 'opencode' && opencodeVersion && opencodeSessionId(opencodeSession) && opencodeChannel(env, { ppid })) {
     return 'opencode-plugin';
   }
@@ -574,6 +656,11 @@ export function wakeReason(options) {
   if (host === 'codex') {
     if (!codexBinary(env)) return 'codex_not_found';
     return threadId ? 'codex_no_queue' : 'codex_no_thread';
+  }
+  if (host === 'pi') {
+    if ((options.platform ?? process.platform) === 'win32') return 'pi_windows';
+    if (!env[PI_ENV.socket] || !env[PI_ENV.token]) return 'pi_no_extension';
+    return 'pi_channel_unbound';
   }
   if (host === 'opencode') {
     if (!env.FAI_OPENCODE_WAKE_SOCKET || !env.FAI_OPENCODE_WAKE_TOKEN) return 'opencode_no_plugin';
@@ -596,6 +683,11 @@ export async function deliverWake({ capability, text, env = process.env, threadI
       return await deliverClaudeSocket({ ...socket, text });
     }
     if (capability === 'codex-queue') return await deliverCodexQueue({ threadId, text, env });
+    if (capability === 'pi-socket') {
+      const socket = piSocket(env, { ppid });
+      if (!socket) return { ok: false, code: 'no_socket', message: 'This session has no wake socket.' };
+      return await deliverPiSocket({ ...socket, text });
+    }
     if (capability === 'opencode-plugin') {
       const channel = opencodeChannel(env, { ppid });
       if (!channel) return { ok: false, code: 'no_socket', message: 'No FAI plugin channel in this OpenCode.' };

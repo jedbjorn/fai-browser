@@ -412,10 +412,15 @@ export const CODEX_INSTRUCTIONS = 'Codex: call fai_browser_status once early in 
 export const OPENCODE_INSTRUCTIONS = 'OpenCode: call fai_browser_status once early in the session, so the user can '
   + 'invite you to a browser tab from the FAI popup. Ignore a _faiHostSession argument on FAI calls: FAI\'s plugin adds it.';
 
+export const PI_INSTRUCTIONS = 'pi: these tools are named mcp__fai_browser__<tool> here '
+  + '(mcp__fai_browser__fai_browser_open, ..._act, ..._observe, ..._status); where FAI names fai_browser_<tool>, '
+  + 'call mcp__fai_browser__fai_browser_<tool>.';
+
 /** The server instructions for a host. */
 export function instructionsFor(host = 'unknown') {
   const base = INSTRUCTIONS;
   if (host === 'codex') return `${base}\n${CODEX_INSTRUCTIONS}`;
+  if (host === 'pi') return `${base}\n${PI_INSTRUCTIONS}`;
   if (host === 'opencode') return `${base}\n${OPENCODE_INSTRUCTIONS}`;
   return base;
 }

@@ -15,7 +15,7 @@ import { createChatReader, fitPost } from './chat.js';
 import { TURN_TOKEN_ENV } from './chat-providers.js';
 import {
   claudeSocket, codexSupportsQueue, codexThreadId, deliverWake, hostSessionId, opencodeChannel, opencodeSessionId,
-  opencodeVersionOk, repoName, wakeCapability, wakeReason, wakeText,
+  opencodeVersionOk, piSocket, repoName, wakeCapability, wakeReason, wakeText,
 } from './wake.js';
 
 const POLL_MS = 25_000;
@@ -140,7 +140,9 @@ export class AgentSession {
       ? 'no messaging socket of its own (Claude Code 2.1.224+, not --bare, the MCP server started by Claude Code itself)'
       : this.host === 'opencode' && (!this.opencodeVersion || !opencodeChannel(this.env, { ppid: this.ppid }))
         ? 'no FAI plugin channel (install --host opencode, OpenCode 1.19+, not --pure, the MCP server started by OpenCode itself)'
-        : this.held ? 'waiting: the daemon runs another version' : null;
+        : this.host === 'pi' && !piSocket(this.env, { ppid: this.ppid })
+          ? 'no wake channel (install --host pi; an mcp.json fai-browser entry overrides the extension)'
+          : this.held ? 'waiting: the daemon runs another version' : null;
     return { sessionId: this.sessionId, host: this.host, repo: this.repo, wake: this.capability,
       wakeReason: this.wakeReason, ...(note ? { note } : {}) };
   }
@@ -388,7 +390,7 @@ export class AgentSession {
         outcome = { outcome: 'skipped' };
       } else {
         const text = wakeText({ kind: wake.kind, inviteId: wake.inviteId, requestId: wake.requestId, level: wake.level,
-          userText: wake.userText, actionId: wake.actionId, revision: wake.revision, items: wake.items });
+          userText: wake.userText, host: this.host, actionId: wake.actionId, revision: wake.revision, items: wake.items });
         const capability = this.capability;
         // OpenCode: Approve and Resume go to the session whose call made (or joined) that request, never a guess; an
         // invite or a chat message to the only session that used FAI lately (the one the chat panel reads).

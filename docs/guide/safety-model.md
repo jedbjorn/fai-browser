@@ -206,7 +206,9 @@ the only session that used FAI in the last 10 minutes, and with two or more the 
 
 **Threat model.** Any process running as your user can already write to Claude Code's messaging socket (its path and
 token are in the session's environment and its child processes) or run `codex queue`, so FAI adds no new way in: it
-uses the same channel, from inside the session's own process tree, with text it authored. A local process with FAI's
+uses the same channel, from inside the session's own process tree, with text it authored. For pi, any such process
+could already drive pi through a planted extension or its RPC mode; the FAI socket is reachable only with a token held
+in memory by pi and its own MCP child. A local process with FAI's
 client token can register as an agent session and join an invite made for no session in particular (as it could
 already request tabs); you see which agent joined in the popup. Claude Code's own `crossSessionInbound` setting
 (accept, hold, refuse) still decides what happens to an inbound message; its socket answers nothing either way, so

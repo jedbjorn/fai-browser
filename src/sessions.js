@@ -29,10 +29,10 @@ const CHAT_ROLES = new Set(['user', 'agent', 'fai']);
 const CHAT_ERRORS = new Set(['unreadable', 'not_ready', 'ambiguous_session']);
 const CHAT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const WAKE_KEEP_MS = 10 * 60_000;
-const HOSTS = new Set(['claude', 'codex', 'opencode', 'unknown']);
+const HOSTS = new Set(['claude', 'codex', 'opencode', 'pi', 'unknown']);
 // fai-chat: an MCP server started inside a FAI chat turn (spec #84), bound to its chat by the turn token. The daemon
 // wakes the chat with a new turn; nothing is delivered through this server's poll.
-const CAPABILITIES = new Set(['claude-socket', 'codex-queue', 'opencode-plugin', 'fai-chat', 'none']);
+const CAPABILITIES = new Set(['claude-socket', 'codex-queue', 'opencode-plugin', 'pi-socket', 'fai-chat', 'none']);
 const CHAT_REPO = 'FAI chat';
 const REASONS = new Set(WAKE_REASONS);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
