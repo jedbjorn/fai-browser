@@ -14,7 +14,13 @@ continuous movement deltas, shadow retargeting and composed paths have separate 
 
 The driver exercises hover without pressing, Tab/Escape/all arrows, a screenshot point, a same-origin frame,
 an open shadow root and a field that cancels every `beforeinput`. Explicit Reveal is consumed and re-observed before
-an offscreen click; wheel input remains a separate action. The original effect assertions are retained and extended.
+an offscreen click; wheel input also remains a separate action. Reveal and action preparation now share pixel-mode wheel scrolling
+with accelerating deltas and a settling tail, covering up to 12,000 CSS pixels per vertical leg within a shared 1.5 s budget
+(less for nearer targets). Hidden tabs, longer distances, horizontal-only reveals and ineffective or cancelled
+wheels retain the instant jump fallback. Snapping can still defeat both wheel scrolling and the native jump.
+Reachability includes ancestor frame clips, scroll padding/margins and click hit ownership. Exhausted frame
+budgets still allow a final jump. Explicit Scroll sends wheel input even without native overflow or at a scroll limit.
+The three plain-input `page.js` fallbacks remain when realistic input is unavailable. The original effect assertions are retained and extended.
 
 ## Native reference
 
@@ -38,13 +44,16 @@ Follow CONTRIBUTING.md's memory-cap and timeout rules, and run only one Firefox 
 measured data: never replace it with FAI's own traces. The native Ctrl+A preparation chord has no pauses; its two short
 holds are explicitly asserted as harness timing artifacts, and do not set a human key-hold threshold.
 
-Measured calibration matters: Firefox places the first `pointermove` before mouse boundary events, its generated
-boundary timestamps can be 1–2 ms newer than the movement dispatched next, and frame entry/exit can hide intermediate
+Measured calibration matters: FAI now follows Firefox: pointer boundaries, `pointermove`, mouse boundaries, then
+`mousemove`, including frame entry/exit. Firefox places the first `pointermove` before mouse boundary events, and its
+generated boundary timestamps can be 1–2 ms newer than the movement dispatched next, and frame entry/exit can hide intermediate
 movement samples from a parent. The scorer allows only observed timestamp transition skew and compares deltas within
 continuous runs. The first native button click contains one on-target movement sample, so two samples are not required.
 Native single-line Enter emits `beforeinput:insertLineBreak` followed by submission without an `input` event.
 
 Order and event-presence verdicts use the native trace, including editing subtypes and boundary `composed` values.
+Enter/leave are non-bubbling and non-composed, dispatched locally on each entered/left element, including shadow
+hosts and containing frames; move, over/out and press/release keep their native composition.
 Different legitimate editing paths (such as Backspace corrections) are checked for pairing rather than rejected solely
 because this native typist made no correction. Hovering over a control does not imply it must have been pressed.
 Native selection through keys is not treated as a pointer-press reference for that select.
@@ -57,8 +66,6 @@ These are observations of frozen input, not fixes to the extension.
 
 | Finding | What a site can observe | Estimated fix |
 | --- | --- | --- |
-| Firefox pointer entry order | Mouse boundary events precede the first pointermove. | Medium: Firefox boundary sequencing. |
-| Boundary composition | Enter/leave events are composed and cross an open shadow root. | Medium: boundary construction and routing. |
 | Enter beforeinput | Search submission omits Firefox's insertLineBreak beforeinput. | Small: cancellable submission event ordering. |
 | Tab focus order | Keyup reaches the old field before blur/focus. | Medium: move focus before resolving keyup's target. |
 | Arrow defaults | Left/right/up/down events do not perform the editable caret default. | Large: caret/selection behavior across editable controls. |

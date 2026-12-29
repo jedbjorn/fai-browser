@@ -919,7 +919,7 @@ test('shadow capture counts a reused composed Event once per dispatch, without l
   assert.ok(events.every(event => event.listener === 'window' && event.observedTarget === 'shadow'));
 });
 
-test('new Reveal steps record programmatic jumps separately from legacy wheel scrolling', async t => {
+test('Reveal far and section steps cover their displacement with wheels', async t => {
   const { page, run } = await open(t, DETECTOR);
   await act(run, 'Point sample', { type: 'click' });
   await act(run, null, { type: 'scroll', direction: 'down' });
@@ -930,7 +930,7 @@ test('new Reveal steps record programmatic jumps separately from legacy wheel sc
   assert.deepEqual(report.flags, {}, report.details.join('\n'));
   assert.deepEqual(unknownDetectionChecks(report.checks), []);
   for (const name of ['reveal_far_without_wheel', 'reveal_section_without_wheel'])
-    assert.ok(report.checks.some(check => check.name === name), name);
+    assert.deepEqual(report.checks.filter(check => check.name === name), [], name);
 });
 
 for (const [name, finding] of Object.entries(DETECTION_FINDINGS)) {

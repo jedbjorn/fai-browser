@@ -1,14 +1,6 @@
 // Only these observed gaps may pass the release's stronger checks. Each has an executable FINDING todo;
 // an unknown verdict is a regression, and an empty todo turns green when the input implementation is fixed.
 export const DETECTION_FINDINGS = {
-  reveal_far_without_wheel: { title: 'Reveal Load more results scrolls without wheel input', effort: 'small', targets: ['far'],
-    observable: 'A site sees Reveal Load more results jump to the distant button without corresponding wheel input.' },
-  reveal_section_without_wheel: { title: 'Reveal Jump to results scrolls without wheel input', effort: 'small', targets: ['section'],
-    observable: 'A site sees Reveal Jump to results return to the link without corresponding wheel input.' },
-  firefox_boundary_order: { title: 'pointer entry order differs from native Firefox', effort: 'medium',
-    observable: 'A site sees mouse boundary events before the first pointermove where native Firefox sends pointermove first.' },
-  firefox_boundary_composition: { title: 'pointer and mouse boundary events cross shadow roots', effort: 'medium',
-    observable: 'A site sees composed enter and leave events cross a shadow boundary that native Firefox keeps local.' },
   submit_beforeinput: { title: 'Enter submission omits Firefox beforeinput', effort: 'small', targets: ['q'],
     observable: 'A site misses the insertLineBreak beforeinput that native Firefox emits before submitting this single-line search field.' },
   tab_focus_order: { title: 'Tab releases on the old control before moving focus', effort: 'medium', targets: ['sequence-start'],

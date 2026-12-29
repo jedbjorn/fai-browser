@@ -30,8 +30,8 @@
     // Test hooks: a seed for the per-key draws (0: Math.random), and the chance of a slip per letter (null: RHYTHM's).
     keySeed: 0,
     slipRate: null,
-    // Wheel scrolling of the window to an off-screen target: farther than this jumps (scrollIntoView).
-    revealMaxPx: 4000,
+    // A reveal wheels up to this many CSS pixels within 1.5 s; farther targets keep the instant fallback.
+    revealMaxPx: 12000,
     // Trusted input (the worker's chrome.debugger replay, trusted-input.js): set by the worker per call, only when
     // the user turned it on in a build that has the permission.
     trusted: false,
@@ -158,29 +158,82 @@
 
   function chain(node) {
     const list = [];
-    for (let n = node; n; n = composedParent(n)) list.push(n);
+    for (let n = node; n;) {
+      list.push(n);
+      const parent = composedParent(n);
+      // A frame is hovered in its parent document while the pointer is over its content document.
+      try { n = parent ?? n.ownerDocument.defaultView.frameElement; }
+      catch { n = parent; }
+    }
     return list;
   }
 
-  // The boundary events a mouse produces when it moves from the hovered element onto `next`, in Chrome's order:
-  // pointerout, pointerleave (innermost first), pointerover, pointerenter (outermost first), then the mouse ones.
-  function hoverTo(next, view, x, y) {
+  // Firefox sends pointer boundaries, pointermove, mouse boundaries, then mousemove. Each containing document
+  // keeps its own hovered target (the frame element in its parent), with coordinates local to that document.
+  function hoverTo(next, view, x, y, movement = {}) {
+    const start = frameOffset(view.document);
+    const topX = px(x + start.x);
+    const topY = px(y + start.y);
+    // A path planned in the parent viewport may pass over a frame between its endpoints. Native movement reaches
+    // that frame's content too; its border remains a parent-document target.
+    for (let depth = 0; next && depth < 10; depth++) {
+      let child = null;
+      try {
+        child = next.contentDocument;
+        if (child?.defaultView.origin !== view.origin) child = null;
+      } catch { child = null; }
+      if (!child?.defaultView || !child.documentElement) break;
+      const inner = frameOffset(child);
+      const localX = topX - inner.x, localY = topY - inner.y;
+      if (localX < 0 || localY < 0 || localX >= child.defaultView.innerWidth || localY >= child.defaultView.innerHeight) break;
+      next = deepHit(child, localX, localY) ?? child.documentElement;
+      view = child.defaultView;
+      x = localX;
+      y = localY;
+    }
     const prev = hovered?.isConnected ? hovered : null;
-    if (prev === next) return;
-    const sameDoc = prev && next && prev.ownerDocument === next.ownerDocument;
     const prevChain = prev ? chain(prev) : [];
     const nextChain = next ? chain(next) : [];
-    const leaving = prevChain.filter(node => !nextChain.includes(node));
-    const entering = nextChain.filter(node => !prevChain.includes(node)).reverse();
-    const out = mouseInit(viewOf(prev), x, y, { relatedTarget: sameDoc ? next : null });
-    const over = mouseInit(view, x, y, { relatedTarget: sameDoc ? prev : null });
-    const quiet = { bubbles: false, cancelable: false };
+    const targets = nodes => {
+      const docs = new Map();
+      for (const node of nodes) if (!docs.has(node.ownerDocument)) docs.set(node.ownerDocument, node);
+      return docs;
+    };
+    const before = targets(prevChain);
+    const after = targets(nextChain);
+    const local = (doc, relatedTarget, mouse) => {
+      const origin = frameOffset(doc);
+      const clientX = topX - origin.x;
+      const clientY = topY - origin.y;
+      // Firefox retains subpixels on pointer events in a fractionally positioned frame, rounds mouse clients,
+      // and reports the same screen point in every containing document.
+      return mouseInit(doc.defaultView, mouse ? Math.round(clientX) : clientX, mouse ? Math.round(clientY) : clientY,
+        { relatedTarget, ...screenOf(topX, topY) });
+    };
+    const quiet = { bubbles: false, cancelable: false, composed: false };
     for (const [Kind, wrap] of [['PointerEvent', pointerInit], ['MouseEvent', init => init]]) {
-      const prefix = Kind === 'PointerEvent' ? 'pointer' : 'mouse';
-      if (prev) fire(prev, `${prefix}out`, Kind, wrap(out));
-      for (const node of leaving) fire(node, `${prefix}leave`, Kind, wrap({ ...out, ...quiet }));
-      if (next) fire(next, `${prefix}over`, Kind, wrap(over));
-      for (const node of entering) fire(node, `${prefix}enter`, Kind, wrap({ ...over, ...quiet }));
+      const mouse = Kind === 'MouseEvent';
+      const prefix = mouse ? 'mouse' : 'pointer';
+      for (const [doc, target] of before) {
+        if (target === after.get(doc)) continue;
+        const out = local(doc, after.get(doc) ?? null, mouse);
+        fire(target, `${prefix}out`, Kind, wrap(out));
+        for (const node of prevChain.filter(node => node.ownerDocument === doc && !nextChain.includes(node))) {
+          fire(node, `${prefix}leave`, Kind, wrap({ ...out, ...quiet }));
+        }
+      }
+      for (const [doc, target] of [...after].reverse()) {
+        if (target === before.get(doc)) continue;
+        const over = local(doc, before.get(doc) ?? null, mouse);
+        fire(target, `${prefix}over`, Kind, wrap(over));
+        for (const node of nextChain.filter(node => node.ownerDocument === doc && !prevChain.includes(node)).reverse()) {
+          fire(node, `${prefix}enter`, Kind, wrap({ ...over, ...quiet }));
+        }
+      }
+      if (next) {
+        const init = { ...local(view.document, null, mouse), ...movement };
+        fire(next, `${prefix}move`, Kind, wrap(init));
+      }
     }
     hovered = next;
   }
@@ -233,10 +286,7 @@
     const { points, offset } = pathTo(doc, x, y);
     for (const point of points) {
       const hit = deepHit(doc, point.x, point.y) ?? doc.documentElement;
-      hoverTo(hit, view, point.x, point.y);
-      const init = mouseInit(view, point.x, point.y, { movementX: point.movementX, movementY: point.movementY });
-      fire(hit, 'pointermove', 'PointerEvent', pointerInit(init));
-      fire(hit, 'mousemove', 'MouseEvent', init);
+      hoverTo(hit, view, point.x, point.y, { movementX: point.movementX, movementY: point.movementY });
       cursor = { x: point.x + offset.x, y: point.y + offset.y };
       if (point.gap) await pause(point.gap);
     }
@@ -352,10 +402,7 @@
       const { x, y } = point;
       const previous = cursor ? { x: cursor.x - offset.x, y: cursor.y - offset.y } : { x, y };
       const hit = deepHit(doc, x, y) ?? doc.documentElement;
-      hoverTo(hit, view, x, y);
-      const init = mouseInit(view, x, y, { movementX: Math.round(x - previous.x), movementY: Math.round(y - previous.y) });
-      fire(hit, 'pointermove', 'PointerEvent', pointerInit(init));
-      fire(hit, 'mousemove', 'MouseEvent', init);
+      hoverTo(hit, view, x, y, { movementX: Math.round(x - previous.x), movementY: Math.round(y - previous.y) });
       cursor = { x: x + offset.x, y: y + offset.y };
     }
     return { ok: true, trusted: false };
@@ -441,27 +488,119 @@
     }
   }
 
-  // Off-screen elements are scrolled to as a person would: wheel steps on the window when the window is what
-  // scrolls and the distance is in reach, else the browser's own scrollIntoView.
-  async function reveal(el) {
+  // A reveal shares one wheel deadline across ancestor scrollers and same-origin frames. Hidden documents keep
+  // the instant path; unsupported axes, excessive distance and wheels that do not reveal the target still jump.
+  async function reveal(el, { block = 'center', inline = 'nearest', deadline = Date.now() + 1500 } = {}) {
     const view = viewOf(el);
+    const doc = el.ownerDocument;
+    const jump = () => el.scrollIntoView({ block, inline, behavior: 'instant' });
+    const bounds = node => {
+      const owner = node.ownerDocument;
+      const win = owner.defaultView;
+      const area = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+      const padding = (style, edge, size) => {
+        const value = style[edge];
+        return (parseFloat(value) || 0) * (value.endsWith('%') ? size / 100 : 1);
+      };
+      for (let parent = composedParent(node); parent; parent = composedParent(parent)) {
+        const style = win.getComputedStyle(parent);
+        const root = parent === owner.scrollingElement;
+        const box = root ? { left: 0, top: 0 } : parent.getBoundingClientRect();
+        const width = root ? win.innerWidth : parent.clientWidth;
+        const height = root ? win.innerHeight : parent.clientHeight;
+        const left = box.left + (root ? 0 : parent.clientLeft);
+        const top = box.top + (root ? 0 : parent.clientTop);
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowX)) {
+          area.left = Math.max(area.left, left + padding(style, 'scrollPaddingLeft', width));
+          area.right = Math.min(area.right, left + width - padding(style, 'scrollPaddingRight', width));
+        }
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowY)) {
+          area.top = Math.max(area.top, top + padding(style, 'scrollPaddingTop', height));
+          area.bottom = Math.min(area.bottom, top + height - padding(style, 'scrollPaddingBottom', height));
+        }
+      }
+      return area;
+    };
     const inView = () => {
       const rect = el.getBoundingClientRect();
-      return rect.bottom > 0 && rect.right > 0 && rect.top < view.innerHeight && rect.left < view.innerWidth;
+      const style = view.getComputedStyle(el);
+      let left = rect.left - (parseFloat(style.scrollMarginLeft) || 0);
+      let right = rect.right + (parseFloat(style.scrollMarginRight) || 0);
+      let top = rect.top - (parseFloat(style.scrollMarginTop) || 0);
+      let bottom = rect.bottom + (parseFloat(style.scrollMarginBottom) || 0);
+      let node = el;
+      for (;;) {
+        const area = bounds(node);
+        if (bottom <= area.top || top >= area.bottom || right <= area.left || left >= area.right) return false;
+        if (bottom - top <= area.bottom - area.top && (top < area.top - 1 || bottom > area.bottom + 1)) return false;
+        if (right - left <= area.right - area.left && (left < area.left - 1 || right > area.right + 1)) return false;
+        let parent = null;
+        try { parent = node.ownerDocument.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) break;
+        const offset = frameOffset(node.ownerDocument);
+        const origin = frameOffset(parent.ownerDocument);
+        left += offset.x - origin.x;
+        right += offset.x - origin.x;
+        top += offset.y - origin.y;
+        bottom += offset.y - origin.y;
+        node = parent;
+      }
+      // Rectangle overlap alone accepts controls behind sticky headers. Use the click's own hit test, then
+      // check that point through every containing frame, where a parent overlay can cover the child too.
+      const point = aimAt(el);
+      if (!point) return false;
+      let x = point.x, y = point.y;
+      node = el;
+      for (;;) {
+        const owner = node.ownerDocument;
+        if (x < 0 || y < 0 || x >= owner.defaultView.innerWidth || y >= owner.defaultView.innerHeight) return false;
+        const hit = deepHit(owner, x, y);
+        if (!hit || !within(hit, node)) return false;
+        let parent = null;
+        try { parent = owner.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) return true;
+        const offset = frameOffset(owner);
+        const origin = frameOffset(parent.ownerDocument);
+        x += offset.x - origin.x;
+        y += offset.y - origin.y;
+        node = parent;
+      }
     };
-    if (inView()) return;
-    if (el.ownerDocument === document && !innerScroller(el)) {
-      const rect = el.getBoundingClientRect();
-      const dy = rect.top + rect.height / 2 - innerHeight / 2;
-      const horizontal = rect.right > 0 && rect.left < innerWidth;
-      if (horizontal && Math.abs(dy) <= config.revealMaxPx) await wheel(null, dy);
+    // A child can be in its own viewport while its containing frame is off screen. Only the parent lookup may
+    // fail across origins; errors from an authorized input call, including cancellation, must reach its caller.
+    let frame = null;
+    try { frame = view.frameElement; } catch { /* inaccessible parent */ }
+    if (document.hidden) {
+      if (!inView()) jump();
+      if (frame) await reveal(frame, { block, inline, deadline });
+      return;
     }
-    if (!inView()) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const scroller = innerScroller(el);
+    if (scroller) await reveal(scroller, { block, inline, deadline });
+    else if (frame) await reveal(frame, { block, inline, deadline });
+    if (inView()) return;
+    const area = bounds(el);
+    if (area && Date.now() < deadline) {
+      const rect = el.getBoundingClientRect();
+      const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
+      const before = scrollPosition(element);
+      const maximum = Math.max(0, element.scrollHeight - (scroller ? element.clientHeight : view.innerHeight));
+      const style = view.getComputedStyle(el);
+      const middle = (rect.top - (parseFloat(style.scrollMarginTop) || 0) + rect.bottom + (parseFloat(style.scrollMarginBottom) || 0)) / 2;
+      const dy = Math.min(maximum - before, Math.max(-before, middle - (area.top + area.bottom) / 2));
+      const horizontal = rect.right > area.left && rect.left < area.right;
+      if (horizontal && Math.abs(dy) <= config.revealMaxPx) {
+        await wheel(scroller ?? doc.scrollingElement ?? doc.documentElement, dy, { deadline, revealing: true });
+      }
+    }
+    if (!inView()) jump();
   }
 
   function innerScroller(el) {
-    for (let node = composedParent(el); node && node !== document.body && node !== document.documentElement; node = composedParent(node)) {
-      if (node.scrollHeight > node.clientHeight + 1 && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY)) return node;
+    const doc = el.ownerDocument;
+    const view = viewOf(el);
+    for (let node = composedParent(el); node && node !== doc.body && node !== doc.documentElement; node = composedParent(node)) {
+      if (node.scrollHeight > node.clientHeight + 1 && /^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(node).overflowY)) return node;
     }
     return null;
   }
@@ -1840,53 +1979,75 @@
   }
 
   /**
-   * Scrolls `scroller` (an element, or null for the window) by `dy` CSS pixels as a mouse wheel does: the pointer
-   * over it, wheel events of 100 px notches at the pointer, each followed by its share of the scroll. A notch the page
-   * cancels is not scrolled (the page handles its own wheel); when nothing moved at all and the page cancelled, the
-   * whole distance is scrolled directly so the action still does what it did before.
+   * Pixel-mode wheel deltas are the pixels scrolled, as captured with native Firefox wheel actions. One profile
+   * accelerates, cruises and settles; trusted replay and synthetic dispatch consume the same deltas and deadlines.
+   * Reveal leaves a cancelled or ineffective wheel to scrollIntoView; an explicit scroll keeps its old fallback.
    */
-  async function wheel(scroller, dy) {
+  async function wheel(scroller, dy, { deadline = Infinity, revealing = false } = {}) {
     if (!dy) return;
-    const view = window;
-    const doc = document;
-    const area = scroller ? visibleRect(scroller) : { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
+    const doc = scroller?.ownerDocument ?? document;
+    const view = doc.defaultView;
+    const root = !scroller || scroller === doc.scrollingElement || scroller === doc.documentElement;
+    const area = root ? { left: 0, top: 0, right: view.innerWidth, bottom: view.innerHeight, width: view.innerWidth, height: view.innerHeight } : visibleRect(scroller);
     if (!area) {
-      scrollStep(scroller, dy);
+      if (!revealing) scrollStep(scroller, dy);
       return;
     }
-    const inside = cursor && cursor.x >= area.left && cursor.x < area.right && cursor.y >= area.top && cursor.y < area.bottom
-      && (!scroller || within(deepHit(doc, cursor.x, cursor.y) ?? doc.documentElement, scroller));
+    const offset = frameOffset(doc);
+    const at = cursor && { x: cursor.x - offset.x, y: cursor.y - offset.y };
+    const inside = at && at.x >= area.left && at.x < area.right && at.y >= area.top && at.y < area.bottom
+      && (root || within(deepHit(doc, at.x, at.y) ?? doc.documentElement, scroller));
     if (!inside) {
+      if (revealing && deadline - Date.now() < 250) return;
       await moveTo(doc, px(area.left + area.width * random(0.35, 0.65)), px(area.top + area.height * random(0.35, 0.65)));
-      await pause(jitter(40, 20, 10));
+      await pause(Math.min(jitter(40, 20, 10), Math.max(0, deadline - Date.now())));
     }
-    const { x, y } = cursor;
+    const x = cursor.x - offset.x;
+    const y = cursor.y - offset.y;
     const before = scrollPosition(scroller);
+    const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
+    const maximum = Math.max(0, element.scrollHeight - (root ? view.innerHeight : element.clientHeight));
+    // Explicit Scroll must reach page-owned wheel handlers even without native overflow or at a scroll limit.
+    dy = Math.round(revealing ? Math.min(maximum - before, Math.max(-before, dy)) : dy);
+    if (!dy || Date.now() >= deadline) return;
+    const count = Math.min(80, Math.max(7, Math.ceil(Math.abs(dy) / 240) + 4));
+    const weights = Array.from({ length: count }, (_, i) => i < 3 ? [0.2, 0.5, 0.85][i]
+      : i >= count - 3 ? [0.7, 0.4, 0.15][i - count + 3] : 1);
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const gap = revealing ? Math.min(17, Math.abs(dy) / config.revealMaxPx * 1250 / (count - 1)) : (count > 8 ? 12 : 24);
+    let assigned = 0, weight = 0;
+    const deltas = weights.map(part => {
+      weight += part;
+      const end = Math.round(dy * weight / total);
+      const delta = end - assigned;
+      assigned = end;
+      return delta;
+    });
     if (config.trusted) {
-      const count = Math.min(40, Math.max(1, Math.round(Math.abs(dy) / 100)));
       const steps = [];
-      for (let i = 0; i < count; i++) {
-        steps.push({ m: 'mouse', type: 'mouseWheel', x, y, deltaY: Math.sign(dy) * 100 });
-        if (i < count - 1) steps.push({ wait: Math.round(jitter(20, 10, 6)) });
+      for (const [i, deltaY] of deltas.entries()) {
+        steps.push({ m: 'mouse', type: 'mouseWheel', x: x + offset.x, y: y + offset.y, deltaY });
+        if (i < deltas.length - 1) steps.push({ wait: Math.round(gap) });
       }
-      if ((await sendTrusted(steps)).dispatched) {
-        // The browser animates wheel scrolls; let the animation finish before the page is read.
-        await pause(180);
+      const reply = await sendTrusted(steps, Number.isFinite(deadline) ? { deadline: Math.max(0, deadline - Date.now() - 180) } : {});
+      if (reply.dispatched || reply.uncertain) {
+        // Native wheel animations must finish before the caller decides whether a reveal needs its fallback.
+        await pause(Math.min(180, Math.max(0, deadline - Date.now())));
         return;
       }
     }
-    const notches = Math.min(40, Math.max(1, Math.round(Math.abs(dy) / 100)));
-    const share = dy / notches;
-    const gap = notches > 8 ? 12 : 24;
+    const started = performance.now();
     let cancelled = false;
-    for (let i = 0; i < notches; i++) {
+    for (const [i, deltaY] of deltas.entries()) {
+      await pause(Math.min(Math.max(0, i * gap - (performance.now() - started)), Math.max(0, deadline - Date.now())));
+      if (Date.now() >= deadline) break;
       const target = deepHit(doc, x, y) ?? doc.documentElement;
-      const init = mouseInit(view, x, y, { deltaX: 0, deltaY: Math.sign(dy) * 100, deltaZ: 0, deltaMode: 0 });
-      if (fire(target, 'wheel', 'WheelEvent', init)) scrollStep(scroller, share);
+      const init = mouseInit(view, x, y, { deltaX: 0, deltaY, deltaZ: 0, deltaMode: 0 });
+      if (fire(target, 'wheel', 'WheelEvent', init)) scrollStep(scroller, deltaY);
       else cancelled = true;
-      if (i < notches - 1) await pause(jitter(gap, gap / 2, 4));
+      if (revealing && (cancelled || scrollPosition(scroller) === before)) break;
     }
-    if (cancelled && scrollPosition(scroller) === before) {
+    if (!revealing && cancelled && scrollPosition(scroller) === before) {
       await pause(34);
       if (scrollPosition(scroller) === before) scrollStep(scroller, dy);
     }
