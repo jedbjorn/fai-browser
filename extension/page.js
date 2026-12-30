@@ -851,7 +851,7 @@
         if (!doc) return false;
       }
     }
-    return (await revealTarget(child, Math.min(Date.now() + 1000, Number(deadline) || Infinity))).revealed;
+    return (await revealTarget(child, Math.min(Date.now() + 1500, Number(deadline) || Infinity))).revealed;
   }
   function controlPoints() {
     return [...targets].flatMap(([id, el]) => {
@@ -1252,14 +1252,14 @@
       return true;
     };
   }
-  async function revealTarget(el, preparationDeadline = Date.now() + 1000) {
+  async function revealTarget(el, preparationDeadline = Date.now() + 1500) {
     const identity = targetIdentity(el);
     const doc = el.ownerDocument;
     const href = doc.location.href;
     const started = performance.now();
     let previous = '';
     let assessment = assessActionability(el);
-    for (let attempt = 0; attempt < 3 && performance.now() - started < 1000 && Date.now() < preparationDeadline; attempt++) {
+    for (let attempt = 0; attempt < 3 && performance.now() - started < 1500; attempt++) {
       if (!el.isConnected || doc.location.href !== href || targetIdentity(el) !== identity) throw new PageError('stale', 'The reveal target changed');
       if (assessment.state === 'ready') return { revealed: true };
       if (assessment.state !== 'reveal' && attempt === 0) return { revealed: false, reason: assessment.reason };
@@ -1267,12 +1267,23 @@
       const position = JSON.stringify([rect.x, rect.y, rect.width, rect.height]);
       if (position === previous) break;
       previous = position;
-      // Native scrolling handles both axes and all existing ancestor scrollers without focus or activation.
-      el.scrollIntoView({ block: attempt ? 'nearest' : 'center', inline: 'center', behavior: 'instant' });
+      const options = { block: attempt ? 'nearest' : 'center', inline: 'center', deadline: preparationDeadline };
+      if (realInput()) await realInput().reveal(el, options);
+      else el.scrollIntoView({ block: options.block, inline: options.inline, behavior: 'instant' });
       const frame = frameByDoc.get(doc);
-      frame?.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      if (frame) {
+        if (realInput()) await realInput().reveal(frame.el, { inline: 'center', deadline: preparationDeadline });
+        else frame.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      }
       // A synchronous layout read makes this bounded even when hidden-document timers are throttled.
       void el.getBoundingClientRect();
+      assessment = assessActionability(el);
+    }
+    // The shared frame deadline limits wheel work, never the final native reveal that worked before pacing.
+    if (assessment.state !== 'ready') {
+      if (!el.isConnected || doc.location.href !== href || targetIdentity(el) !== identity) throw new PageError('stale', 'The reveal target changed');
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      frameByDoc.get(doc)?.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       assessment = assessActionability(el);
     }
     return { revealed: assessment.state === 'ready', ...(assessment.state !== 'ready' ? { reason: assessment.reason } : {}) };
@@ -7100,7 +7111,7 @@
     switch (action.type) {
       case 'reveal': {
         if (!el) throw new PageError('unsupported', 'Reveal requires a target');
-        result.reveal = await revealTarget(el, Math.min(Date.now() + 1000, Number(action.revealDeadline) || Infinity));
+        result.reveal = await revealTarget(el, Math.min(Date.now() + 1500, Number(action.revealDeadline) || Infinity));
         break;
       }
       case 'click': {
@@ -7240,9 +7251,50 @@
         const prototype = el.tagName === 'INPUT' ? realm.HTMLInputElement.prototype : realm.HTMLTextAreaElement.prototype;
         // Use the native setter so framework-controlled inputs (React etc.) see the change.
         const setValue = () => {
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          const before = el.value;
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true }))) {
+            if (!el.isConnected || el.value !== before || Array.from(value).length < 2) return false;
+            // A per-key filter may refuse only the bulk shape. Build a replacement from individually accepted
+            // characters, retaining number intermediates that the value setter cannot yet represent.
+            try {
+              el.select();
+            } catch {
+              // No selection API on this input type.
+            }
+            let text = '';
+            let changed = false;
+            for (const ch of value) {
+              if (!el.isConnected) break;
+              const prior = el.value;
+              const edit = { ...init, inputType: ch === '\n' ? 'insertLineBreak' : 'insertText', data: ch === '\n' ? null : ch };
+              if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...edit, cancelable: true }))) {
+                if (el.value !== prior) text = el.value;
+                continue;
+              }
+              if (!el.isConnected) break;
+              if (el.value !== prior) text = el.value;
+              text += ch;
+              Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, text);
+              const written = el.value;
+              try {
+                el.setSelectionRange(written.length, written.length);
+              } catch {
+                // No selection API on this input type.
+              }
+              el.dispatchEvent(new realm.InputEvent('input', edit));
+              if (el.value !== written) text = el.value;
+              changed = true;
+            }
+            if (changed) el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+            return changed;
+          }
+          if (!el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed key by key (input.js, which reads the value back and corrects it once); the plain set when the field
         // does not show the text afterwards.
@@ -7261,9 +7313,50 @@
         refuseLineBreak(el, action.text);
         const realm = el.ownerDocument.defaultView ?? window;
         const setSecret = () => {
-          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, withinMaxLength(el, action.text));
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          const value = withinMaxLength(el, action.text);
+          const init = { bubbles: true, composed: true, inputType: value ? 'insertText' : 'deleteContentBackward', data: value || null, isComposing: false };
+          const before = el.value;
+          if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...init, cancelable: true }))) {
+            if (!el.isConnected || el.value !== before || Array.from(value).length < 2) return false;
+            // A per-key filter may refuse only the bulk shape. Build a replacement from individually accepted
+            // characters, retaining number intermediates that the value setter cannot yet represent.
+            try {
+              el.select();
+            } catch {
+              // No selection API on this input type.
+            }
+            let text = '';
+            let changed = false;
+            for (const ch of value) {
+              if (!el.isConnected) break;
+              const prior = el.value;
+              const edit = { ...init, inputType: ch === '\n' ? 'insertLineBreak' : 'insertText', data: ch === '\n' ? null : ch };
+              if (!el.dispatchEvent(new realm.InputEvent('beforeinput', { ...edit, cancelable: true }))) {
+                if (el.value !== prior) text = el.value;
+                continue;
+              }
+              if (!el.isConnected) break;
+              if (el.value !== prior) text = el.value;
+              text += ch;
+              Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, text);
+              const written = el.value;
+              try {
+                el.setSelectionRange(written.length, written.length);
+              } catch {
+                // No selection API on this input type.
+              }
+              el.dispatchEvent(new realm.InputEvent('input', edit));
+              if (el.value !== written) text = el.value;
+              changed = true;
+            }
+            if (changed) el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+            return changed;
+          }
+          if (!el.isConnected) return false;
+          Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, 'value').set.call(el, value);
+          el.dispatchEvent(new realm.InputEvent('input', init));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
+          return true;
         };
         // Typed like any fill (input.js; sign-in pages watch their key events most), the plain set as the fallback. The
         // rhythm is planned blind (`secret`): its timing, and so inputMs, depend on the value's length only.

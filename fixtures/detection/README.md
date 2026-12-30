@@ -10,11 +10,28 @@ The compatibility assertions remain in `test/real-input.test.js` and `evaluateDe
 only the control's own events, consume each press once, require entry/movement before press/release, and check focus
 and timing. Keys pair by physical code within their own document, including overlapping keys. Edit events pair by
 field and subtype after cancellation has propagated. Composition, key location, timestamp/arrival intervals,
-continuous movement deltas, visibility, shadow retargeting and composed paths have separate verdicts.
+continuous movement deltas, shadow retargeting and composed paths have separate verdicts.
 
 The driver exercises hover without pressing, Tab/Escape/all arrows, a screenshot point, a same-origin frame,
 an open shadow root and a field that cancels every `beforeinput`. Explicit Reveal is consumed and re-observed before
-an offscreen click; wheel input remains a separate action. The original effect assertions are retained and extended.
+an offscreen click; wheel input also remains a separate action. Reveal and action preparation now share pixel-mode wheel scrolling
+with accelerating deltas and a settling tail, covering up to 12,000 CSS pixels per vertical leg within a shared 1.5 s budget
+(less for nearer targets). Hidden tabs, longer distances, horizontal-only reveals and ineffective or cancelled
+wheels retain the instant jump fallback. Snapping can still defeat both wheel scrolling and the native jump.
+Reachability includes ancestor frame clips, scroll padding/margins and click hit ownership. Exhausted frame
+budgets still allow a final jump. Explicit Scroll sends wheel input even without native overflow or at a scroll limit.
+The three plain-input `page.js` fallbacks remain when realistic input is unavailable. The original effect assertions are retained and extended.
+
+Purchase refusals are covered separately in `test/approve-gate-extension.test.js`: the form's purchase signals win
+over contact or newsletter names and opt-in text, at observation and immediately before click or Enter activation,
+including readable same-origin frames and direct text in open shadow roots. Ordinary email signups require a
+footer without checkout names, totals or amounts, plus whole newsletter/contact names or a complete email signup
+with newsletter text. Embedded documents and custom elements veto exemptions. Subscribe retains its purchase label.
+Search/filter forms require all text-entry fields to identify search. Away from purchase pages, order references
+in searches, filters and named contact forms do not establish purchase context.
+The site receives no FAI click or submit when activation is refused, though movement, focus or key events may have
+already occurred before a late refusal. Classification writes no DOM attributes or page-world globals. These tests
+do not change the native event baseline or claim native parity.
 
 Purchase refusals are covered separately in `test/approve-gate-extension.test.js`: the form's purchase signals win
 over contact or newsletter names and opt-in text, at observation and immediately before click or Enter activation,
@@ -49,44 +66,53 @@ Follow CONTRIBUTING.md's memory-cap and timeout rules, and run only one Firefox 
 measured data: never replace it with FAI's own traces. The native Ctrl+A preparation chord has no pauses; its two short
 holds are explicitly asserted as harness timing artifacts, and do not set a human key-hold threshold.
 
-Measured calibration matters: Firefox places the first `pointermove` before mouse boundary events, its generated
-boundary timestamps can be 1–2 ms newer than the movement dispatched next, and frame entry/exit can hide intermediate
+Measured calibration matters: FAI now follows Firefox: pointer boundaries, `pointermove`, mouse boundaries, then
+`mousemove`, including frame entry/exit. Firefox places the first `pointermove` before mouse boundary events, and its
+generated boundary timestamps can be 1–2 ms newer than the movement dispatched next, and frame entry/exit can hide intermediate
 movement samples from a parent. The scorer allows only observed timestamp transition skew and compares deltas within
 continuous runs. The first native button click contains one on-target movement sample, so two samples are not required.
-Native single-line Enter emits `beforeinput:insertLineBreak` followed by submission without an `input` event.
+Native single-line Enter emits `beforeinput:insertLineBreak` before change and submission, without an `input` event.
+Cancelling that beforeinput still permits submission; cancelling keydown or keypress suppresses both.
 
 Order and event-presence verdicts use the native trace, including editing subtypes and boundary `composed` values.
+Enter/leave are non-bubbling and non-composed, dispatched locally on each entered/left element, including shadow
+hosts and containing frames; move, over/out and press/release keep their native composition.
 Different legitimate editing paths (such as Backspace corrections) are checked for pairing rather than rejected solely
 because this native typist made no correction. Hovering over a control does not imply it must have been pressed.
 Native selection through keys is not treated as a pointer-press reference for that select.
 
 ## Current FINDING todos
 
-Each row is an executable `FINDING:` todo in `test/real-input.test.js`, registered in `scripts/detection-findings.mjs`.
-Unknown verdicts, another target for a narrowly scoped finding, another marker or a new click-order defect fail normally.
-These are observations of frozen input, not fixes to the extension.
-
-| Finding | What a site can observe | Estimated fix |
-| --- | --- | --- |
-| Hidden input | Events arrive while `document.hidden` is true. | Medium: suspend dispatch or refuse hidden input. |
-| Firefox pointer entry order | Mouse boundary events precede the first pointermove. | Medium: Firefox boundary sequencing. |
-| Boundary composition | Enter/leave events are composed and cross an open shadow root. | Medium: boundary construction and routing. |
-| Enter beforeinput | Search submission omits Firefox's insertLineBreak beforeinput. | Small: cancellable submission event ordering. |
-| Dev-hook footprint | A non-enumerable `window.__faiDevHook` and changed global function descriptors are visible. | Medium: lifecycle teardown; instrumentation remains observable while enabled. |
-| Tab focus order | Keyup reaches the old field before blur/focus. | Medium: move focus before resolving keyup's target. |
-| Arrow defaults | Left/right/up/down events do not perform the editable caret default. | Large: caret/selection behavior across editable controls. |
-| Cancelled edit | A value changes and input arrives after cancelled beforeinput. | Medium: respect cancellation through fallback/read-back. |
-| Generic fallback input | A cancelled fill uses Event rather than InputEvent. | Medium: preserve the editing contract in fallback. |
+None are open. A known gap is registered in `scripts/detection-findings.mjs` and gets an executable `FINDING:` todo in
+`test/real-input.test.js`; with the registry empty, every verdict the detector raises fails normally, as does a new
+marker or click-order defect. The eleven gaps first recorded against Firefox 162.0.1 were fixed in the input layer or,
+for hidden-tab input and the Test-site hook's wrappers, moved to the `inherent` list described below.
 
 Descriptor scanning uses own keys and descriptors, including non-enumerable properties and symbols, without calling
 getters. It detects markers already present at document_start as well as additions/changes after fixture load.
-No page-world own-property marker is inherent to an isolated content script; the Test-site dev hook is FAI-specific.
+No page-world own-property marker is inherent to an isolated content script; the Test-site dev hook adds none.
+An explicit `report({ testing: true })` classifies only its wrapped console, fetch, XMLHttpRequest and dialog functions
+as testing-mode-only `inherent` limits: their identities and source text differ, while descriptors, names and arities
+are preserved. Ordinary reports still reject these wrappers; markers and unrelated changes fail in either mode.
 A clean snapshot cannot prove that every possible extension footprint is absent (for example nested prototype wrappers).
 
-Synthetic `isTrusted: false` and missing manufactured user activation are in `inherent`, outside regression verdicts.
+Synthetic `isTrusted: false`, missing manufactured user activation and input in a hidden document are in `inherent`,
+outside regression verdicts. Hidden input continues without waiting or bringing the task tab forward; keeping that
+tab visible avoids this observation.
 `navigator.webdriver` belongs to the Marionette/Playwright harness and is asserted separately; FAI does not set it.
-The hidden-input runtime test shims visibility in both worlds. Tab ordering is reproduced by the isolated
-Chromium input test but was not flagged by the approved Firefox smoke; that path's difference remains unconfirmed.
+The hidden-input runtime test shims visibility in both worlds. Tab and Shift+Tab move focus before keyup; releases reach the newly focused control.
+Cancelled beforeinput suppresses that edit and input. Completion is a fresh cancellable edit. An unchanged refused bulk insertion is retried character by character
+without waits; individual refusals still block the plain setter fallback. The refusal field stays empty
+and reports the existing `fill_not_kept` outcome; a page-owned edit that holds the requested text still succeeds.
+Typing, deletion, line breaks and one-piece fallback use InputEvent with native editing subtypes, data and
+`isComposing: false`. Target ranges are empty for input and textarea edits, as in Firefox.
+Editable arrow, Home and End defaults run before keyup. Shift extends from the selection anchor; cancelled keydown
+moves nothing. Linux single-line Up/Down go to start/end; textarea Up/Down preserve the horizontal caret position
+across lines. Contenteditable uses Selection.modify. Other platforms, bidirectional runs mixed with other scripts,
+complex text shaping and unusual writing modes are not established by these captures. Setting a text control's
+selection also queues a programmatic select event on collapsed moves; native Firefox only sends selectionchange there.
+At a soft wrap, Firefox's selection setter can display End at the start of the next line and scroll it into view;
+the offset matches native End, but its displayed-line affinity and scroll position can differ.
 The dev hook is tested separately from the smoke's ordinary interactive session. Native minimized-window behavior, IME composition,
 other platforms and Firefox versions remain unmeasured; the baseline is not a statistical model of human timing.
 

@@ -25,8 +25,6 @@ const ALLOW = ['navigate', 'controls', 'submit_safe'];
 let browser;
 let realisticChecks;
 let widerChecks;
-let footprintChecks;
-let hiddenChecks;
 let revealChecks;
 test.before(async () => {
   browser = await chromium.launch({
@@ -191,9 +189,10 @@ test('the plain path (no input.js) trips the heuristics the realistic one avoids
   const report = await detector(page);
   t.diagnostic(`plain path flags: ${Object.keys(report.flags).join(', ')}`);
   for (const name of ['click_without_pointerdown', 'click_without_mousedown_up', 'click_without_pointer', 'click_without_movement',
-    'zero_coordinates', 'value_without_keys', 'input_not_inputevent', 'change_without_commit', 'scroll_without_wheel']) {
+    'zero_coordinates', 'value_without_keys', 'change_without_commit', 'scroll_without_wheel']) {
     assert.ok(report.flags[name] > 0, `${name} expected in ${JSON.stringify(report.flags)}`);
   }
+  assert.equal(report.flags.input_not_inputevent ?? 0, 0, 'the plain fill fallback also uses InputEvent');
 });
 
 test('click latency: p50 under 250 ms over repeated clicks; typing is capped', async t => {
@@ -292,6 +291,228 @@ test('controlled and key-swallowing fields still end up filled; Enter in a form 
   })()`);
   assert.equal(enter, 'ok');
   assert.equal(await page.evaluate(() => window.submits), 1);
+});
+
+test('single-line Enter matches Firefox ordering and cancellation, including its non-blocking beforeinput', async t => {
+  const { page, run } = await open(t, `<!doctype html><form><input id="q"><button>Go</button></form>
+    <script>
+      window.events = [];
+      window.cancelType = '';
+      for (const type of ['keydown', 'keypress', 'beforeinput', 'input', 'change', 'submit', 'keyup']) {
+        document.addEventListener(type, e => {
+          if (e.type === window.cancelType || e.type === 'submit') e.preventDefault();
+          events.push({ type, kind: e.constructor.name, inputType: e.inputType, data: e.data,
+            isComposing: e.isComposing, ranges: e.getTargetRanges?.().length });
+        });
+      }
+    </script>`);
+  await run('__faiInput.configure({ enabled: false, slipRate: 0 })');
+  for (const cancel of ['', 'beforeinput', 'keydown', 'keypress']) {
+    await run(`__faiInput.type(document.getElementById('q'), ${JSON.stringify('abc' + cancel)})`);
+    await page.evaluate(value => { window.cancelType = value; window.events = []; }, cancel);
+    await run(`__faiInput.enter(document.getElementById('q'), () => document.querySelector('form').requestSubmit())`);
+    const events = await page.evaluate(() => window.events);
+    const expected = cancel === 'keydown' ? ['keydown', 'keyup'] : cancel === 'keypress' ? ['keydown', 'keypress', 'keyup']
+      : ['keydown', 'keypress', 'beforeinput', 'change', 'submit', 'keyup'];
+    assert.deepEqual(events.map(e => e.type), expected, cancel);
+    for (const event of events.filter(e => e.type === 'beforeinput')) {
+      assert.deepEqual(event, { type: 'beforeinput', kind: 'InputEvent', inputType: 'insertLineBreak', data: null, isComposing: false, ranges: 0 });
+    }
+    await page.evaluate(() => { window.cancelType = ''; });
+  }
+});
+
+test('Tab and Shift+Tab move focus before releasing keys, unless keydown is cancelled', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="first"><input id="next">
+    <script>
+      window.events = [];
+      window.cancelTab = false;
+      for (const type of ['keydown', 'keyup', 'blur', 'focus']) document.addEventListener(type, e => {
+        if (window.cancelTab && type === 'keydown' && e.key === 'Tab') e.preventDefault();
+        events.push([type, e.target.id, e.key ?? null, e.shiftKey ?? null]);
+      }, true);
+    </script>`);
+  await run('__faiInput.configure({ enabled: false })');
+  for (const [shift, cancel] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const from = shift ? 'next' : 'first';
+    const to = cancel ? from : shift ? 'first' : 'next';
+    await page.evaluate(id => { document.getElementById(id).focus(); window.events = []; }, from);
+    await page.evaluate(value => { window.cancelTab = value; }, cancel);
+    await run(`__faiInput.press(document.activeElement, 'Tab', { shift: ${shift} })`);
+    const events = await page.evaluate(() => window.events);
+    const tab = events.filter(e => e[2] === 'Tab');
+    assert.deepEqual(tab, [['keydown', from, 'Tab', shift], ['keyup', to, 'Tab', shift]]);
+    assert.deepEqual(events.filter(e => e[0] === 'blur' || e[0] === 'focus'), cancel ? [] : [['blur', from, null, null], ['focus', to, null, null]]);
+    if (!cancel) assert.ok(events.findIndex(e => e[0] === 'focus') < events.findIndex(e => e[0] === 'keyup'));
+    if (shift) assert.deepEqual(events.at(-1), ['keyup', to, 'Shift', false]);
+  }
+});
+
+test('one-piece fill fallback uses the Firefox InputEvent contract and remains cancellable', async t => {
+  for (const realistic of [true, false]) {
+    const { page, run } = await open(t, `<!doctype html><input id="i" aria-label="Edit">
+      <script>
+        window.events = [];
+        window.inputs = 0;
+        window.cancelFallback = false;
+        for (const type of ['beforeinput', 'input']) document.addEventListener(type, e => {
+          events.push({ type, kind: e.constructor.name, inputType: e.inputType, data: e.data,
+            isComposing: e.isComposing, composed: e.composed, cancelable: e.cancelable, ranges: e.getTargetRanges?.().length });
+          if (e.type === 'beforeinput' && window.cancelFallback && window.inputs === 2) e.preventDefault();
+          if (e.type === 'input' && ++window.inputs < ${realistic ? 3 : 1}) e.target.value = '';
+        });
+      </script>`, { realistic });
+    if (realistic) await run('__faiInput.configure({ maxTyped: 0, slipRate: 0 })');
+    const receipt = await actOnField(run, 'Edit', { type: 'fill_supplied_text', text: 'abc' });
+    assert.equal(receipt.fill.kept, true);
+    const events = await page.evaluate(() => window.events);
+    assert.equal(events.length, realistic ? 6 : 2);
+    for (const event of events) assert.deepEqual(event, { type: event.type, kind: 'InputEvent', inputType: 'insertText', data: 'abc',
+      isComposing: false, composed: true, cancelable: event.type === 'beforeinput', ranges: 0 });
+    if (realistic) {
+      await page.evaluate(() => { document.getElementById('i').value = ''; window.inputs = 0; window.events = []; window.cancelFallback = true; });
+      assert.deepEqual((await actOnField(run, 'Edit', { type: 'fill_supplied_text', text: 'abc' })).fill, { kept: false, empty: true, corrected: true });
+      assert.equal(await page.evaluate(() => window.inputs), 2);
+      assert.equal(await page.evaluate(() => window.events.at(-1).type), 'beforeinput');
+    }
+  }
+});
+
+test('plain clearing and secret fallbacks use editing subtypes and honour beforeinput refusal', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="i" aria-label="Edit" value="old"><input id="p" type="password" aria-label="PIN"><input id="p2" type="password" aria-label="Other PIN">
+    <script>
+      window.events = [];
+      window.refuse = false;
+      for (const type of ['beforeinput', 'input']) document.addEventListener(type, e => {
+        if (window.refuse) e.preventDefault();
+        events.push([type, e.constructor.name, e.inputType, e.data, e.isComposing]);
+      });
+    </script>`, { realistic: false });
+  assert.equal((await actOnField(run, 'Edit', { type: 'fill_supplied_text', text: '' })).fill.kept, true);
+  assert.deepEqual(await page.evaluate(() => window.events.splice(0)), [
+    ['beforeinput', 'InputEvent', 'deleteContentBackward', null, false], ['input', 'InputEvent', 'deleteContentBackward', null, false],
+  ]);
+  async function fillSecret(label = 'PIN') {
+    return run(`(async () => {
+      const allow = ['controls', 'sign_in'];
+      const o = __faiPage.observe({ allow, blocks: false });
+      const control = o.controls.find(c => c.type === 'password' && c.label === ${JSON.stringify(label)});
+      const info = await __faiPage.approvalInfo(control.id, o.revision, 'fill_secret');
+      const approval = { target: control.id, cls: 'secret', labelHash: info.labelHash, kind: 'fill_secret' };
+      const r = await __faiPage.execute({ type: 'fill_secret', target: control.id, text: 'abc' }, o.revision, { quietMs: 30, capMs: 400 }, [], [], allow, undefined, [], approval);
+      return r.fill;
+    })()`);
+  }
+  assert.equal((await fillSecret()).kept, true);
+  assert.deepEqual(await page.evaluate(() => window.events.splice(0)), [
+    ['beforeinput', 'InputEvent', 'insertText', 'abc', false], ['input', 'InputEvent', 'insertText', 'abc', false],
+  ]);
+  await page.evaluate(() => { window.refuse = true; });
+  assert.deepEqual(await fillSecret('Other PIN'), { kept: false, empty: true });
+  assert.deepEqual(await page.evaluate(() => window.events), ['abc', 'a', 'b', 'c'].map(data => ['beforeinput', 'InputEvent', 'insertText', data, false]));
+});
+
+test('editable named keys perform Firefox Linux caret defaults before keyup, with Shift and cancellation', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="i"><textarea id="t"></textarea><div id="rich" contenteditable style="white-space:pre"></div>
+    <script>
+      window.cancelKey = false;
+      window.releases = [];
+      document.addEventListener('keydown', e => { if (window.cancelKey) e.preventDefault(); });
+      document.addEventListener('keyup', e => { if (e.key !== 'Shift') releases.push(e.target.isContentEditable
+        ? [getSelection().anchorOffset, getSelection().focusOffset] : [e.target.selectionStart, e.target.selectionEnd, e.target.selectionDirection]); });
+    </script>`);
+  await run('__faiInput.configure({ enabled: false })');
+  for (const target of ['i', 't', 'rich']) {
+    const positions = target === 'i' ? { ArrowLeft: 5, ArrowRight: 7, ArrowUp: 0, ArrowDown: 10, Home: 0, End: 10 }
+      : { ArrowLeft: 5, ArrowRight: 7, ArrowUp: 1, ArrowDown: 9, Home: 5, End: 7 };
+    for (const [name, position] of Object.entries(positions)) for (const shift of [false, true]) {
+      await page.evaluate(target => {
+        const el = document.getElementById(target);
+        el.focus();
+        if (el.isContentEditable) { el.textContent = 'abcd\nef\nghij'; getSelection().collapse(el.firstChild, 6); }
+        else { el.value = target === 'i' ? 'abcdefghij' : 'abcd\nef\nghij'; el.setSelectionRange(6, 6); }
+        window.releases = [];
+      }, target);
+      await run(`__faiInput.press(document.activeElement, ${JSON.stringify(name)}, { shift: ${shift} })`);
+      const expected = target === 'rich' ? [shift ? 6 : position, position]
+        : [shift ? Math.min(6, position) : position, shift ? Math.max(6, position) : position, shift && position < 6 ? 'backward' : 'forward'];
+      assert.deepEqual(await page.evaluate(() => window.releases), [expected], `${target} ${name} Shift=${shift}`);
+    }
+  }
+  await page.evaluate(() => { const el = document.getElementById('i'); el.focus(); el.setSelectionRange(4,4,'forward'); window.cancelKey = true; window.releases = []; });
+  await run(`__faiInput.press(document.activeElement, 'ArrowLeft', { shift: true })`);
+  assert.deepEqual(await page.evaluate(() => window.releases), [[4, 4, 'forward']]);
+});
+
+test('caret defaults preserve selections, graphemes, vertical columns and caret visibility', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="i"><textarea id="t" style="font:16px monospace;width:100px;height:40px;padding:2px"></textarea>
+    <div id="rich" contenteditable style="white-space:pre;font:16px monospace;width:100px;height:40px;overflow:auto"></div>`);
+  await run('__faiInput.configure({ enabled: false })');
+  async function prepare(id, text, start, end = start) {
+    await page.evaluate(({ id, text, start, end }) => {
+      const el = document.getElementById(id);
+      el.focus();
+      el.value = text;
+      el.setSelectionRange(start, end, 'forward');
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }, { id, text, start, end });
+  }
+  async function press(name, shift = false) {
+    return run(`(async () => { const el = document.activeElement; await __faiInput.press(el, ${JSON.stringify(name)}, { shift: ${shift} });
+      return [el.selectionStart, el.selectionEnd, el.selectionDirection]; })()`);
+  }
+  for (const type of ['text', 'search', 'tel', 'url', 'password']) {
+    await page.evaluate(type => { document.getElementById('i').type = type; }, type);
+    await prepare('i', 'abcdefghij', 2, 6);
+    assert.deepEqual(await press('ArrowLeft'), [2, 2, 'forward'], type);
+    await prepare('i', 'abcdefghij', 2, 6);
+    assert.deepEqual(await press('ArrowRight'), [6, 6, 'forward'], type);
+    await prepare('i', 'abcdefghij', 2, 6);
+    assert.deepEqual(await press('ArrowLeft', true), [2, 5, 'forward'], type);
+  }
+  await page.evaluate(() => { document.getElementById('i').type = 'text'; });
+  for (const text of ['a🎉b', 'aéb', 'a👍🏽b']) {
+    await prepare('i', text, text.length);
+    assert.deepEqual(await press('ArrowLeft'), [text.length - 1, text.length - 1, 'forward']);
+    assert.deepEqual(await press('ArrowLeft'), [1, 1, 'forward']);
+    assert.deepEqual(await press('ArrowRight'), [text.length - 1, text.length - 1, 'forward']);
+  }
+  await prepare('i', 'אבגד', 4);
+  assert.deepEqual(await press('ArrowLeft'), [4, 4, 'forward']);
+  assert.deepEqual(await press('ArrowRight'), [3, 3, 'forward']);
+  await prepare('t', 'abcdef\nx\nabcdef', 4);
+  assert.deepEqual(await press('ArrowDown'), [8, 8, 'forward']);
+  assert.deepEqual(await press('ArrowDown'), [13, 13, 'forward']);
+  await prepare('t', 'abcd efgh ijkl mnop qrst uvwx', 3);
+  for (const at of [13, 23, 29]) assert.deepEqual(await press('ArrowDown'), [at, at, 'forward']);
+  assert.ok(await page.evaluate(() => document.getElementById('t').scrollTop > 0));
+  await prepare('t', 'abcd efgh ijkl mnop qrst uvwx', 13);
+  assert.deepEqual(await press('End'), [20, 20, 'forward']);
+  const endScroll = await page.evaluate(() => document.getElementById('t').scrollTop);
+  assert.deepEqual(await press('Home'), [10, 10, 'forward'], 'End preserves the displayed line at a soft wrap');
+  assert.equal(await page.evaluate(() => document.getElementById('t').scrollTop), endScroll);
+  await prepare('i', 'a'.repeat(100), 0);
+  await press('End');
+  assert.ok(await page.evaluate(() => document.getElementById('i').scrollLeft > 0));
+  await page.evaluate(() => {
+    const el = document.getElementById('rich');
+    el.textContent = Array(30).fill('abcdefghij').join('\n');
+    el.focus(); getSelection().collapse(el.firstChild, 3); el.scrollTop = 0;
+  });
+  for (let i = 0; i < 5; i++) await press('ArrowDown');
+  assert.equal(await page.evaluate(() => getSelection().focusOffset), 58);
+  assert.ok(await page.evaluate(() => document.getElementById('rich').scrollTop > 0));
+  await prepare('t', 'abcd\nef\nghij', 6);
+  await page.evaluate(() => {
+    window.caretEvents = [];
+    document.addEventListener('keydown', () => { window.caretEvents = ['keydown']; });
+    document.addEventListener('selectionchange', () => { window.caretEvents.push('selectionchange'); }, true);
+    document.addEventListener('keyup', () => { window.caretEvents.push('keyup'); });
+  });
+  await run('__faiInput.configure({ enabled: true })');
+  await press('ArrowUp');
+  assert.deepEqual(await page.evaluate(() => window.caretEvents), ['keydown', 'selectionchange', 'keyup']);
 });
 
 test('trusted input: the sequences go to the worker as debugger steps, and nothing synthetic follows once they went out', async t => {
@@ -566,6 +787,158 @@ async function openRhythm(t, path) {
 }
 
 for (const path of PATHS) {
+  test(`per-key filters (${path}): bulk retries, late completion, decimals and real refusals`, async t => {
+    const opened = await open(t, `<!doctype html><input id="n" type="number" aria-label="Price"><input id="i" aria-label="Text"><textarea id="t" aria-label="Notes"></textarea>
+      <script>
+        window.refuse = '';
+        window.slow = false;
+        window.singleInputs = [];
+        window.trustedInputs = [];
+        window.bulk = [];
+        document.addEventListener('keydown', () => { if (window.slow) { const start = performance.now(); while (performance.now() - start < 500); } });
+        document.addEventListener('beforeinput', e => {
+          if (e.data?.length > 1) window.bulk.push(e.data);
+          if (e.data && (!window.allowBulk && !/^[A-Za-z0-9 .]$/.test(e.data) || e.data === window.refuse)) e.preventDefault();
+        });
+        document.addEventListener('input', e => { window.singleInputs.push(e.data); window.trustedInputs.push(e.isTrusted); });
+      </script>`);
+    const { run, page } = opened;
+    if (path === 'trusted') await wireTrusted(run, opened.cdp);
+    await run('__faiInput.configure({ maxTyped: 1, slipRate: 0 })');
+    const long = 'abc 123 '.repeat(12);
+    for (const [label, selector] of [['Text', '#i'], ['Notes', '#t']]) {
+      const receipt = await actOnField(run, label, { type: 'fill_supplied_text', text: long });
+      assert.equal(receipt.fill.kept, true);
+      assert.equal(await page.inputValue(selector), long);
+    }
+    if (path === 'synthetic') {
+      await run('__faiInput.configure({ enabled: false, maxTyped: 80, typeBudgetMs: 60000 })');
+      const capped = await typeInto(run, '#i', long);
+      assert.equal(capped.typed, 80);
+      assert.equal(capped.value, long);
+      await run('__faiInput.configure({ enabled: true })');
+    }
+    await run('__faiInput.configure({ maxTyped: 80, typeBudgetMs: 1 })');
+    assert.equal((await actOnField(run, 'Text', { type: 'fill_supplied_text', text: long })).fill.kept, true);
+    await run('__faiInput.configure({ typeBudgetMs: 6000 })');
+    assert.equal((await actOnField(run, 'Price', { type: 'fill_supplied_text', text: '12.50' })).fill.kept, true);
+    assert.equal(Number(await page.inputValue('#n')), 12.5);
+    await page.evaluate(() => { window.slow = true; document.getElementById('i').value = ''; });
+    const late = await typeInto(run, '#i', 'abc123');
+    assert.equal(late.value, 'abc123');
+    assert.equal(late.corrected, false);
+    assert.ok(await page.evaluate(() => window.bulk.some(data => 'abc123'.endsWith(data))));
+    await page.evaluate(() => { window.slow = false; window.refuse = 'X'; document.getElementById('i').value = ''; });
+    await run('__faiInput.configure({ maxTyped: 1 })');
+    const refused = await actOnField(run, 'Text', { type: 'fill_supplied_text', text: 'abXcd' });
+    assert.equal(refused.fill.kept, false);
+    assert.equal(await page.inputValue('#i'), 'abcd');
+    assert.ok(!(await page.evaluate(() => window.singleInputs)).includes('X'));
+    await page.evaluate(() => { window.allowBulk = true; document.getElementById('i').value = ''; });
+    await run('__faiInput.configure({ maxTyped: 80 })');
+    assert.equal((await actOnField(run, 'Text', { type: 'fill_supplied_text', text: 'abXcd' })).fill.kept, false);
+    assert.equal(await page.inputValue('#i'), 'abcd');
+    if (path === 'trusted') assert.ok(await page.evaluate(() => window.trustedInputs.every(Boolean)));
+  });
+}
+
+test('page fallback retries per-key filters without a selection API, and a page-owned first edit releases replace-all', async t => {
+  const { page, run } = await open(t, `<!doctype html><input id="n" type="number" aria-label="Price"><input id="i" value="old">
+    <script>
+      window.values = [];
+      document.getElementById('n').addEventListener('beforeinput', e => { if (e.data && !/^[0-9.]$/.test(e.data)) e.preventDefault(); });
+      let first = true;
+      document.getElementById('i').addEventListener('beforeinput', e => {
+        if (first) { first = false; e.preventDefault(); e.target.value = e.data; e.target.setSelectionRange(e.data.length, e.data.length); }
+      });
+      document.getElementById('i').addEventListener('input', e => values.push(e.target.value));
+    </script>`);
+  await run('__faiInput.configure({ enabled: false, slipRate: 0 })');
+  assert.equal((await actOnField(run, 'Price', { type: 'fill_supplied_text', text: '12.50' })).fill.kept, true);
+  const edited = await typeInto(run, '#i', 'abc');
+  assert.equal(edited.value, 'abc');
+  assert.equal(edited.corrected, false);
+  assert.deepEqual(await page.evaluate(() => window.values), ['ab', 'abc']);
+});
+
+for (const path of PATHS) {
+  test(`a mask that refuses an incidental typo (${path}) still accepts a cancellable whole-value correction`, async t => {
+    const opened = await open(t, `<!doctype html><input id="i"><script>
+      window.refusals = 0;
+      window.replacements = 0;
+      document.addEventListener('beforeinput', e => {
+        const el = e.target;
+        if (e.inputType === 'deleteContentBackward') return;
+        const value = el.value.slice(0, el.selectionStart) + e.data + el.value.slice(el.selectionEnd);
+        if (!'reservations'.startsWith(value)) { e.preventDefault(); window.refusals++; }
+        else if (e.data === 'reservations' || el.value && el.selectionStart === 0 && el.selectionEnd === el.value.length) window.replacements++;
+      });
+    </script>`);
+    if (path === 'trusted') await wireTrusted(opened.run, opened.cdp);
+    await opened.run('__faiInput.configure({ typeBudgetMs: 60000, maxTyped: 1000, keySeed: 5, slipRate: 1 })');
+    const result = await typeInto(opened.run, '#i', 'reservations');
+    assert.equal(result.value, 'reservations');
+    assert.equal(result.corrected, true);
+    assert.equal(result.fallback, false);
+    assert.ok(await opened.page.evaluate(() => window.refusals > 0));
+    assert.equal(await opened.page.evaluate(() => window.replacements), 1);
+  });
+}
+
+for (const path of PATHS) {
+  test(`cancelled beforeinput (${path}): refused edits stay refused through completion and fallback; page edits succeed`, async t => {
+    const opened = await open(t, `<!doctype html><input id="i" aria-label="Edit"><textarea id="t" aria-label="Notes"></textarea>
+      <script>
+        window.mode = 'refuse';
+        window.inputs = 0;
+        window.before = [];
+        document.addEventListener('beforeinput', e => {
+          window.before.push([e.inputType, e.data, e.getTargetRanges().length]);
+          e.preventDefault();
+          if (window.mode === 'editor') {
+            const el = e.target;
+            const start = el.selectionStart;
+            const end = el.selectionEnd;
+            el.setRangeText(e.data ?? '', e.inputType === 'deleteContentBackward' && start === end ? Math.max(0, start - 1) : start, end, 'end');
+          }
+        });
+        document.addEventListener('input', () => { window.inputs++; });
+      </script>`);
+    const { page, run } = opened;
+    if (path === 'trusted') await wireTrusted(run, opened.cdp);
+    await run(`__faiInput.configure({ enabled: false, maxTyped: 1, slipRate: 0 })`);
+    for (const [selector, value, text, secret] of [['#i', '', 'abc', false], ['#i', 'old', '', false],
+      ['#t', 'old', 'a'.repeat(90), false], ['#i', '', 'abc', true]]) {
+      await page.evaluate(([selector, value]) => { document.querySelector(selector).value = value; window.before = []; }, [selector, value]);
+      const result = await run(`(async () => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.focus();
+        let fallbacks = 0;
+        const text = ${JSON.stringify(text)};
+        const r = await __faiInput.type(el, text, { secret: ${secret}, kept: () => el.value === text,
+          fallback: () => { fallbacks++; el.value = text; } });
+        return { value: el.value, fallback: r.fallback, corrected: r.corrected, fallbacks };
+      })()`);
+      assert.deepEqual(result, { value, fallback: false, corrected: false, fallbacks: 0 });
+      assert.ok((await page.evaluate(() => window.before.length)) > 0);
+      assert.equal(await page.evaluate(() => window.inputs), 0);
+    }
+    await page.evaluate(() => { window.mode = 'editor'; document.getElementById('t').value = 'old'; });
+    const edited = await typeInto(run, '#t', 'new text');
+    assert.equal(edited.value, 'new text');
+    assert.equal(edited.corrected, false);
+    assert.equal(edited.fallback, false);
+    assert.equal(await page.evaluate(() => window.inputs), 0, 'FAI adds no input after a page-owned edit');
+    await page.evaluate(() => { window.mode = 'refuse'; document.getElementById('i').value = ''; });
+    await run('__faiInput.configure({ enabled: true })');
+    const receipt = await actOnField(run, 'Edit', { type: 'fill_supplied_text', text: 'x' });
+    assert.deepEqual(receipt.fill, { kept: false, empty: true });
+    await page.evaluate(() => { window.mode = 'editor'; });
+    assert.equal((await actOnField(run, 'Edit', { type: 'fill_supplied_text', text: 'x' })).fill.kept, true);
+  });
+}
+
+for (const path of PATHS) {
   test(`typing rhythm (${path}): exact values for symbols, unicode, emoji and newlines, in full, in part and as a secret; keys roll over`, async t => {
     const { page, run } = await openRhythm(t, path);
     const trusted = path === 'trusted';
@@ -836,7 +1209,8 @@ test('wider detector matrix captures standalone hover, named keys, point, frame,
   t.diagnostic(`wider checks: ${JSON.stringify(Object.fromEntries(report.checks.map(item => [item.name, `${item.target}: ${item.detail}`])))}`);
   assert.equal(report.counts.click.hover ?? 0, 0, 'hover never presses');
   assert.equal(report.counts.change['sequence-start'] ?? 0, 0, 'refilling the same value earns no change');
-  assert.equal(report.counts.change.cancel, 1, 'the current cancelled-fill fallback changes once');
+  assert.equal(report.counts.change.cancel ?? 0, 0, 'a refused edit earns no change');
+  assert.equal(await page.inputValue('#cancel'), '');
   for (const id of ['point', 'shadow-button', 'frame/frame-button']) assert.equal(report.counts.click[id], 1, id);
   const events = report.events;
   for (const key of ['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
@@ -859,38 +1233,53 @@ test('descriptor footprint includes hidden markers on all three objects without 
   assert.deepEqual(footprint.changes.map(change => change.object), ['window', 'document', 'navigator']);
   assert.ok(footprint.changes.every(change => change.descriptor.kind === 'accessor' && !change.descriptor.enumerable));
   assert.deepEqual(footprint.inherent, []);
+});
+
+test('testing wrappers are inherent only in testing reports; markers and unrelated globals still fail', async t => {
+  const { page } = await open(t, DETECTOR);
   const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
   await page.evaluate(hook);
-  const report = await detector(page);
-  footprintChecks = report.checks;
+  const report = await page.evaluate(() => __detector.report({ testing: true }));
   assert.equal(report.baseline.status, 'loaded');
-  assert.deepEqual(unknownDetectionChecks(report.checks, { scenario: 'dev-hook' }), []);
-  const marker = report.footprint.changes.find(change => change.name === '__faiDevHook');
-  assert.equal(marker.owner, 'FAI');
-  assert.equal(report.footprint.changes.find(change => change.name === 'fetch').owner, 'FAI');
-  assert.equal(marker.descriptor.enumerable, false);
-  assert.equal(marker.descriptor.configurable, false);
-  assert.equal(await page.evaluate(() => Object.keys(window).includes('__faiDevHook')), false);
+  assert.deepEqual(report.footprint.changes, []);
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
+  assert.deepEqual(report.inherent.find(item => item.name === 'testing_mode_wrappers').functions.sort(),
+    ['window.fetch', 'window.alert', 'window.confirm', 'window.prompt', 'console.error', 'console.warn', 'XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send'].sort());
+  assert.equal((await detector(page)).footprint.changes.length, 8, 'ordinary reports never waive wrappers');
+  await page.evaluate(() => {
+    Object.defineProperty(window, '__faiDevHook', { value: true });
+    Object.defineProperty(document, Symbol('fai-marker'), { value: true });
+    Object.defineProperty(fetch, 'length', { value: 99 });
+    window.alert = 'changed global';
+  });
+  const changed = await page.evaluate(() => __detector.report({ testing: true }));
+  assert.deepEqual(changed.footprint.changes.map(change => change.name).sort(), ['fetch', 'alert', '__faiDevHook', 'Symbol(fai-marker)'].sort());
+  assert.equal(unknownDetectionChecks(changed.checks).length, 4);
 });
 
-test('a dev hook installed at document_start remains visible to the descriptor scan', async t => {
+test('testing wrappers installed at document_start are inherent, while an early marker still fails', async t => {
   const hook = await readFile(new URL('extension/devhook.js', ROOT), 'utf8');
-  const { page } = await open(t, DETECTOR, { preload: hook });
-  const marker = (await detector(page)).footprint.changes.find(change => change.name === '__faiDevHook');
+  const { page } = await open(t, DETECTOR, { preload: hook + ";Object.defineProperty(window, '__faiEarlyMarker', { value: true });" });
+  const report = await page.evaluate(() => __detector.report({ testing: true }));
+  assert.equal(report.inherent.find(item => item.name === 'testing_mode_wrappers').functions.length, 8);
+  const marker = report.footprint.changes.find(change => change.name === '__faiEarlyMarker');
   assert.equal(marker.change, 'present_at_load');
   assert.equal(marker.descriptor.enumerable, false);
+  assert.equal(unknownDetectionChecks(report.checks).length, 1);
 });
 
-test('hidden-document verdict catches ordinary input with visibility shimmed in both worlds', async t => {
+test('input in a hidden document stays functional and is reported as inherent', async t => {
   const { page, run } = await open(t, DETECTOR);
   // Deterministic visibility coverage, without minimizing a shared desktop window or switching an approved tab.
   // This checks the content layer's hidden-document branch; it is not a native window-manager measurement.
   await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
   await run(`Object.defineProperty(document, 'hidden', { value: true, configurable: true }); true`);
   await run(`__faiInput.hover(document.getElementById('hover'))`);
-  hiddenChecks = (await detector(page)).checks;
-  assert.ok(hiddenChecks.some(check => check.name === 'hidden_input'));
-  assert.deepEqual(unknownDetectionChecks(hiddenChecks), []);
+  const report = await detector(page);
+  assert.ok(report.events.some(event => event.type === 'pointermove' && event.target === 'hover' && event.hidden), 'hover still reaches the hidden document');
+  assert.ok(report.inherent.some(item => item.name === 'hidden_input' && item.count > 0));
+  assert.ok(!report.checks.some(check => check.name === 'hidden_input'));
+  assert.deepEqual(unknownDetectionChecks(report.checks), []);
 });
 
 test('shadow capture counts a reused composed Event once per dispatch, without losing the second dispatch', async t => {
@@ -906,7 +1295,7 @@ test('shadow capture counts a reused composed Event once per dispatch, without l
   assert.ok(events.every(event => event.listener === 'window' && event.observedTarget === 'shadow'));
 });
 
-test('new Reveal steps record programmatic jumps separately from legacy wheel scrolling', async t => {
+test('Reveal far and section steps cover their displacement with wheels', async t => {
   const { page, run } = await open(t, DETECTOR);
   await act(run, 'Point sample', { type: 'click' });
   await act(run, null, { type: 'scroll', direction: 'down' });
@@ -917,13 +1306,12 @@ test('new Reveal steps record programmatic jumps separately from legacy wheel sc
   assert.deepEqual(report.flags, {}, report.details.join('\n'));
   assert.deepEqual(unknownDetectionChecks(report.checks), []);
   for (const name of ['reveal_far_without_wheel', 'reveal_section_without_wheel'])
-    assert.ok(report.checks.some(check => check.name === name), name);
+    assert.deepEqual(report.checks.filter(check => check.name === name), [], name);
 });
 
 for (const [name, finding] of Object.entries(DETECTION_FINDINGS)) {
   test(`FINDING: ${finding.title}`, { todo: finding.observable }, () => {
-    const checks = name.startsWith('reveal_') ? revealChecks : name === 'submit_beforeinput' ? realisticChecks : name === 'footprint_fai' ? footprintChecks
-      : name === 'hidden_input' ? hiddenChecks : widerChecks;
+    const checks = name.startsWith('reveal_') ? revealChecks : name === 'submit_beforeinput' ? realisticChecks : widerChecks;
     assert.ok(Array.isArray(checks), 'the finding scenario ran');
     assert.deepEqual(checks.filter(check => check.name === name), []);
   });

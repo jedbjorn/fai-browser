@@ -73,7 +73,12 @@ export async function runDetectionMatrix(client, requestId, origin, { onStep = a
     })))}`);
     await onStep(`${extra.hover ? 'hover' : action.type} ${action.label || action.direction || ''}`);
     const result = await client.act({ requestId, revision: page.revision, actionId: action.id, ...extra, waitMs: 20_000 });
-    assertDetectionReceipt(result, action, extra);
+    if (action.type === 'fill' && action.label === 'Cancelled edit') {
+      const receipt = directResult(result?.result ?? result);
+      assert.equal(receipt.status, 'needs_host', 'a refused edit is not progress');
+      assert.equal(receipt.code, 'fill_not_kept');
+      assert.deepEqual(receipt.did, [`fill ${JSON.stringify(action.label)} (${extra.text.length} chars)`]);
+    } else assertDetectionReceipt(result, action, extra);
     page = await client.observe({ requestId, suppliedText });
     assert.equal(page.state, 'ok', JSON.stringify(page).slice(0, 400));
   }
@@ -125,7 +130,7 @@ export function evaluateDetection(detection, { webdriver, persistentProfile }) {
     show: 1, name: 1, notes: 1, q: 1, go: 1, sort: 1, far: 1, section: 1, finish: 1,
     'sequence-start': 1, cancel: 1, 'shadow-button': 1, 'frame/frame-button': 1, point: 1,
   });
-  assert.deepEqual(detection.report.counts.change, { name: 1, notes: 1, q: 1, sort: 1, cancel: 1 });
+  assert.deepEqual(detection.report.counts.change, { name: 1, notes: 1, q: 1, sort: 1 });
   assert.equal(detection.coverage.hoverClicks, 0, 'standalone hover never presses');
   for (const type of ['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove']) {
     assert.ok(detection.report.events.some(event => event.target === 'hover' && event.type === type), `hover missing ${type}`);

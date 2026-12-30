@@ -5,6 +5,29 @@ project aims to follow [Semantic Versioning](https://semver.org/) from 1.0; unti
 
 Version 0.2.0 was the first published state; the 0.3 series introduces the default agent driver and signed Firefox add-on.
 
+## 0.16.0 (2026-12-30)
+
+Input that looks more like Firefox's own. A test page that compares what FAI sends with a recording of native Firefox 162 had eleven known differences; all eleven are closed. Approval rules are unchanged from 0.15.1.
+
+### Changed
+
+- **Reveal scrolls with wheel input.** Reveal and Scroll send an accelerating wheel sequence with a settling tail, as a mouse wheel or trackpad does, rather than jumping the page with no wheel events. This reaches into scrolling panels and frames, respects sticky toolbars and scroll padding, and still falls back to a direct jump when a page ignores wheel input or the target is very far away.
+- **Pointer events arrive in Firefox's order.** Moving onto an element sends the pointer events before the mouse events, and enter and leave events stay inside a shadow root as they do natively.
+- **Keys do what the key does.** Enter in a single-line field sends the line-break `beforeinput` before the form submits. Tab moves focus before the key is released. Arrow keys, Home and End move the caret in inputs, text areas and editable text.
+- **A page that refuses typed text is respected.** When a page cancels `beforeinput`, the text is not forced in; the fill reports that the value was not kept. A page that filters character by character (a number field, a masked input) gets the text one character at a time. Fallback fills send `InputEvent`, not a plain `Event`.
+- **The Test-site hook leaves no named marker.** `window.__faiDevHook` is gone, and the wrapped functions keep their native name, length and property descriptor. The wrappers themselves remain visible in Test-site mode, which only runs on sites you grant for testing.
+
+### Still visible to a page
+
+- Input arriving in a hidden tab. Keep the task tab visible to avoid it.
+- `isTrusted: false` on every event and no user activation, as before.
+- For the arrow keys: an extra `select` event on some caret moves, and the caret's side at the end of a wrapped line can differ from native.
+
+### Verification
+
+- Tested: the comparison page reports no open difference; pointer, scroll, keyboard, fill, approval and worker tests (1,096 pass, 0 fail); real Firefox 162.0.1 smoke (20 checks), approval, panel and file-save tests; the purchase and routine-form page cases from 0.15.1 give the same answers.
+- Not tested: the comparison page in a normal user-approved Firefox window (`npm run detect:firefox`), and other Firefox versions or platforms than Linux.
+
 ## 0.15.1 (2026-12-29)
 
 A fix release for three approval faults in 0.14.0 and 0.15.0. Update from either.

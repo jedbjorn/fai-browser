@@ -30,8 +30,8 @@
     // Test hooks: a seed for the per-key draws (0: Math.random), and the chance of a slip per letter (null: RHYTHM's).
     keySeed: 0,
     slipRate: null,
-    // Wheel scrolling of the window to an off-screen target: farther than this jumps (scrollIntoView).
-    revealMaxPx: 4000,
+    // A reveal wheels up to this many CSS pixels within 1.5 s; farther targets keep the instant fallback.
+    revealMaxPx: 12000,
     // Trusted input (the worker's chrome.debugger replay, trusted-input.js): set by the worker per call, only when
     // the user turned it on in a build that has the permission.
     trusted: false,
@@ -158,29 +158,82 @@
 
   function chain(node) {
     const list = [];
-    for (let n = node; n; n = composedParent(n)) list.push(n);
+    for (let n = node; n;) {
+      list.push(n);
+      const parent = composedParent(n);
+      // A frame is hovered in its parent document while the pointer is over its content document.
+      try { n = parent ?? n.ownerDocument.defaultView.frameElement; }
+      catch { n = parent; }
+    }
     return list;
   }
 
-  // The boundary events a mouse produces when it moves from the hovered element onto `next`, in Chrome's order:
-  // pointerout, pointerleave (innermost first), pointerover, pointerenter (outermost first), then the mouse ones.
-  function hoverTo(next, view, x, y) {
+  // Firefox sends pointer boundaries, pointermove, mouse boundaries, then mousemove. Each containing document
+  // keeps its own hovered target (the frame element in its parent), with coordinates local to that document.
+  function hoverTo(next, view, x, y, movement = {}) {
+    const start = frameOffset(view.document);
+    const topX = px(x + start.x);
+    const topY = px(y + start.y);
+    // A path planned in the parent viewport may pass over a frame between its endpoints. Native movement reaches
+    // that frame's content too; its border remains a parent-document target.
+    for (let depth = 0; next && depth < 10; depth++) {
+      let child = null;
+      try {
+        child = next.contentDocument;
+        if (child?.defaultView.origin !== view.origin) child = null;
+      } catch { child = null; }
+      if (!child?.defaultView || !child.documentElement) break;
+      const inner = frameOffset(child);
+      const localX = topX - inner.x, localY = topY - inner.y;
+      if (localX < 0 || localY < 0 || localX >= child.defaultView.innerWidth || localY >= child.defaultView.innerHeight) break;
+      next = deepHit(child, localX, localY) ?? child.documentElement;
+      view = child.defaultView;
+      x = localX;
+      y = localY;
+    }
     const prev = hovered?.isConnected ? hovered : null;
-    if (prev === next) return;
-    const sameDoc = prev && next && prev.ownerDocument === next.ownerDocument;
     const prevChain = prev ? chain(prev) : [];
     const nextChain = next ? chain(next) : [];
-    const leaving = prevChain.filter(node => !nextChain.includes(node));
-    const entering = nextChain.filter(node => !prevChain.includes(node)).reverse();
-    const out = mouseInit(viewOf(prev), x, y, { relatedTarget: sameDoc ? next : null });
-    const over = mouseInit(view, x, y, { relatedTarget: sameDoc ? prev : null });
-    const quiet = { bubbles: false, cancelable: false };
+    const targets = nodes => {
+      const docs = new Map();
+      for (const node of nodes) if (!docs.has(node.ownerDocument)) docs.set(node.ownerDocument, node);
+      return docs;
+    };
+    const before = targets(prevChain);
+    const after = targets(nextChain);
+    const local = (doc, relatedTarget, mouse) => {
+      const origin = frameOffset(doc);
+      const clientX = topX - origin.x;
+      const clientY = topY - origin.y;
+      // Firefox retains subpixels on pointer events in a fractionally positioned frame, rounds mouse clients,
+      // and reports the same screen point in every containing document.
+      return mouseInit(doc.defaultView, mouse ? Math.round(clientX) : clientX, mouse ? Math.round(clientY) : clientY,
+        { relatedTarget, ...screenOf(topX, topY) });
+    };
+    const quiet = { bubbles: false, cancelable: false, composed: false };
     for (const [Kind, wrap] of [['PointerEvent', pointerInit], ['MouseEvent', init => init]]) {
-      const prefix = Kind === 'PointerEvent' ? 'pointer' : 'mouse';
-      if (prev) fire(prev, `${prefix}out`, Kind, wrap(out));
-      for (const node of leaving) fire(node, `${prefix}leave`, Kind, wrap({ ...out, ...quiet }));
-      if (next) fire(next, `${prefix}over`, Kind, wrap(over));
-      for (const node of entering) fire(node, `${prefix}enter`, Kind, wrap({ ...over, ...quiet }));
+      const mouse = Kind === 'MouseEvent';
+      const prefix = mouse ? 'mouse' : 'pointer';
+      for (const [doc, target] of before) {
+        if (target === after.get(doc)) continue;
+        const out = local(doc, after.get(doc) ?? null, mouse);
+        fire(target, `${prefix}out`, Kind, wrap(out));
+        for (const node of prevChain.filter(node => node.ownerDocument === doc && !nextChain.includes(node))) {
+          fire(node, `${prefix}leave`, Kind, wrap({ ...out, ...quiet }));
+        }
+      }
+      for (const [doc, target] of [...after].reverse()) {
+        if (target === before.get(doc)) continue;
+        const over = local(doc, before.get(doc) ?? null, mouse);
+        fire(target, `${prefix}over`, Kind, wrap(over));
+        for (const node of nextChain.filter(node => node.ownerDocument === doc && !prevChain.includes(node)).reverse()) {
+          fire(node, `${prefix}enter`, Kind, wrap({ ...over, ...quiet }));
+        }
+      }
+      if (next) {
+        const init = { ...local(view.document, null, mouse), ...movement };
+        fire(next, `${prefix}move`, Kind, wrap(init));
+      }
     }
     hovered = next;
   }
@@ -233,10 +286,7 @@
     const { points, offset } = pathTo(doc, x, y);
     for (const point of points) {
       const hit = deepHit(doc, point.x, point.y) ?? doc.documentElement;
-      hoverTo(hit, view, point.x, point.y);
-      const init = mouseInit(view, point.x, point.y, { movementX: point.movementX, movementY: point.movementY });
-      fire(hit, 'pointermove', 'PointerEvent', pointerInit(init));
-      fire(hit, 'mousemove', 'MouseEvent', init);
+      hoverTo(hit, view, point.x, point.y, { movementX: point.movementX, movementY: point.movementY });
       cursor = { x: point.x + offset.x, y: point.y + offset.y };
       if (point.gap) await pause(point.gap);
     }
@@ -352,10 +402,7 @@
       const { x, y } = point;
       const previous = cursor ? { x: cursor.x - offset.x, y: cursor.y - offset.y } : { x, y };
       const hit = deepHit(doc, x, y) ?? doc.documentElement;
-      hoverTo(hit, view, x, y);
-      const init = mouseInit(view, x, y, { movementX: Math.round(x - previous.x), movementY: Math.round(y - previous.y) });
-      fire(hit, 'pointermove', 'PointerEvent', pointerInit(init));
-      fire(hit, 'mousemove', 'MouseEvent', init);
+      hoverTo(hit, view, x, y, { movementX: Math.round(x - previous.x), movementY: Math.round(y - previous.y) });
       cursor = { x: x + offset.x, y: y + offset.y };
     }
     return { ok: true, trusted: false };
@@ -441,27 +488,119 @@
     }
   }
 
-  // Off-screen elements are scrolled to as a person would: wheel steps on the window when the window is what
-  // scrolls and the distance is in reach, else the browser's own scrollIntoView.
-  async function reveal(el) {
+  // A reveal shares one wheel deadline across ancestor scrollers and same-origin frames. Hidden documents keep
+  // the instant path; unsupported axes, excessive distance and wheels that do not reveal the target still jump.
+  async function reveal(el, { block = 'center', inline = 'nearest', deadline = Date.now() + 1500 } = {}) {
     const view = viewOf(el);
+    const doc = el.ownerDocument;
+    const jump = () => el.scrollIntoView({ block, inline, behavior: 'instant' });
+    const bounds = node => {
+      const owner = node.ownerDocument;
+      const win = owner.defaultView;
+      const area = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+      const padding = (style, edge, size) => {
+        const value = style[edge];
+        return (parseFloat(value) || 0) * (value.endsWith('%') ? size / 100 : 1);
+      };
+      for (let parent = composedParent(node); parent; parent = composedParent(parent)) {
+        const style = win.getComputedStyle(parent);
+        const root = parent === owner.scrollingElement;
+        const box = root ? { left: 0, top: 0 } : parent.getBoundingClientRect();
+        const width = root ? win.innerWidth : parent.clientWidth;
+        const height = root ? win.innerHeight : parent.clientHeight;
+        const left = box.left + (root ? 0 : parent.clientLeft);
+        const top = box.top + (root ? 0 : parent.clientTop);
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowX)) {
+          area.left = Math.max(area.left, left + padding(style, 'scrollPaddingLeft', width));
+          area.right = Math.min(area.right, left + width - padding(style, 'scrollPaddingRight', width));
+        }
+        if (root || /auto|scroll|overlay|hidden|clip/.test(style.overflowY)) {
+          area.top = Math.max(area.top, top + padding(style, 'scrollPaddingTop', height));
+          area.bottom = Math.min(area.bottom, top + height - padding(style, 'scrollPaddingBottom', height));
+        }
+      }
+      return area;
+    };
     const inView = () => {
       const rect = el.getBoundingClientRect();
-      return rect.bottom > 0 && rect.right > 0 && rect.top < view.innerHeight && rect.left < view.innerWidth;
+      const style = view.getComputedStyle(el);
+      let left = rect.left - (parseFloat(style.scrollMarginLeft) || 0);
+      let right = rect.right + (parseFloat(style.scrollMarginRight) || 0);
+      let top = rect.top - (parseFloat(style.scrollMarginTop) || 0);
+      let bottom = rect.bottom + (parseFloat(style.scrollMarginBottom) || 0);
+      let node = el;
+      for (;;) {
+        const area = bounds(node);
+        if (bottom <= area.top || top >= area.bottom || right <= area.left || left >= area.right) return false;
+        if (bottom - top <= area.bottom - area.top && (top < area.top - 1 || bottom > area.bottom + 1)) return false;
+        if (right - left <= area.right - area.left && (left < area.left - 1 || right > area.right + 1)) return false;
+        let parent = null;
+        try { parent = node.ownerDocument.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) break;
+        const offset = frameOffset(node.ownerDocument);
+        const origin = frameOffset(parent.ownerDocument);
+        left += offset.x - origin.x;
+        right += offset.x - origin.x;
+        top += offset.y - origin.y;
+        bottom += offset.y - origin.y;
+        node = parent;
+      }
+      // Rectangle overlap alone accepts controls behind sticky headers. Use the click's own hit test, then
+      // check that point through every containing frame, where a parent overlay can cover the child too.
+      const point = aimAt(el);
+      if (!point) return false;
+      let x = point.x, y = point.y;
+      node = el;
+      for (;;) {
+        const owner = node.ownerDocument;
+        if (x < 0 || y < 0 || x >= owner.defaultView.innerWidth || y >= owner.defaultView.innerHeight) return false;
+        const hit = deepHit(owner, x, y);
+        if (!hit || !within(hit, node)) return false;
+        let parent = null;
+        try { parent = owner.defaultView.frameElement; } catch { /* inaccessible parent */ }
+        if (!parent) return true;
+        const offset = frameOffset(owner);
+        const origin = frameOffset(parent.ownerDocument);
+        x += offset.x - origin.x;
+        y += offset.y - origin.y;
+        node = parent;
+      }
     };
-    if (inView()) return;
-    if (el.ownerDocument === document && !innerScroller(el)) {
-      const rect = el.getBoundingClientRect();
-      const dy = rect.top + rect.height / 2 - innerHeight / 2;
-      const horizontal = rect.right > 0 && rect.left < innerWidth;
-      if (horizontal && Math.abs(dy) <= config.revealMaxPx) await wheel(null, dy);
+    // A child can be in its own viewport while its containing frame is off screen. Only the parent lookup may
+    // fail across origins; errors from an authorized input call, including cancellation, must reach its caller.
+    let frame = null;
+    try { frame = view.frameElement; } catch { /* inaccessible parent */ }
+    if (document.hidden) {
+      if (!inView()) jump();
+      if (frame) await reveal(frame, { block, inline, deadline });
+      return;
     }
-    if (!inView()) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const scroller = innerScroller(el);
+    if (scroller) await reveal(scroller, { block, inline, deadline });
+    else if (frame) await reveal(frame, { block, inline, deadline });
+    if (inView()) return;
+    const area = bounds(el);
+    if (area && Date.now() < deadline) {
+      const rect = el.getBoundingClientRect();
+      const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
+      const before = scrollPosition(element);
+      const maximum = Math.max(0, element.scrollHeight - (scroller ? element.clientHeight : view.innerHeight));
+      const style = view.getComputedStyle(el);
+      const middle = (rect.top - (parseFloat(style.scrollMarginTop) || 0) + rect.bottom + (parseFloat(style.scrollMarginBottom) || 0)) / 2;
+      const dy = Math.min(maximum - before, Math.max(-before, middle - (area.top + area.bottom) / 2));
+      const horizontal = rect.right > area.left && rect.left < area.right;
+      if (horizontal && Math.abs(dy) <= config.revealMaxPx) {
+        await wheel(scroller ?? doc.scrollingElement ?? doc.documentElement, dy, { deadline, revealing: true });
+      }
+    }
+    if (!inView()) jump();
   }
 
   function innerScroller(el) {
-    for (let node = composedParent(el); node && node !== document.body && node !== document.documentElement; node = composedParent(node)) {
-      if (node.scrollHeight > node.clientHeight + 1 && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY)) return node;
+    const doc = el.ownerDocument;
+    const view = viewOf(el);
+    for (let node = composedParent(el); node && node !== doc.body && node !== doc.documentElement; node = composedParent(node)) {
+      if (node.scrollHeight > node.clientHeight + 1 && /^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(node).overflowY)) return node;
     }
     return null;
   }
@@ -1164,15 +1303,22 @@
   // Inserts `data` where a keystroke would (editRange), with the native setter, so a framework's controlled input sees
   // the change on the input event that follows. Returns false when maxlength leaves no room.
   function insert(el, data, state) {
-    const value = el.value;
-    const { start, end } = editRange(el, state);
+    const selectable = hasSelectionApi(el);
+    // Number setters discard intermediate text such as "12.". Keep accepted text until the next character makes
+    // it representable, unless a page handler has changed the value in the meantime.
+    const value = !selectable && state.writtenValue === el.value ? state.editText : el.value;
+    const { start, end } = selectable ? editRange(el, state)
+      : { start: state.replaceAll ? 0 : value.length, end: value.length };
     let text = data;
     if (el.maxLength >= 0) {
       text = fitUnits(text, el.maxLength - (value.length - (end - start)));
       if (!text) return false;
     }
     state.replaceAll = false;
-    setValue(el, value.slice(0, start) + text + value.slice(end), start + text.length);
+    const edited = value.slice(0, start) + text + value.slice(end);
+    setValue(el, edited, start + text.length);
+    state.editText = edited;
+    state.writtenValue = el.value;
     return true;
   }
 
@@ -1180,26 +1326,79 @@
   function inputText(el, data, state) {
     const view = viewOf(el);
     const lineBreak = data === '\n';
-    const init = { bubbles: true, composed: true, view, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : data };
-    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) return;
-    if (!el.isConnected || !insert(el, data, state)) return;
+    const init = { bubbles: true, composed: true, view, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : data, isComposing: false };
+    const before = el.value;
+    const event = new view.InputEvent('beforeinput', { ...init, cancelable: true });
+    if (!el.dispatchEvent(event)) {
+      if (el.value !== before) state.replaceAll = false;
+      if (Array.from(data).length > 1 && el.isConnected && el.value === before) {
+        state.retried.add(event);
+        return inputCharacters(el, data, state);
+      }
+      state.cancelled = true;
+      return false;
+    }
+    if (el.value !== before) state.replaceAll = false;
+    if (!el.isConnected || !insert(el, data, state)) return false;
     fire(el, 'input', 'InputEvent', { ...init, cancelable: false });
+    return true;
+  }
+
+  // A bulk refusal is often a per-key filter. Retry without pacing, but let each character's own beforeinput
+  // decide whether it may be written. Never retry an edit the page already applied itself.
+  function inputCharacters(el, data, state) {
+    let changed = false;
+    for (const ch of data) {
+      if (!el.isConnected) break;
+      changed = inputText(el, ch, state) || changed;
+    }
+    return changed;
+  }
+
+  async function retryTrustedText(el, state, firstEdit = 0) {
+    const event = state.events.slice(firstEdit).findLast(event => event.defaultPrevented && event.data
+      && Array.from(event.data).length > 1 && !state.retried.has(event));
+    if (!event || !el.isConnected || el.value !== state.beforeValues.get(event)) return false;
+    state.retried.add(event);
+    return trustedCharacters(el, event.data, state);
+  }
+
+  async function trustedCharacters(el, data, state) {
+    const before = el.value;
+    const chars = Array.from(data);
+    // Check focus between native insertions: a page may move it on input. No pacing steps are added.
+    for (let at = 0; at < chars.length; at++) {
+      if (!el.isConnected) break;
+      if (!focusOn(el)) return inputCharacters(el, chars.slice(at).join(''), state) || el.value !== before;
+      const prior = el.value;
+      const firstEdit = state.events.length;
+      const reply = await sendTrusted([{ m: 'text', text: chars[at] }]);
+      if (!reply.dispatched) return inputCharacters(el, chars.slice(at).join(''), state) || el.value !== before;
+      if (el.value !== prior || state.events.slice(firstEdit).some(event => !event.defaultPrevented)) state.replaceAll = false;
+      if (!reply.ok) break;
+    }
+    return el.value !== before;
   }
 
   // What Backspace does to a field: beforeinput, the selection or the character before the caret removed, input.
   function deleteBackward(el, state) {
-    const init = { bubbles: true, composed: true, view: viewOf(el), inputType: 'deleteContentBackward', data: null };
-    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true }) || !el.isConnected) return;
+    const init = { bubbles: true, composed: true, view: viewOf(el), inputType: 'deleteContentBackward', data: null, isComposing: false };
+    if (!fire(el, 'beforeinput', 'InputEvent', { ...init, cancelable: true })) {
+      state.cancelled = true;
+      return false;
+    }
+    if (!el.isConnected) return false;
     const value = el.value;
     let { start, end } = editRange(el, state);
     state.replaceAll = false;
     if (start === end) {
-      if (start === 0) return;
+      if (start === 0) return false;
       const pair = start >= 2 && /[\uDC00-\uDFFF]/.test(value[start - 1]) && /[\uD800-\uDBFF]/.test(value[start - 2]);
       start -= pair ? 2 : 1;
     }
     setValue(el, value.slice(0, start) + value.slice(end), start);
     fire(el, 'input', 'InputEvent', { ...init, cancelable: false });
+    return true;
   }
 
   async function shortcut(el, letter, state) {
@@ -1504,19 +1703,28 @@
     return !suggests(el);
   }
 
+  // Native event dispatch can run a microtask checkpoint between listeners. Keep the event until the edit call
+  // returns instead of reading defaultPrevented in a capture-listener microtask, before the page refused it.
+  function editCancelled(state) {
+    return state.cancelled || state.events.some(event => event.defaultPrevented && !state.retried.has(event));
+  }
+
   // After the keys: a fill that stopped early gets the rest of its text (inserted at the end when what the field
   // shows is the start of it); then, when the field does not hold the value (holds: residue, not a formatter's
   // output), one correction: select all and insert the value (Backspace for an empty one). Trusted when the keys
   // were. Skipped when the whole value cannot be selected (it would add to the value, not replace it). Resolves
-  // whether it corrected.
-  async function completeValue(el, expected, { stopped, trusted, slipped = false }) {
+  // whether it corrected. A refused keystroke (including an incidental typo) may still be corrected by a new edit
+  // the page accepts; each attempt has its own beforeinput, never a setter past a refusal.
+  async function completeValue(el, expected, { stopped, trusted, slipped = false, state }) {
     if (!el.isConnected) return false;
-    if (stopped && el.value !== expected && expected.startsWith(el.value)) {
+    if (stopped && !editCancelled(state) && el.value !== expected && expected.startsWith(el.value)) {
       const rest = expected.slice(el.value.length);
+      const firstEdit = state.events.length;
       const done = trusted && focusOn(el) && (await sendTrusted([{ wait: Math.round(jitter(40, 20, 15)) }, { m: 'text', text: rest }])).dispatched;
+      if (done) await retryTrustedText(el, state, firstEdit);
       if (!done) {
         await pause(jitter(40, 20, 15));
-        const state = { replaceAll: false };
+        state.replaceAll = false;
         try {
           el.setSelectionRange(el.value.length, el.value.length);
         } catch {
@@ -1531,15 +1739,24 @@
     if (trusted && focusOn(el) && (await trustedSelect(el))) {
       if (!el.isConnected || !wholeSelected(el)) return false;
       if (!focusOn(el)) return false;
+      if (expected && editCancelled(state)) {
+        state.replaceAll = true;
+        return trustedCharacters(el, expected, state);
+      }
       const steps = expected ? [{ m: 'text', text: expected }]
         : [trustedBackspace('rawKeyDown'), { wait: Math.round(jitter(70, 30, 35)) }, trustedBackspace('keyUp')];
-      if ((await sendTrusted(steps)).dispatched) return true;
+      const firstEdit = state.events.length;
+      state.replaceAll = true;
+      if ((await sendTrusted(steps)).dispatched) {
+        if (await retryTrustedText(el, state, firstEdit)) return true;
+        return !state.events.slice(firstEdit).some(event => event.defaultPrevented);
+      }
     }
-    const state = { replaceAll: false };
+    state.replaceAll = false;
     if (!(await selectAll(el, state))) return false;
-    if (expected) inputText(el, expected, state);
-    else deleteBackward(el, state);
-    return true;
+    if (!expected) return deleteBackward(el, state);
+    // A real per-character veto must not be bypassed by a later bulk correction containing that character.
+    return editCancelled(state) ? inputCharacters(el, expected, state) : inputText(el, expected, state);
   }
 
   /**
@@ -1550,9 +1767,9 @@
    * A single-line input gets no line breaks. A key the page cancels inserts nothing, as for a person. change is left
    * for the blur or Enter that follows (commitPending).
    * The field is then read back: not holding exactly the value, it is corrected once (completeValue; `corrected`).
-   * `kept()` says whether the field shows the text afterwards; when it does not (a page that swallowed the keys, or
-   * a field that was replaced), `fallback()` sets the value the plain way and the pending change is dropped (the
-   * fallback fires its own).
+   * `kept()` says whether the field shows the text afterwards; when it does not and no edit was refused (swallowed
+   * keys, or a field that was replaced), `fallback()` sets the value the plain way and the pending change is dropped
+   * (the fallback fires its own).
    * `secret` (fill_secret; a password field counts as one) plans the rhythm blind, with no slips.
    * Resolves { typed, chunked, slips, corrected, fallback, ms }.
    */
@@ -1586,46 +1803,62 @@
       session: currentTypist(), random: keyRandom(), blind, slips: !blind && slipsAllowed(el),
       slipRate: Number.isFinite(config.slipRate) ? config.slipRate : RHYTHM.slip,
     });
-    let result = null;
-    if (config.trusted && deepActive(doc) === el) {
-      const trusted = await typeTrusted(el, chars, plan);
-      if (trusted) {
-        // The browser fires change itself on the blur or Enter that follows trusted typing.
-        if (pending?.el === el) pending = null;
-        const corrected = await completeValue(el, expected, { stopped: trusted.late, trusted: true, slipped: plan.slips > 0 });
-        result = { typed: trusted.typed, chunked: trusted.chunked, slips: trusted.late ? 0 : plan.slips, corrected, trusted: true };
+    const state = { replaceAll: false, shift: false, cancelled: false, events: [], retried: new WeakSet(), beforeValues: new WeakMap() };
+    // Native trusted edits do not pass through inputText. Observe cancellation after the page's handlers, too,
+    // so the plain fallback cannot undo a refused edit. Completion remains a fresh cancellable edit, and page-owned
+    // edits are read back as usual.
+    const observeEdit = event => {
+      if (event.composedPath().includes(el)) {
+        state.events.push(event);
+        state.beforeValues.set(event, el.value);
       }
-    }
-    if (!result) {
-      const state = { replaceAll: false, shift: false };
-      if (el.value) {
-        await pause(jitter(90, 40, 30));
-        await selectAll(el, state);
+    };
+    const view = viewOf(el);
+    view.addEventListener('beforeinput', observeEdit, true);
+    try {
+      let result = null;
+      if (config.trusted && deepActive(doc) === el) {
+        state.replaceAll = !plan.typed && Boolean(el.value);
+        const trusted = await typeTrusted(el, chars, plan);
+        if (trusted) {
+          // The browser fires change itself on the blur or Enter that follows trusted typing.
+          if (pending?.el === el) pending = null;
+          await retryTrustedText(el, state);
+          const corrected = await completeValue(el, expected, { stopped: trusted.late, trusted: true, slipped: plan.slips > 0, state });
+          result = { typed: trusted.typed, chunked: trusted.chunked, slips: trusted.late ? 0 : plan.slips, corrected, trusted: true };
+        }
       }
-      let stopped = false;
-      if (!chars.length) {
+      if (!result) {
         if (el.value) {
-          if (fireKey(el, 'keydown', BACKSPACE)) deleteBackward(el, state);
-          await pause(jitter(70, 30, 35));
-          fireKey(el, 'keyup', BACKSPACE);
+          await pause(jitter(90, 40, 30));
+          await selectAll(el, state);
         }
-      } else {
-        ({ stopped } = await playRhythm(el, plan, state));
-        if (plan.chunked && !stopped && el.isConnected) {
-          await pause(jitter(60, 30, 15));
-          inputText(el, chars.slice(plan.typed).join(''), state);
+        let stopped = false;
+        if (!chars.length) {
+          if (el.value) {
+            if (fireKey(el, 'keydown', BACKSPACE)) deleteBackward(el, state);
+            await pause(jitter(70, 30, 35));
+            fireKey(el, 'keyup', BACKSPACE);
+          }
+        } else {
+          ({ stopped } = await playRhythm(el, plan, state));
+          if (plan.chunked && !stopped && el.isConnected) {
+            await pause(jitter(60, 30, 15));
+            inputText(el, chars.slice(plan.typed).join(''), state);
+          }
         }
+        const corrected = await completeValue(el, expected, { stopped, trusted: false, slipped: plan.slips > 0, state });
+        result = { typed: plan.typed, chunked: plan.chunked && el.isConnected, slips: stopped ? 0 : plan.slips, corrected };
       }
-      const corrected = await completeValue(el, expected, { stopped, trusted: false, slipped: plan.slips > 0 });
-      result = { typed: plan.typed, chunked: plan.chunked && el.isConnected, slips: stopped ? 0 : plan.slips, corrected };
+      let fellBack = false;
+      if (fallback && !editCancelled(state) && !kept()) {
+        fellBack = fallback() !== false;
+        if (fellBack && pending?.el === el) pending = null;
+      }
+      return finish(started, { ...result, fallback: fellBack });
+    } finally {
+      view.removeEventListener('beforeinput', observeEdit, true);
     }
-    let fellBack = false;
-    if (fallback && !kept()) {
-      fallback();
-      fellBack = true;
-      if (pending?.el === el) pending = null;
-    }
-    return finish(started, { ...result, fallback: fellBack });
   }
 
   /**
@@ -1676,6 +1909,12 @@
     let proceeded = fireKey(el, 'keydown', NAMED.Enter);
     if (proceeded) proceeded = fireKey(el, 'keypress', NAMED.Enter);
     if (proceeded) {
+      // Firefox sends this before change and implicit submission in a single-line field. Cancelling it refuses
+      // a line break, but does not cancel submission; cancelling keydown or keypress above does both.
+      fire(el, 'beforeinput', 'InputEvent', {
+        bubbles: true, composed: true, cancelable: true, view: viewOf(el),
+        inputType: 'insertLineBreak', data: null, isComposing: false,
+      });
       if (pending?.el === el) {
         const { start } = pending;
         pending = null;
@@ -1703,6 +1942,171 @@
       || (el.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'submit', 'reset', 'image', 'file', 'range', 'color'].includes(el.type)));
   }
 
+  const verticalCarets = new WeakMap();
+  const caretSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+  // Text controls do not expose their editor's Selection, even in Firefox. Measure their displayed lines without
+  // attaching a mirror to the page. Contenteditable below uses Selection.modify and the browser's own layout.
+  function controlLayout(el) {
+    const style = viewOf(el).getComputedStyle(el);
+    const context = el.ownerDocument.createElement('canvas').getContext('2d');
+    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const spacing = parseFloat(style.letterSpacing) || 0;
+    const tab = (parseFloat(style.tabSize) || 8) * context.measureText(' ').width;
+    const measure = text => {
+      let width = 0;
+      for (const [i, part] of text.split('\t').entries()) {
+        if (i) width = (Math.floor(width / tab) + 1) * tab;
+        width += context.measureText(part).width + Array.from(part).length * spacing;
+      }
+      return width;
+    };
+    const left = parseFloat(style.paddingLeft) || 0;
+    const right = parseFloat(style.paddingRight) || 0;
+    const top = parseFloat(style.paddingTop) || 0;
+    const bottom = parseFloat(style.paddingBottom) || 0;
+    const width = Math.max(1, el.clientWidth - left - right);
+    const text = el.value;
+    const boundaries = [0, ...Array.from(caretSegments.segment(text), part => part.index + part.segment.length)];
+    const lines = [];
+    const wrap = el.tagName === 'TEXTAREA' && el.wrap !== 'off';
+    let start = 0;
+    let lastBreak = 0;
+    for (let i = 1; i < boundaries.length; i++) {
+      const at = boundaries[i - 1];
+      const end = boundaries[i];
+      if (text[at] === '\n') {
+        lines.push({ start, end: at });
+        start = end;
+        lastBreak = start;
+      } else {
+        if (wrap && at > start && measure(text.slice(start, end).trimEnd()) > width) {
+          const stop = lastBreak > start ? lastBreak : at;
+          lines.push({ start, end: stop });
+          start = stop;
+        }
+        if (/\s/u.test(text.slice(at, end))) lastBreak = end;
+      }
+    }
+    lines.push({ start, end: text.length });
+    const metrics = context.measureText('M');
+    const lineHeight = parseFloat(style.lineHeight) || metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent;
+    return { text, style, measure, boundaries, lines, lineHeight, left, right, top, bottom, width };
+  }
+
+  // Scroll the caret's rectangle through its scrollable ancestors, without revealing the whole field or waiting.
+  function revealCaret(el, rectangle) {
+    const rect = { left: rectangle.left, right: rectangle.right, top: rectangle.top, bottom: rectangle.bottom };
+    const doc = el.ownerDocument;
+    for (let node = el; node; node = composedParent(node)) {
+      if (node.nodeType !== 1) continue;
+      const root = node === doc.scrollingElement;
+      const box = root ? { left: 0, top: 0 } : node.getBoundingClientRect();
+      const left = box.left + (root ? 0 : node.clientLeft);
+      const top = box.top + (root ? 0 : node.clientTop);
+      const width = root ? viewOf(el).innerWidth : node.clientWidth;
+      const height = root ? viewOf(el).innerHeight : node.clientHeight;
+      const x = rect.left < left ? rect.left - left : Math.max(0, rect.right - left - width);
+      const y = rect.top < top ? rect.top - top : Math.max(0, rect.bottom - top - height);
+      const beforeX = node.scrollLeft;
+      const beforeY = node.scrollTop;
+      if (x || y) node.scrollBy({ left: x, top: y, behavior: 'instant' });
+      rect.left -= node.scrollLeft - beforeX;
+      rect.right -= node.scrollLeft - beforeX;
+      rect.top -= node.scrollTop - beforeY;
+      rect.bottom -= node.scrollTop - beforeY;
+    }
+  }
+
+  function moveCaret(el, name, mods) {
+    const backward = ['ArrowLeft', 'ArrowUp', 'Home'].includes(name);
+    if (el.isContentEditable) {
+      const selection = el.ownerDocument.getSelection();
+      if (!selection?.rangeCount || !el.contains(selection.focusNode)) return;
+      const anchor = selection.anchorNode;
+      const anchorOffset = selection.anchorOffset;
+      const focus = selection.focusNode;
+      const focusOffset = selection.focusOffset;
+      const direction = name === 'ArrowLeft' ? 'left' : name === 'ArrowRight' ? 'right' : backward ? 'backward' : 'forward';
+      const granularity = name === 'Home' || name === 'End' ? 'lineboundary' : name === 'ArrowUp' || name === 'ArrowDown' ? 'line' : 'character';
+      selection.modify(mods.shift ? 'extend' : 'move', direction, granularity);
+      // A boundary key must not move selection out of this editing host into the surrounding page.
+      if (!el.contains(selection.focusNode)) selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
+      const range = el.ownerDocument.createRange();
+      range.setStart(selection.focusNode, selection.focusOffset);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      if (rect.height) revealCaret(el, rect);
+      return;
+    }
+    if (!hasSelectionApi(el)) return;
+    const layout = controlLayout(el);
+    const { text, lines, boundaries, measure } = layout;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const reverse = el.selectionDirection === 'backward';
+    const anchor = reverse ? end : start;
+    const focus = reverse ? start : end;
+    const prior = verticalCarets.get(el);
+    const sameCaret = prior && prior.start === start && prior.end === end && prior.reverse === reverse && prior.length === text.length;
+    let lineIndex = lines.findIndex((line, i) => focus <= line.end && (focus < lines[i + 1]?.start || i === lines.length - 1));
+    if (lineIndex < 0) lineIndex = lines.length - 1;
+    if (sameCaret && lines[prior.line] && focus >= lines[prior.line].start && focus <= lines[prior.line].end) lineIndex = prior.line;
+    let caretLine = null;
+    let position = focus;
+    const vertical = name === 'ArrowUp' || name === 'ArrowDown';
+    let x = measure(text.slice(lines[lineIndex].start, focus));
+    if (name === 'ArrowLeft' || name === 'ArrowRight') {
+      // Firefox follows visual direction in a right-to-left run. Grapheme boundaries keep accents and emoji whole.
+      const rtl = /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(text) && !/[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u.test(text);
+      const previous = backward !== rtl;
+      if (!mods.shift && start !== end) position = previous ? start : end;
+      else position = previous ? boundaries.filter(at => at < focus).at(-1) ?? 0 : boundaries.find(at => at > focus) ?? text.length;
+    } else if (el.tagName !== 'TEXTAREA') {
+      position = backward ? 0 : text.length;
+    } else if (vertical) {
+      if (sameCaret && prior.x !== null) x = prior.x;
+      const next = lineIndex + (backward ? -1 : 1);
+      if (next < 0 || next >= lines.length) {
+        position = backward ? 0 : text.length;
+        caretLine = backward ? 0 : lines.length - 1;
+      } else {
+        caretLine = next;
+        const line = lines[next];
+        let distance = Infinity;
+        for (const at of boundaries) {
+          if (at < line.start || at > line.end) continue;
+          const delta = Math.abs(measure(text.slice(line.start, at)) - x);
+          if (delta < distance) {
+            position = at;
+            distance = delta;
+          }
+        }
+      }
+    } else {
+      position = backward ? lines[lineIndex].start : lines[lineIndex].end;
+      caretLine = lineIndex;
+    }
+    const nextStart = mods.shift ? Math.min(anchor, position) : position;
+    const nextEnd = mods.shift ? Math.max(anchor, position) : position;
+    const direction = mods.shift && position < anchor ? 'backward' : 'forward';
+    el.setSelectionRange(nextStart, nextEnd, direction);
+    lineIndex = lines.findIndex((line, i) => position <= line.end && (position < lines[i + 1]?.start || i === lines.length - 1));
+    if (lineIndex < 0) lineIndex = lines.length - 1;
+    // At a soft wrap the same offset is the end of one displayed line and the start of the next. End stays on
+    // the old line, including for caret scrolling and the vertical key that follows.
+    if (caretLine !== null) lineIndex = caretLine;
+    verticalCarets.set(el, { start: nextStart, end: nextEnd, reverse: direction === 'backward', length: text.length, x: vertical ? x : null, line: lineIndex });
+    const caretX = measure(text.slice(lines[lineIndex].start, position));
+    const caretY = lineIndex * layout.lineHeight;
+    el.scrollLeft = Math.max(0, Math.min(el.scrollLeft, caretX), caretX - layout.width + 1);
+    el.scrollTop = Math.max(0, Math.min(el.scrollTop, caretY), caretY + layout.top + layout.lineHeight - el.clientHeight);
+    const box = el.getBoundingClientRect();
+    const left = box.left + el.clientLeft + layout.left + caretX - el.scrollLeft;
+    const top = box.top + el.clientTop + layout.top + caretY - el.scrollTop;
+    revealCaret(el, { left, right: left + 1, top, bottom: top + layout.lineHeight });
+  }
+
   // What the browser itself does after an uncancelled synthetic key (which it never does for one): Tab moves focus,
   // the paging keys scroll the page outside a field, Space activates a focused button, checkbox or radio (the caller
   // has cleared that control) or scrolls the page. Ctrl/Cmd shortcuts have no default here: the page's own handlers
@@ -1719,7 +2123,10 @@
       next.focus();
       return;
     }
-    if (editable(el)) return;
+    if (editable(el)) {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(name)) moveCaret(el, name, mods);
+      return;
+    }
     if (name === 'Space' && el !== doc.body && el !== doc.documentElement
       && (el.tagName === 'BUTTON' || ['checkbox', 'radio', 'button', 'submit', 'reset'].includes(el.type) || el.getAttribute('role') === 'button')) {
       keyboardClick(el);
@@ -1776,13 +2183,17 @@
     }
     const proceeded = fireKey(el, 'keydown', key, flags);
     if (proceeded && name === 'Space' && !held.length) fireKey(el, 'keypress', key, flags);
+    const beforeRelease = ['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(name);
+    if (proceeded && beforeRelease && el.isConnected && !flags.ctrl && !flags.meta) keyDefault(el, name, flags);
     await pause(jitter(70, 30, 25));
-    if (el.isConnected) fireKey(el, 'keyup', key, flags);
+    // Tab's default moves focus while the key is held. Key releases, including Shift, reach the current focus.
+    const releaseTarget = () => deepActive(el.ownerDocument) ?? el;
+    if (releaseTarget().isConnected) fireKey(releaseTarget(), 'keyup', key, flags);
     for (const mod of [...held].reverse()) {
       await pause(jitter(40, 20, 10));
-      if (el.isConnected) fireKey(el, 'keyup', mod, {});
+      if (releaseTarget().isConnected) fireKey(releaseTarget(), 'keyup', mod, {});
     }
-    if (proceeded && el.isConnected && !held.some(mod => mod !== NAMED.Shift)) {
+    if (proceeded && !beforeRelease && el.isConnected && !held.some(mod => mod !== NAMED.Shift)) {
       if (stillValid && !(await stillValid())) return finish(started, { proceeded: false, stale: true });
       beforeActivation?.();
       keyDefault(el, name, flags);
@@ -1840,53 +2251,75 @@
   }
 
   /**
-   * Scrolls `scroller` (an element, or null for the window) by `dy` CSS pixels as a mouse wheel does: the pointer
-   * over it, wheel events of 100 px notches at the pointer, each followed by its share of the scroll. A notch the page
-   * cancels is not scrolled (the page handles its own wheel); when nothing moved at all and the page cancelled, the
-   * whole distance is scrolled directly so the action still does what it did before.
+   * Pixel-mode wheel deltas are the pixels scrolled, as captured with native Firefox wheel actions. One profile
+   * accelerates, cruises and settles; trusted replay and synthetic dispatch consume the same deltas and deadlines.
+   * Reveal leaves a cancelled or ineffective wheel to scrollIntoView; an explicit scroll keeps its old fallback.
    */
-  async function wheel(scroller, dy) {
+  async function wheel(scroller, dy, { deadline = Infinity, revealing = false } = {}) {
     if (!dy) return;
-    const view = window;
-    const doc = document;
-    const area = scroller ? visibleRect(scroller) : { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
+    const doc = scroller?.ownerDocument ?? document;
+    const view = doc.defaultView;
+    const root = !scroller || scroller === doc.scrollingElement || scroller === doc.documentElement;
+    const area = root ? { left: 0, top: 0, right: view.innerWidth, bottom: view.innerHeight, width: view.innerWidth, height: view.innerHeight } : visibleRect(scroller);
     if (!area) {
-      scrollStep(scroller, dy);
+      if (!revealing) scrollStep(scroller, dy);
       return;
     }
-    const inside = cursor && cursor.x >= area.left && cursor.x < area.right && cursor.y >= area.top && cursor.y < area.bottom
-      && (!scroller || within(deepHit(doc, cursor.x, cursor.y) ?? doc.documentElement, scroller));
+    const offset = frameOffset(doc);
+    const at = cursor && { x: cursor.x - offset.x, y: cursor.y - offset.y };
+    const inside = at && at.x >= area.left && at.x < area.right && at.y >= area.top && at.y < area.bottom
+      && (root || within(deepHit(doc, at.x, at.y) ?? doc.documentElement, scroller));
     if (!inside) {
+      if (revealing && deadline - Date.now() < 250) return;
       await moveTo(doc, px(area.left + area.width * random(0.35, 0.65)), px(area.top + area.height * random(0.35, 0.65)));
-      await pause(jitter(40, 20, 10));
+      await pause(Math.min(jitter(40, 20, 10), Math.max(0, deadline - Date.now())));
     }
-    const { x, y } = cursor;
+    const x = cursor.x - offset.x;
+    const y = cursor.y - offset.y;
     const before = scrollPosition(scroller);
+    const element = scroller ?? doc.scrollingElement ?? doc.documentElement;
+    const maximum = Math.max(0, element.scrollHeight - (root ? view.innerHeight : element.clientHeight));
+    // Explicit Scroll must reach page-owned wheel handlers even without native overflow or at a scroll limit.
+    dy = Math.round(revealing ? Math.min(maximum - before, Math.max(-before, dy)) : dy);
+    if (!dy || Date.now() >= deadline) return;
+    const count = Math.min(80, Math.max(7, Math.ceil(Math.abs(dy) / 240) + 4));
+    const weights = Array.from({ length: count }, (_, i) => i < 3 ? [0.2, 0.5, 0.85][i]
+      : i >= count - 3 ? [0.7, 0.4, 0.15][i - count + 3] : 1);
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const gap = revealing ? Math.min(17, Math.abs(dy) / config.revealMaxPx * 1250 / (count - 1)) : (count > 8 ? 12 : 24);
+    let assigned = 0, weight = 0;
+    const deltas = weights.map(part => {
+      weight += part;
+      const end = Math.round(dy * weight / total);
+      const delta = end - assigned;
+      assigned = end;
+      return delta;
+    });
     if (config.trusted) {
-      const count = Math.min(40, Math.max(1, Math.round(Math.abs(dy) / 100)));
       const steps = [];
-      for (let i = 0; i < count; i++) {
-        steps.push({ m: 'mouse', type: 'mouseWheel', x, y, deltaY: Math.sign(dy) * 100 });
-        if (i < count - 1) steps.push({ wait: Math.round(jitter(20, 10, 6)) });
+      for (const [i, deltaY] of deltas.entries()) {
+        steps.push({ m: 'mouse', type: 'mouseWheel', x: x + offset.x, y: y + offset.y, deltaY });
+        if (i < deltas.length - 1) steps.push({ wait: Math.round(gap) });
       }
-      if ((await sendTrusted(steps)).dispatched) {
-        // The browser animates wheel scrolls; let the animation finish before the page is read.
-        await pause(180);
+      const reply = await sendTrusted(steps, Number.isFinite(deadline) ? { deadline: Math.max(0, deadline - Date.now() - 180) } : {});
+      if (reply.dispatched || reply.uncertain) {
+        // Native wheel animations must finish before the caller decides whether a reveal needs its fallback.
+        await pause(Math.min(180, Math.max(0, deadline - Date.now())));
         return;
       }
     }
-    const notches = Math.min(40, Math.max(1, Math.round(Math.abs(dy) / 100)));
-    const share = dy / notches;
-    const gap = notches > 8 ? 12 : 24;
+    const started = performance.now();
     let cancelled = false;
-    for (let i = 0; i < notches; i++) {
+    for (const [i, deltaY] of deltas.entries()) {
+      await pause(Math.min(Math.max(0, i * gap - (performance.now() - started)), Math.max(0, deadline - Date.now())));
+      if (Date.now() >= deadline) break;
       const target = deepHit(doc, x, y) ?? doc.documentElement;
-      const init = mouseInit(view, x, y, { deltaX: 0, deltaY: Math.sign(dy) * 100, deltaZ: 0, deltaMode: 0 });
-      if (fire(target, 'wheel', 'WheelEvent', init)) scrollStep(scroller, share);
+      const init = mouseInit(view, x, y, { deltaX: 0, deltaY, deltaZ: 0, deltaMode: 0 });
+      if (fire(target, 'wheel', 'WheelEvent', init)) scrollStep(scroller, deltaY);
       else cancelled = true;
-      if (i < notches - 1) await pause(jitter(gap, gap / 2, 4));
+      if (revealing && (cancelled || scrollPosition(scroller) === before)) break;
     }
-    if (cancelled && scrollPosition(scroller) === before) {
+    if (!revealing && cancelled && scrollPosition(scroller) === before) {
       await pause(34);
       if (scrollPosition(scroller) === before) scrollStep(scroller, dy);
     }

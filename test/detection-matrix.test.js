@@ -24,6 +24,7 @@ test('the matrix uses Reveal, standalone hover, named keys, screenshot point, fr
       if (spec.key) return { status: 'acted', did: [`press ${spec.key}`] };
       if (spec.point) return { status: 'acted', did: ['click "Point sample"'] };
       const action = actions.find(action => action.id === spec.actionId);
+      if (action.label === 'Cancelled edit') return { status: 'needs_host', code: 'fill_not_kept', did: [`fill ${JSON.stringify(action.label)} (${spec.text.length} chars)`] };
       const label = JSON.stringify(action.label);
       let did;
       if (action.label === 'Load more results' && !revealed) { revealed = true; did = `reveal ${label}`; }
@@ -46,7 +47,9 @@ test('the matrix uses Reveal, standalone hover, named keys, screenshot point, fr
 });
 
 test('only named FINDING verdicts can pass evaluation', () => {
-  assert.deepEqual(unknownDetectionChecks([{ name: 'tab_focus_order', target: 'sequence-start' }]), []);
+  for (const name of ['submit_beforeinput', 'tab_focus_order', 'cancelled_beforeinput', 'input_event_kind', 'named_key_default']) {
+    assert.equal(unknownDetectionChecks([{ name, target: name === 'submit_beforeinput' ? 'q' : name === 'tab_focus_order' ? 'sequence-start' : name === 'named_key_default' ? 'sequence-next' : 'cancel' }]).length, 1);
+  }
   assert.equal(unknownDetectionChecks([{ name: 'tab_focus_order', target: 'other' }]).length, 1);
   assert.equal(unknownDetectionChecks([{ name: 'footprint_fai', target: 'window', detail: 'added __faiNewMarker' }], { scenario: 'dev-hook' }).length, 1);
   assert.deepEqual(unknownDetectionChecks([{ name: 'future_regression' }]), [{ name: 'future_regression' }]);
@@ -58,7 +61,7 @@ function detectionSnapshot() {
       inherent: [], footprint: { changes: [], inherent: [] },
       counts: { submit: 1, click: { show: 1, name: 1, notes: 1, q: 1, go: 1, sort: 1, far: 1, section: 1, finish: 1,
         'sequence-start': 1, cancel: 1, 'shadow-button': 1, 'frame/frame-button': 1, point: 1 },
-      change: { name: 1, notes: 1, q: 1, sort: 1, cancel: 1 } },
+      change: { name: 1, notes: 1, q: 1, sort: 1 } },
       events: [...['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove'].map(type => ({ target: 'hover', type })),
         ...['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].flatMap(code => ['keydown', 'keyup'].map(type => ({ type, code, target: 'sequence-next' }))), { target: 'frame/frame-button', type: 'click', context: 'frame' },
         { target: 'shadow-button', type: 'click', observedTarget: 'shadow', path: ['shadow-button', 'shadow'] }] },
@@ -71,11 +74,11 @@ test('matrix effects preserve original counts and do not invent change for a fil
   assert.equal(evaluateDetection(detectionSnapshot(), { webdriver: false, persistentProfile: true }).action_effects.status, 'pass');
 });
 
-test('dev-hook findings are accepted only in the explicit dev-hook scenario', () => {
+test('footprint verdicts remain regressions in every scenario after the finding is removed', () => {
   const checks = [{ name: 'footprint_fai', target: 'window', detail: 'added __faiDevHook' },
     { name: 'footprint_fai', target: 'window', detail: 'changed fetch' }];
   assert.deepEqual(unknownDetectionChecks(checks), checks);
-  assert.deepEqual(unknownDetectionChecks(checks, { scenario: 'dev-hook' }), []);
+  assert.deepEqual(unknownDetectionChecks(checks, { scenario: 'dev-hook' }), checks);
   const detection = detectionSnapshot();
   detection.report.checks = checks;
   assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
@@ -89,6 +92,16 @@ test('ordinary matrix requires hover boundaries even when pointermove remains', 
   hover.report.events = hover.report.events.filter(e => !['mouseover', 'mouseenter'].includes(e.type));
   assert.throws(() => evaluateDetection(hover, { webdriver: false, persistentProfile: true }));
 });
+test('hidden input passes as an inherent observation, but never as a waived verdict', () => {
+  const detection = detectionSnapshot();
+  const inherent = { name: 'hidden_input', label: 'Input in a hidden document', count: 3 };
+  detection.report.inherent.push(inherent);
+  assert.deepEqual(evaluateDetection(detection, { webdriver: false, persistentProfile: true }).inherent_synthetic_limits, [inherent]);
+  const checks = [{ name: 'hidden_input', target: 'hover' }];
+  assert.deepEqual(unknownDetectionChecks(checks), checks);
+  detection.report.checks = checks;
+  assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
+});
 test('ordinary matrix requires each named key on its own case controls', () => {
   const keys = detectionSnapshot();
   keys.report.events = keys.report.events.filter(e => e.code !== 'Escape');
@@ -100,4 +113,15 @@ test('known Reveal findings cannot waive a legacy scroll_without_wheel flag', ()
   detection.report.flags = { scroll_without_wheel: 1 };
   detection.report.checks = [{ name: 'reveal_far_without_wheel', target: 'far', detail: 'Reveal Load more results' }];
   assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }), /deep-equal/);
+});
+
+// Removing a finding makes its return a regression, including its original narrowly scoped target.
+test('resolved pointer and Reveal differences are rejected by the matrix', () => {
+  for (const [name, target] of [['firefox_boundary_order', 'show'], ['firefox_boundary_composition', 'shadow-button'],
+    ['reveal_far_without_wheel', 'far'], ['reveal_section_without_wheel', 'section']]) {
+    const detection = detectionSnapshot();
+    detection.report.checks = [{ name, target, detail: 'regression' }];
+    assert.deepEqual(unknownDetectionChecks(detection.report.checks), detection.report.checks);
+    assert.throws(() => evaluateDetection(detection, { webdriver: false, persistentProfile: true }));
+  }
 });

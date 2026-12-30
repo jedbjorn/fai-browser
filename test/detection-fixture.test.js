@@ -53,13 +53,21 @@ test('input pairs by field and properties, and cancellation forbids input', () =
   assert.deepEqual(names([{ ...before, cancelled: true }]), []);
   assert.ok(names([{ ...before, cancelled: true }, input]).includes('cancelled_beforeinput'));
 });
-test('movement deltas, hidden input and Tab focus order are checked', () => {
+test('movement deltas and Tab focus order are checked', () => {
   const move = event('pointermove', 10, { x: 10, y: 10, movementX: 0, movementY: 0 });
   assert.deepEqual(names([move, { ...move, t: 20, timeStamp: 20, x: 20, movementX: 10 }]), []);
   assert.ok(names([move, { ...move, t: 20, timeStamp: 20, x: 20 }]).includes('movement_delta'));
   assert.ok(names([event('keydown', 10, { hidden: true, code: 'Tab', key: 'Tab', location: 0 }),
     event('keyup', 30, { code: 'Tab', key: 'Tab', location: 0 }), event('focus', 35, { target: 'next' })]).includes('tab_focus_order'));
-  assert.ok(names([{ ...move, hidden: true }]).includes('hidden_input'));
+});
+const hiddenSource = html.slice(html.indexOf('  function hiddenInputLimits('), html.indexOf('  window.__detector ='));
+const hiddenLimits = vm.runInNewContext(`(${hiddenSource.trim()})`);
+test('hidden input is an inherent observation, while its sequence is still checked', () => {
+  const move = event('pointermove', 10, { hidden: true, x: 10, y: 10, movementX: 0, movementY: 0 });
+  assert.deepEqual(names([move]), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(hiddenLimits([move]))), [{ name: 'hidden_input', label: 'Input in a hidden document', count: 1 }]);
+  assert.deepEqual(Array.from(hiddenLimits([{ ...move, hidden: false }, { ...move, type: 'blur' }, { ...move, type: 'scroll' }])), []);
+  assert.ok(names([move, { ...move, t: 20, timeStamp: 20, x: 20 }]).includes('movement_delta'));
 });
 test('composition properties require a session on the same target', () => {
   assert.ok(names([event('input', 10, { isComposing: true })]).includes('composition_order'));
