@@ -338,12 +338,15 @@ test('review: daemon shutdown stops an outstanding discovery before returning', 
     await ctx.stop();
     const stopped = async pid => {
       try { process.kill(pid, 0); } catch { return true; }
-      return (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+      // Z is a zombie and X the moment after it is reaped; both mean the process has ended.
+      return /\) [ZX] /.test(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ''));
     };
     assert.ok(await stopped(entry.discoveryPid));
     // The group's SIGKILL was sent before stop returned; a loaded machine can take a moment to finish the child.
-    for (let tries = 0; tries < 500 && !await stopped(entry.discoveryChild); tries++) await delay(10);
-    assert.ok(await stopped(entry.discoveryChild));
+    // The value the wait saw is the result: asking again can catch the process between two states.
+    let gone = false;
+    for (let tries = 0; tries < 500 && !(gone = await stopped(entry.discoveryChild)); tries++) await delay(10);
+    assert.ok(gone);
     await listing;
   } finally {
     for (const pid of [entry.discoveryChild, entry.discoveryPid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
