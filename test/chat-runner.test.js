@@ -528,14 +528,14 @@ test('Claude discovery without models falls back; timeout kills the discovery pr
       assert.ok(entry);
       for (const pid of [entry.discoveryPid, entry.discoveryChild]) await until(async () => {
         if (!alive(pid)) return true;
-        return (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+        return /\) [ZX] /.test(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ''));
       });
     }
   }
 });
 
 async function deadProcess(pid) {
-  return !alive(pid) || (await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')).includes(') Z ');
+  return !alive(pid) || /\) [ZX] /.test(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ''));
 }
 
 test('review: shutdown awaits hanging discovery and its descendants', async t => {
